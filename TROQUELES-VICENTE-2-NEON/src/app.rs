@@ -20350,7 +20350,7 @@ impl eframe::App for CadApp {
                 }
                 {
                     let mut hover_faces: Vec<usize> = if let Some(hk) = self.parts.hover_kind {
-                        if !self.parts.selected_face_centroids.is_empty() {
+                        if !hk.b1_adjustment() && !self.parts.selected_face_centroids.is_empty() {
                             self.parts
                                 .selected_face_centroids
                                 .iter()
@@ -21362,6 +21362,9 @@ impl CadApp {
             self.parts.pre_draft_planar = None;
             self.parts.last_params.insert(draft.kind, draft.params.clone());
             if self.parts.error_msg.is_none() && draft.kind != PartKind::Original {
+                if draft.kind.b1_adjustment() {
+                    self.parts.applied_ops.retain(|op| op.kind != draft.kind);
+                }
                 self.parts.applied_ops.push(draft);
             }
             self.apply_parts_rebuild();
@@ -21448,7 +21451,9 @@ impl CadApp {
         }
 
         self.parts.active_kind = kind;
-        let target_centroids = if !self.parts.selected_face_centroids.is_empty() {
+        let target_centroids = if kind.b1_adjustment() {
+            Vec::new()
+        } else if !self.parts.selected_face_centroids.is_empty() {
             self.parts.selected_face_centroids.clone()
         } else if kind == PartKind::Chamfer {
             parts::find_faces_with_selected_exterior_edges(&self.doc, &self.planar, &self.selected)
@@ -22179,7 +22184,7 @@ impl CadApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let card_w = ui.available_width();
-                for kind in PartKind::ALL {
+                for &kind in PartKind::cards(&self.planar) {
                     let is_active = self.parts.active_kind == kind;
                     let desired = EguiVec2::new(card_w, 80.0);
                     let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
@@ -22473,6 +22478,21 @@ impl CadApp {
                         }
                     }
 
+                    PartKind::NarrowFlaps | PartKind::Setbacks => {
+                        let setbacks = draft_snapshot.kind == PartKind::Setbacks;
+                        let label = if setbacks { "Hendidos hacia fuera" } else { "Por cada lado" };
+                        ui.label(if setbacks {
+                            "Caras largas y dos caras de los extremos"
+                        } else {
+                            "Cuatro solapas pequeñas, arriba y abajo"
+                        });
+                        changed |= ui.add(egui::Slider::new(&mut params.size, limits.size.0..=limits.size.1)
+                            .step_by(0.1).suffix(" mm").text(label)).changed();
+                        if setbacks {
+                            changed |= ui.add(egui::Slider::new(&mut params.clearance, limits.clearance.0..=limits.clearance.1)
+                                .step_by(0.1).suffix(" mm").text("Recorte por extremo")).changed();
+                        }
+                    }
                     PartKind::DoubleFlaps => {
                         ui.horizontal(|ui| {
                             ui.label("Solapas:");

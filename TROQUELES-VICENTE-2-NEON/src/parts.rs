@@ -7,9 +7,13 @@ use crate::model::{Document, Segment, StrokeKind, Vec2};
 use crate::planar::{build_planar_graph_with_options, point_in_polygon, PlanarFace, PlanarGraph};
 use crate::renderer_2d::draw_dashed_line;
 
+mod b1;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PartKind {
     Original,
+    NarrowFlaps,
+    Setbacks,
     ThumbNotch,
     TabLock,
     Handle,
@@ -21,6 +25,19 @@ pub enum PartKind {
 }
 
 impl PartKind {
+    pub fn cards(planar: &PlanarGraph) -> &'static [Self] {
+        if b1::Layout::detect(planar).is_some() {
+            &[Self::Original, Self::NarrowFlaps, Self::Setbacks, Self::DoubleFlaps,
+              Self::Handle, Self::TearStrip, Self::Windows, Self::Chamfer]
+        } else {
+            &Self::ALL
+        }
+    }
+
+    pub fn b1_adjustment(self) -> bool {
+        matches!(self, Self::NarrowFlaps | Self::Setbacks)
+    }
+
     pub const ALL: [PartKind; 9] = [
         PartKind::Original,
         PartKind::ThumbNotch,
@@ -36,6 +53,8 @@ impl PartKind {
     pub fn title(self) -> &'static str {
         match self {
             PartKind::Original => "Original",
+            PartKind::NarrowFlaps => "Solapas-Peq-Est",
+            PartKind::Setbacks => "Retranqueos",
             PartKind::ThumbNotch => "Muesca para el dedo",
             PartKind::TabLock => "Pestaña de cierre",
             PartKind::Handle => "Asa",
@@ -50,6 +69,8 @@ impl PartKind {
     pub fn tooltip(self) -> &'static str {
         match self {
             PartKind::Original => "Geometría clásica original sin variaciones de piezas",
+            PartKind::NarrowFlaps => "Estrecha por ambos lados las cuatro solapas de las caras pequeñas",
+            PartKind::Setbacks => "Desplaza los hendidos de las caras largas y acorta la primera y la última cara",
             PartKind::ThumbNotch => "Muesca semicircular en el borde exterior para facilitar la apertura con el dedo",
             PartKind::TabLock => "Pestaña de cierre con hendido que se inserta en la ranura frontal",
             PartKind::Handle => "Asa troquelada redondeada para transporte cómodo",
@@ -936,6 +957,18 @@ pub fn compute_part_settings(
 
     match kind {
         PartKind::Original | PartKind::TearStrip => return (p, lim),
+        PartKind::NarrowFlaps | PartKind::Setbacks => {
+            if raw.is_none() {
+                p.size = 2.0;
+            }
+            if let Some(layout) = b1::Layout::detect(planar) {
+                lim.size = (0.0, layout.limit(kind));
+                lim.clearance = (0.0, layout.trim_limit());
+                p.size = p.size.clamp(0.0, lim.size.1);
+                p.clearance = p.clearance.clamp(0.0, lim.clearance.1);
+            }
+            return (p, lim);
+        }
         PartKind::SideLocks => {
             let sel: Vec<Vec2> = target_centroid.into_iter().collect();
             let strips = resolve_side_lock_strips(planar, &sel);
@@ -1160,6 +1193,8 @@ pub fn affected_faces_for_hover(
 ) -> Vec<usize> {
     match kind {
         PartKind::Original => Vec::new(),
+        PartKind::NarrowFlaps | PartKind::Setbacks => b1::Layout::detect(planar)
+            .map(|layout| layout.affected(kind)).unwrap_or_default(),
         PartKind::SideLocks => {
             let sel: Vec<Vec2> = selected_centroid.into_iter().collect();
             let strips = resolve_side_lock_strips(planar, &sel);
@@ -1422,6 +1457,27 @@ pub fn apply_single_part(
 
     match op.kind {
         PartKind::Original => Ok("Original".into()),
+        PartKind::NarrowFlaps | PartKind::Setbacks => {
+            let layout = b1::Layout::detect(&planar)
+                .ok_or("Se necesita una caja B1 de cuatro caras con solapas arriba y abajo.")?;
+            // Imported dies can have interrupted cuts or extra features at the
+            // folds. Don't commit a preview that would open a face.
+            let mut preview = Document::new();
+            preview.segments = doc.segments.clone();
+            preview.bezier_paths = doc.bezier_paths.clone();
+            preview.next_id = doc.next_id;
+            let message = layout.apply(&mut preview, op.kind, &params)?;
+            let result = build_planar_graph_with_options(&preview, preferred_base_pt, true);
+            if result.solid_face_count() != planar.solid_face_count()
+                || b1::Layout::detect(&result).is_none()
+            {
+                return Err("El ajuste interrumpe el contorno de la caja. Reduce la medida.".into());
+            }
+            doc.segments = preview.segments;
+            doc.bezier_paths = preview.bezier_paths;
+            doc.next_id = preview.next_id;
+            Ok(message)
+        }
 
         PartKind::ThumbNotch => {
             let face = resolve_target_face(&planar, op.target_face_centroid)
@@ -2145,14 +2201,15 @@ pub fn apply_single_part(
                 return Err("«Solapas dobles» solo aplica a cajas B1 americanas.".into());
             }
             // Box Width (W) is the smaller of the alternating panel widths (W, L, W, L)
-            let box_width = main_widths
+            let layout = b1::Layout::detect(&planar);
+            let box_width = layout.as_ref().map(|b| b.box_width()).unwrap_or_else(|| main_widths
                 .iter()
                 .copied()
-                .fold(f64::INFINITY, f64::min);
+                .fold(f64::INFINITY, f64::min));
             let target_h = (box_width - params.clearance).max(10.0);
 
             // Collect top flap faces (above body_max_y) and bottom flap faces (below body_min_y)
-            let top_flaps: Vec<&PlanarFace> = planar
+            let top_flaps = layout.as_ref().map(|b| b.flap_row(1)).unwrap_or_else(|| planar
                 .faces
                 .iter()
                 .filter(|f| {
@@ -2160,8 +2217,8 @@ pub fn apply_single_part(
                     let fw = f.bbox_max.x - f.bbox_min.x;
                     f.bbox_min.y >= body_max_y - 2.0 && fh > 5.0 && fw >= med_w * 0.45
                 })
-                .collect();
-            let bot_flaps: Vec<&PlanarFace> = planar
+                .collect());
+            let bot_flaps = layout.as_ref().map(|b| b.flap_row(0)).unwrap_or_else(|| planar
                 .faces
                 .iter()
                 .filter(|f| {
@@ -2169,7 +2226,7 @@ pub fn apply_single_part(
                     let fw = f.bbox_max.x - f.bbox_min.x;
                     f.bbox_max.y <= body_min_y + 2.0 && fh > 5.0 && fw >= med_w * 0.45
                 })
-                .collect();
+                .collect());
 
             let do_top = params.count == 0 || params.count == 1;
             let do_bot = params.count == 0 || params.count == 2;
@@ -2197,37 +2254,29 @@ pub fn apply_single_part(
                         in_x && in_y
                     };
 
-                    // Shift all non-fold endpoints inside this flap vertically by `shift_y`.
-                    // This preserves chamfers, thumb notches, lock tabs, etc. 100% intact!
+                    // Stretch the straight sides, leaving the slot radii and
+                    // narrowing shoulders at the root of each flap in place.
+                    let at_tip = |p: Vec2| in_flap_zone(p) && (p.y-fold_y).abs() > cur_h * 0.66;
                     for seg in &mut doc.segments {
-                        if seg.kind == StrokeKind::Fold
-                            && (seg.p1.y - fold_y).abs() <= 0.5
-                            && (seg.p2.y - fold_y).abs() <= 0.5
-                        {
+                        if crate::planar::is_auxiliary_segment(seg) {
                             continue;
                         }
-                        if in_flap_zone(seg.p1) && in_flap_zone(seg.p2) {
-                            if (seg.p1.y - fold_y).abs() > 0.5 {
-                                seg.p1.y += shift_y;
-                            }
-                            if (seg.p2.y - fold_y).abs() > 0.5 {
-                                seg.p2.y += shift_y;
-                            }
+                        if at_tip(seg.p1) {
+                            seg.p1.y += shift_y;
+                        }
+                        if at_tip(seg.p2) {
+                            seg.p2.y += shift_y;
                         }
                     }
                     for bp in &mut doc.bezier_paths {
                         if bp.nodes.iter().all(|n| in_flap_zone(n.anchor)) {
                             for n in &mut bp.nodes {
-                                if (n.anchor.y - fold_y).abs() > 0.5 {
+                                if at_tip(n.anchor) {
                                     n.anchor.y += shift_y;
-                                }
-                                if let Some(h) = &mut n.handle_in {
-                                    if (h.y - fold_y).abs() > 0.5 {
+                                    if let Some(h) = &mut n.handle_in {
                                         h.y += shift_y;
                                     }
-                                }
-                                if let Some(h) = &mut n.handle_out {
-                                    if (h.y - fold_y).abs() > 0.5 {
+                                    if let Some(h) = &mut n.handle_out {
                                         h.y += shift_y;
                                     }
                                 }
@@ -2269,7 +2318,7 @@ fn apply_part_op_multi(
     preferred_base_pt: Option<Vec2>,
     op: &AppliedPartOp,
 ) -> Result<String, String> {
-    if op.target_face_centroids.len() <= 1 || matches!(op.kind, PartKind::Chamfer | PartKind::DoubleFlaps) {
+    if op.target_face_centroids.len() <= 1 || op.kind.b1_adjustment() || matches!(op.kind, PartKind::Chamfer | PartKind::DoubleFlaps) {
         return apply_single_part(doc, preferred_base_pt, op);
     }
     let mut ok_count = 0usize;
@@ -2318,6 +2367,10 @@ pub fn rebuild_doc_from_parts(
     let mut last_err: Option<String> = None;
 
     for op in &parts.applied_ops {
+        // A reopened B1 slider replaces its previous value, including in preview.
+        if op.kind.b1_adjustment() && parts.draft_op.as_ref().is_some_and(|d| d.kind == op.kind) {
+            continue;
+        }
         match apply_part_op_multi(doc, preferred_base_pt, op) {
             Ok(msg) => last_ok = Some(msg),
             Err(err) => last_err = Some(err),
@@ -2489,6 +2542,21 @@ pub fn draw_part_card_preview(painter: &Painter, rect: Rect, kind: PartKind) {
             ));
         }
 
+        PartKind::NarrowFlaps | PartKind::Setbacks => {
+            for (x, w) in [(12.0, 26.0), (38.0, 42.0), (80.0, 26.0), (106.0, 42.0)] {
+                let small = w < 30.0;
+                let inset = if kind == PartKind::NarrowFlaps && small { 6.0 } else { 1.5 };
+                let dy = if kind == PartKind::Setbacks && !small { 5.0 } else { 0.0 };
+                for (y, sign) in [(19.0 - dy, -1.0), (36.0 + dy, 1.0)] {
+                    let tip = 27.5 + sign * 24.0;
+                    painter.add(egui::Shape::line(vec![pt(x,y), pt(x+inset,y+sign*3.0),
+                        pt(x+inset,tip), pt(x+w-inset,tip), pt(x+w-inset,y+sign*3.0), pt(x+w,y)], cut_thin));
+                    draw_dashed_line(painter, pt(x,y), pt(x+w,y), fold, dash, gap);
+                }
+                painter.line_segment([pt(x,19.0), pt(x,36.0)], if x == 12.0 { cut } else { fold });
+            }
+            painter.line_segment([pt(148.0,14.0), pt(148.0,41.0)], cut);
+        }
         PartKind::DoubleFlaps => {
             for (x, w) in [(16.0, 29.0), (48.0, 31.0), (82.0, 29.0), (114.0, 31.0)] {
                 let r = Rect::from_min_max(pt(x, 7.0), pt(x + w, 42.0));

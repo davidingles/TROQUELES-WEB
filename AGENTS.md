@@ -1,0 +1,11 @@
+# Flujo de trabajo del repositorio
+
+Después de cada modificación del código, completa estos pasos antes de entregar el trabajo.
+
+1. Ejecuta las pruebas correspondientes y corrige los fallos. Para el CAD, ejecuta `cargo test --locked` desde `TROQUELES-VICENTE-2-NEON`.
+2. Genera el ejecutable de Windows con `cargo build --release --locked` en esa carpeta. Copia `target/release/troqueles-vicente-2.exe` a `TROQUELES-VICENTE-2-NEON/troqueles-vicente-2.exe`. Si está en uso, conserva la compilación en `target/release` y avisa al usuario.
+3. Revisa los cambios y crea un commit descriptivo en español solo con los archivos de la tarea. Excluye ejecutables, archivos ignorados, datos personales y cambios ajenos.
+4. Ejecuta `git push` a la rama actual y verifica que el remoto contiene el commit.
+5. Informa del resultado de las pruebas, la ubicación del ejecutable, el commit y el push. Indica cualquier bloqueo pendiente.
+
+Respeta también las instrucciones específicas de cada subcarpeta.

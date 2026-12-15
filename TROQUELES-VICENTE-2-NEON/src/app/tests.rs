@@ -225,6 +225,35 @@ fn imported_tray_folds_from_cached_2d_and_preserves_manual_reset() {
 }
 
 #[test]
+fn b1_cards_preview_cancel_reedit_and_restore() {
+    let mut app = CadApp::default();
+    app.load_template_doc(templates::generate_b1_sin_retranqueos(69.2, 103.4, 76.1), "B1");
+    let original = app.doc.segments.clone();
+    app.parts.selected_face_centroids = vec![app.planar.faces[0].centroid, app.planar.faces[1].centroid];
+    app.select_part_card(PartKind::NarrowFlaps);
+    app.commit_draft_part();
+    let narrow = app.doc.segments.clone();
+    assert_ne!(narrow, original);
+    app.select_part_card(PartKind::NarrowFlaps);
+    assert_eq!(app.doc.segments, narrow);
+    app.cancel_draft_part();
+    assert_eq!(app.doc.segments, narrow);
+    app.select_part_card(PartKind::Setbacks);
+    for mm in [0.0, 0.5, 1.0, 1.5, 2.0, 5.0, 10.0, 2.0] {
+        app.parts.draft_op.as_mut().unwrap().params.size = mm;
+        app.apply_parts_rebuild();
+        assert!(app.parts.error_msg.is_none(), "{:?}", app.parts.error_msg);
+        assert_eq!((app.planar.solid_face_count(), app.planar.hinges.len()), (13,12), "{mm}");
+    }
+    app.commit_draft_part();
+    app.select_part_card(PartKind::DoubleFlaps);
+    assert!(app.parts.error_msg.is_none(), "{:?}", app.parts.error_msg);
+    assert_eq!((app.planar.solid_face_count(), app.planar.hinges.len()), (13,12));
+    app.select_part_card(PartKind::Original);
+    assert_eq!(app.doc.segments, original);
+}
+
+#[test]
 fn changes_are_detected_beyond_the_geometry_revision() {
     let mut app = CadApp::default();
     assert!(!app.has_unsaved_changes());

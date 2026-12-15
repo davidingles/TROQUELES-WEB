@@ -265,7 +265,7 @@ pub fn generate_b1_sin_retranqueos(width_mm: f64, length_mm: f64, height_mm: f64
     let h = height_mm.max(10.0);
     let glue = (w * 0.16).clamp(12.0, 35.0);
     let chamfer = (glue * 0.28).min(h * 0.18).max(3.0);
-    let flap_h = (w * 0.5).max(10.0);
+    let flap_h = w * 0.5;
     let half_gap = 1.5_f64;
 
     // Panels left-to-right: [W, L, W, L] (matching "caja b1 americana sin retranqueos")
@@ -283,26 +283,32 @@ pub fn generate_b1_sin_retranqueos(width_mm: f64, length_mm: f64, height_mm: f64
     }
     doc.add_segment(Vec2::new(xs[4], 0.0), Vec2::new(xs[4], h), StrokeKind::Cut, None, None);
 
-    // 3. Top & bottom flush flaps (sin retranqueos) with clean vertical slot gaps
+    // Each half-slot is tangent to the crease at the panel junction and to
+    // the vertical knife at R. The glue side has just one quarter circle.
     for i in 0..4 {
         let x0 = xs[i];
         let x1 = xs[i + 1];
-        let left_inset = if i == 0 { 0.0 } else { half_gap };
-        let right_inset = if i == 3 { 0.0 } else { half_gap };
-        let fx0 = x0 + left_inset;
-        let fx1 = x1 - right_inset;
-
-        // Top fold + cut
-        doc.add_segment(Vec2::new(x0, h), Vec2::new(x1, h), StrokeKind::Fold, None, None);
-        doc.add_segment(Vec2::new(fx0, h), Vec2::new(fx0, h + flap_h), StrokeKind::Cut, None, None);
-        doc.add_segment(Vec2::new(fx0, h + flap_h), Vec2::new(fx1, h + flap_h), StrokeKind::Cut, None, None);
-        doc.add_segment(Vec2::new(fx1, h + flap_h), Vec2::new(fx1, h), StrokeKind::Cut, None, None);
-
-        // Bottom fold + cut
-        doc.add_segment(Vec2::new(x0, 0.0), Vec2::new(x1, 0.0), StrokeKind::Fold, None, None);
-        doc.add_segment(Vec2::new(fx0, 0.0), Vec2::new(fx0, -flap_h), StrokeKind::Cut, None, None);
-        doc.add_segment(Vec2::new(fx0, -flap_h), Vec2::new(fx1, -flap_h), StrokeKind::Cut, None, None);
-        doc.add_segment(Vec2::new(fx1, -flap_h), Vec2::new(fx1, 0.0), StrokeKind::Cut, None, None);
+        for (y, side) in [(h, 1.0), (0.0, -1.0)] {
+            doc.add_segment(Vec2::new(x0, y), Vec2::new(x1, y), StrokeKind::Fold, None, None);
+            let mut edge = |x: f64, dir: f64| {
+                let mut prev = Vec2::new(x, y);
+                if dir != 0.0 {
+                    for step in 1..=9 {
+                        let t = step as f64 * std::f64::consts::FRAC_PI_2 / 9.0;
+                        let next = Vec2::new(x + dir * half_gap * t.sin(),
+                                             y + side * half_gap * (1.0 - t.cos()));
+                        doc.add_segment(prev, next, StrokeKind::Cut, None, None);
+                        prev = next;
+                    }
+                }
+                let tip = Vec2::new(prev.x, y + side * flap_h);
+                doc.add_segment(prev, tip, StrokeKind::Cut, None, None);
+                tip
+            };
+            let left = edge(x0, 1.0);
+            let right = edge(x1, if i == 3 { 0.0 } else { -1.0 });
+            doc.add_segment(left, right, StrokeKind::Cut, None, None);
+        }
     }
 
     center_document(&mut doc);
