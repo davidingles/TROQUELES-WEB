@@ -1,0 +1,756 @@
+use super::*;
+use std::fs;
+
+fn tray_with_hinges() -> CadApp {
+    let mut app = CadApp::default();
+    app.view_mode = ViewMode::Split;
+    app.replace_document(
+        io_cad::import_svg(include_str!("../../ejemplos/Bandeja-ASTRA.svg")).unwrap(),
+    );
+    app.ensure_mesh_3d();
+    app.fold_pick_mode = FoldPickMode::ManualFold;
+    app.animation_cleared = true;
+    app.manual_fold_enabled = true;
+    app
+}
+
+#[test]
+fn manual_creation_overlap_and_one_undo_per_gesture() {
+    let mut app = tray_with_hinges();
+    let axes = app.cached_mesh_3d.hinges_3d.clone();
+    app.handle_3d_hinge_pick(axes[0]);
+    assert_eq!(app.fold_tracks[0].keyframes.len(), 1);
+    assert_eq!(app.fold_tracks[0].eval_deg(1.0), 0.0);
+    assert!(app.undo_fold());
+    assert!(app.manual_fold_pts.is_empty() && app.fold_order_pts.is_empty());
+    assert!(app.redo_fold());
+    app.fold_progress = 0.8;
+    let before = app.fold_undo_stack.len();
+    for angle in [15., 37., 90.] {
+        app.apply_viewport_3d_result(viewport_3d::Viewport3DResult {
+            fold_edit_started: angle == 15.,
+            set_active_step_signed_angle: Some(angle),
+            ..Default::default()
+        });
+    }
+    assert_eq!(app.fold_undo_stack.len(), before + 1);
+    assert_eq!(app.fold_tracks[0].keyframes.len(), 2);
+    let ctx = egui::Context::default();
+    app.apply_history(&ctx, false);
+    assert_eq!(app.fold_tracks[0].keyframes.len(), 1);
+    app.apply_history(&ctx, true);
+    let first = app.fold_tracks[0].keyframes.clone();
+    app.fold_progress = 0.30;
+    app.handle_3d_hinge_pick(axes[1]);
+    assert_eq!(app.fold_progress, 0.30);
+    assert_eq!(app.fold_tracks[1].keyframes[0].t, 0.15);
+    app.fold_progress = 1.20;
+    app.apply_active_step_signed_angle(-90.);
+    assert_eq!(app.fold_tracks[0].keyframes, first);
+    assert_eq!(app.fold_tracks[1].keyframes.len(), 2);
+    assert!((app.fold_tracks[0].eval_deg(0.30) - 67.5).abs() < 1e-6);
+    assert!((app.fold_tracks[1].eval_deg(0.30) + 30.).abs() < 1e-6);
+    app.handle_3d_hinge_pick(axes[0]);
+    assert_eq!(app.fold_tracks.len(), 2);
+    assert_eq!(app.selected_fold_track, Some(0));
+    assert_eq!(app.fold_progress, 1.20);
+}
+
+#[test]
+fn six_hundred_frames_keep_adjacent_keys_and_restore_selection_on_undo() {
+    let mut app = tray_with_hinges();
+    app.fold_total_frames = 600;
+    let first = app.cached_mesh_3d.hinges_3d[0];
+    app.handle_3d_hinge_pick(first);
+    for frame in 1..=4 {
+        app.fold_progress = frame as f64 / 300.;
+        app.apply_active_step_signed_angle(frame as f64);
+    }
+    assert_eq!(app.fold_tracks[0].keyframes.len(), 5);
+    app.selected_keyframes = vec![(0, 1), (0, 3), (0, 3)];
+    app.delete_selected_keyframes();
+    let angles = app.fold_tracks[0]
+        .keyframes
+        .iter()
+        .map(|k| k.angle_deg)
+        .collect::<Vec<_>>();
+    assert_eq!(angles, [0., 2., 4.]);
+    assert!(app.undo_fold());
+    assert_eq!(app.fold_tracks[0].keyframes.len(), 5);
+    assert_eq!(app.selected_keyframes.len(), 3);
+    app.apply_viewport_3d_result(viewport_3d::Viewport3DResult {
+        set_frames: Some(20),
+        fold_edit_started: true,
+        ..Default::default()
+    });
+    assert!(app.undo_fold());
+    assert_eq!(app.fold_total_frames, 600);
+}
+
+#[test]
+fn remove_multiple_tracks_without_changing_the_other_hinge() {
+    let mut app = tray_with_hinges();
+    let axes = app.cached_mesh_3d.hinges_3d.clone();
+    for &axis in &axes {
+        app.handle_3d_hinge_pick(axis);
+    }
+    app.selected_fold_track = Some(2);
+    app.selected_keyframes = vec![(1, 0), (0, 0)];
+    assert!(app.delete_selected_keyframes());
+    assert_eq!(app.selected_fold_track, Some(0));
+    assert_eq!(app.fold_tracks[0].hinge_pt, Some(axes[2].mid_2d));
+    assert_eq!(app.manual_fold_pts.len(), 2);
+    assert_eq!(app.fold_order_pts.len(), 2);
+    assert!(app.undo_fold());
+    assert_eq!(app.fold_tracks.len(), 4);
+    assert_eq!(app.selected_fold_track, Some(2));
+}
+
+#[test]
+fn zero_key_on_rerooted_base_stays_flat_through_rotation_and_flip() {
+    let mut app = tray_with_hinges();
+    let support = app.cached_mesh_3d.hinges_3d[0].child_face_id;
+    app.set_support_face_by_id(support, None);
+    let base = app.planar.base_face_id.unwrap();
+    app.fold_progress = 0.70;
+    app.handle_3d_face_pick(base, None);
+    assert_eq!(app.fold_tracks.len(), 1);
+    assert_eq!(app.resolve_keyframe_tracks()[0].0, support);
+    for (rotation, horizontal, vertical) in [
+        (0, false, false),
+        (1, false, false),
+        (0, true, false),
+        (0, false, true),
+    ] {
+        if rotation != 0 || horizontal || vertical {
+            app.transform_dieline(rotation, horizontal, vertical);
+        }
+        app.ensure_mesh_3d();
+        let mid = app.fold_tracks[0].hinge_pt.unwrap();
+        let h = app
+            .cached_mesh_3d
+            .hinges_3d
+            .iter()
+            .find(|h| h.mid_2d.dist(mid) < 1e-6)
+            .unwrap();
+        assert!(h.current_angle_deg.abs() < 1e-6);
+        assert_eq!(app.fold_progress, 0.70);
+    }
+}
+
+#[test]
+fn history_limit_and_negative_only_reset() {
+    let mut app = tray_with_hinges();
+    app.manual_fold_enabled = false;
+    app.negative_fold_pts.push(Vec2::ZERO);
+    app.action_reset_total_3d();
+    assert!(app.undo_fold());
+    assert_eq!(app.negative_fold_pts.len(), 1);
+    for _ in 0..110 {
+        app.push_fold_undo();
+    }
+    assert_eq!(app.fold_undo_stack.len(), 100);
+    assert!(!app.redo_fold());
+}
+
+#[test]
+fn fast_file_shortcuts_use_keydown_modifiers_and_respect_copy_mode() {
+    let press = |key, modifiers, pressed, repeat| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat,
+        modifiers,
+    };
+    for key in [Key::O, Key::S] {
+        let down = press(key, egui::Modifiers::CTRL, true, false);
+        let up = press(key, egui::Modifiers::NONE, false, false);
+        assert_eq!(CadApp::project_shortcut(&[down, up]), Some(key));
+        for modifiers in [
+            egui::Modifiers::NONE,
+            egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
+            egui::Modifiers::CTRL | egui::Modifiers::ALT,
+        ] {
+            assert_eq!(
+                CadApp::project_shortcut(&[press(key, modifiers, true, false)]),
+                None
+            );
+        }
+        let held = press(key, egui::Modifiers::CTRL, true, true);
+        assert_eq!(CadApp::project_shortcut(&[held]), None);
+    }
+}
+
+#[test]
+fn imported_tray_folds_from_cached_2d_and_preserves_manual_reset() {
+    let svg = r##"<svg width="300mm" viewBox="0 0 300 200">
+        <path stroke="#005cc5" d="M50 0H250V50H300V150H250V200H50V150H0V50H50Z"/>
+        <path stroke="#e52222" d="M50 50H250V150H50Z"/>
+    </svg>"##;
+    let mut app = CadApp::default();
+    app.replace_document(io_cad::import_svg(svg).unwrap());
+    app.spatial.ensure_fresh(&app.doc);
+    assert_eq!((app.spatial.cut_mm, app.spatial.fold_mm), (1000.0, 600.0));
+    app.planar
+        .ensure_updated_with_auto_base(&app.doc, None, false);
+    assert_eq!(app.planar.faces.len(), 5);
+    assert_eq!(app.planar.hinges.len(), 4);
+    assert!(app.planar.base_face_id.is_none());
+    app.view_mode = ViewMode::Split;
+    app.fold_progress = 1.0;
+    app.ensure_mesh_3d();
+    let height = |app: &CadApp| {
+        app.cached_mesh_3d
+            .tris
+            .iter()
+            .flat_map(|t| [t.a.z, t.b.z, t.c.z])
+            .fold(0.0, f64::max)
+    };
+    assert!(app.planar.base_face_id.is_some());
+    // By default, 3D has NO automatic animation: even at fold_progress = 1.0 the tray stays flat!
+    assert!(
+        height(&app) < 3.0,
+        "By default 3D must stay flat without automatic animation, got Z = {}",
+        height(&app)
+    );
+    // Explicitly triggering 'Animación automática' activates coherent folding to 90°!
+    app.action_auto_animate_3d();
+    app.fold_progress = 1.0;
+    app.ensure_mesh_3d();
+    assert!((49.0..53.0).contains(&height(&app)), "Z = {}", height(&app));
+    app.action_reset_total_3d();
+    app.fold_progress = 1.0;
+    app.ensure_mesh_3d();
+    assert!(height(&app) < 3.0);
+}
+
+#[test]
+fn changes_are_detected_beyond_the_geometry_revision() {
+    let mut app = CadApp::default();
+    assert!(!app.has_unsaved_changes());
+    app.load_template_doc(templates::generate_b1_box(&B1Params::default()), "B1");
+    assert!(!app.has_unsaved_changes());
+    app.fold_progress = 0.6;
+    assert!(!app.has_unsaved_changes());
+    app.board_thickness_mm = 5.0;
+    assert!(app.has_unsaved_changes());
+    app.clean_project = Some(app.project_signature());
+    app.negative_fold_pts.push(Vec2::ZERO);
+    assert!(app.has_unsaved_changes());
+    app.clean_project = Some(app.project_signature());
+    app.doc.add_text(Vec2::ZERO, "A".into(), 5.0, [0; 3]);
+    assert!(app.has_unsaved_changes());
+}
+
+#[test]
+fn project_roundtrip_preserves_editable_artwork_and_folds() {
+    let ctx = egui::Context::default();
+    let mut app = CadApp::default();
+    app.load_template_doc(templates::generate_b1_box(&B1Params::default()), "B1");
+    app.fold_progress = 0.75;
+    app.fold_total_frames = 180;
+    app.board_material = BoardMaterial::WhiteKraft;
+    app.board_thickness_mm = 3.0;
+    app.support_face_pt = Some(app.planar.faces[0].centroid);
+    app.fold_tracks.push(FoldTrack {
+        pt: app.planar.faces[1].centroid,
+        hinge_pt: None,
+        keyframes: vec![fold_3d::FoldKeyframe {
+            t: 0.5,
+            angle_deg: 66.0,
+        }],
+        awaiting_initial_angle: false,
+    });
+    app.create_blank_artwork(&ctx);
+    let art = app.artwork.as_mut().unwrap();
+    art.items.push(renderer_2d::PaintItem {
+        kind: renderer_2d::PaintItemKind::Text {
+            pos: Vec2::ZERO,
+            text: "Caja nº 1".into(),
+            height_mm: 12.0,
+        },
+        rgba: [255, 0, 0, 255],
+        rotation_deg: 30.0,
+    });
+    art.pixels[10] = 123;
+    let path = std::env::temp_dir().join(format!("tv2-{}-prueba-ñ.tv2.json", std::process::id()));
+    project::save(&path, &app.project()).unwrap();
+    // Older builds must still recognize the document fields at the top level.
+    let old: Document = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(old.snapshot(), app.doc.snapshot());
+    let saved = project::load(&path, 8192).unwrap();
+    fs::remove_file(path).unwrap();
+    let mut restored = CadApp::default();
+    restored.restore_project(&ctx, saved);
+    assert_eq!(restored.doc.snapshot(), app.doc.snapshot());
+    assert_eq!(restored.planar.base_face_id, app.planar.base_face_id);
+    assert_eq!(restored.fold_progress, app.fold_progress);
+    assert_eq!(restored.fold_total_frames, app.fold_total_frames);
+    assert_eq!(restored.board_material, app.board_material);
+    assert_eq!(restored.board_thickness_mm, app.board_thickness_mm);
+    assert_eq!(restored.support_face_pt, app.support_face_pt);
+    assert_eq!(
+        restored.fold_tracks[0].keyframes,
+        app.fold_tracks[0].keyframes
+    );
+    let art = restored.artwork.as_ref().unwrap();
+    assert_eq!(art.pixels[10], 123);
+    assert_eq!(art.items.len(), 1);
+    assert!(restored
+        .build_animated_glb_bytes()
+        .unwrap()
+        .starts_with(b"glTF"));
+}
+
+#[test]
+fn replacing_same_revision_refreshes_hits_faces_and_mesh() {
+    let mut app = CadApp::default();
+    app.view_mode = ViewMode::Split;
+    let rectangle = |width| {
+        let mut doc = Document::new();
+        geometry::add_rectangle(
+            &mut doc,
+            Vec2::ZERO,
+            Vec2::new(width, 50.0),
+            StrokeKind::Cut,
+            None,
+        )
+        .unwrap();
+        doc
+    };
+    app.load_template_doc(rectangle(100.0), "primero");
+    app.ensure_mesh_3d();
+    let p = Vec2::new(100.0, 25.0);
+    assert!(app.spatial.nearest_segment(&app.doc, p, 0.1).is_some());
+    assert!(!app.cached_mesh_3d.tris.is_empty());
+    app.artwork_undo.push(None);
+    app.selected.insert(1);
+    app.load_template_doc(rectangle(200.0), "segundo");
+    assert!(app.artwork_undo.is_empty());
+    assert!(app.selected.is_empty());
+    assert!(app.spatial.nearest_segment(&app.doc, p, 0.1).is_none());
+    assert_eq!(app.planar.faces[0].area_mm2, 10000.0);
+    assert!(app.cached_mesh_3d.tris.is_empty());
+    app.ensure_mesh_3d();
+    assert!(!app.cached_mesh_3d.tris.is_empty());
+}
+
+#[test]
+fn bad_texture_is_rejected_before_replacing_the_document() {
+    let mut app = CadApp::default();
+    app.create_blank_artwork(&egui::Context::default());
+    let mut project = app.project();
+    project
+        .workspace
+        .as_mut()
+        .unwrap()
+        .artwork
+        .as_mut()
+        .unwrap()
+        .tex_w = usize::MAX;
+    let path = std::env::temp_dir().join(format!("tv2-{}-damaged.json", std::process::id()));
+    fs::write(&path, serde_json::to_vec(&project).unwrap()).unwrap();
+    assert!(project::load(&path, 8192).is_err());
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn numbered_folds_assign_overwrite_reject_base_and_remove() {
+    let mut app = CadApp::default();
+    app.load_template_doc(
+        templates::generate_tray(&templates::TrayParams::default()),
+        "Bandeja",
+    );
+    app.planar
+        .ensure_updated_with_auto_base(&app.doc, app.preferred_base_pt, true);
+    let base_id = app.planar.base_face_id.expect("tray must have base");
+    let flaps: Vec<usize> = (0..app.planar.faces.len())
+        .filter(|&f| f != base_id)
+        .collect();
+    assert!(flaps.len() >= 3);
+
+    // Base face cannot be assigned a fold number
+    assert!(!app.assign_numbered_fold_face(base_id, 1));
+    assert!(app.resolve_numbered_steps().is_empty());
+
+    // Same number can be assigned to multiple areas (simultaneous folding)
+    assert!(app.assign_numbered_fold_face(flaps[0], 1));
+    assert!(app.assign_numbered_fold_face(flaps[1], 1));
+    assert_eq!(
+        app.resolve_numbered_steps(),
+        vec![(flaps[0], 1), (flaps[1], 1)]
+    );
+
+    // Dragging a new number onto an already-numbered area overwrites it
+    assert!(app.assign_numbered_fold_face(flaps[1], 2));
+    assert_eq!(
+        app.resolve_numbered_steps(),
+        vec![(flaps[0], 1), (flaps[1], 2)]
+    );
+
+    // Removing one area leaves the other intact
+    assert!(app.remove_numbered_fold_face(flaps[0]));
+    assert_eq!(app.resolve_numbered_steps(), vec![(flaps[1], 2)]);
+
+    // Clearing all resets everything
+    assert!(app.clear_all_numbered_folds());
+    assert!(app.resolve_numbered_steps().is_empty());
+}
+
+#[test]
+fn set_final_keyframe_stretches_numbered_and_track_animations_to_full_duration() {
+    let mut app = CadApp::default();
+    app.load_template_doc(
+        templates::generate_tray(&templates::TrayParams::default()),
+        "Bandeja",
+    );
+    app.planar
+        .ensure_updated_with_auto_base(&app.doc, app.preferred_base_pt, true);
+    let base_id = app.planar.base_face_id.expect("tray must have base");
+    let flaps: Vec<usize> = (0..app.planar.faces.len())
+        .filter(|&f| f != base_id && !app.planar.faces[f].is_hole)
+        .collect();
+    assert!(flaps.len() >= 3);
+
+    let default_frames = app.fold_total_frames;
+    assert!(app.assign_numbered_fold_face(flaps[0], 1));
+    assert!(app.assign_numbered_fold_face(flaps[1], 2));
+
+    // User scrubs to 90° (fold_progress = 1.0, halfway on the 0..180° bar) and locks it as final keyframe!
+    app.fold_progress = 1.0;
+    assert!(app.action_set_final_keyframe_3d());
+
+    // Duration (total frames) must NOT shrink; playhead jumps to final frame (fold_progress = 2.0 -> 100%)
+    assert_eq!(app.fold_total_frames, default_frames);
+    assert!((app.fold_progress - 2.0).abs() < 1e-6);
+    assert_eq!(app.fold_tracks.len(), 2, "Only the 2 numbered flaps should have tracks");
+
+    let deg_at = |app: &CadApp, prog: f64, fid: usize| -> f64 {
+        app.current_fold_angles_vec_at(prog)
+            .iter()
+            .find(|&&(f, _)| f == fid)
+            .map(|&(_, r)| r.to_degrees())
+            .unwrap_or(0.0)
+    };
+
+    // Stretched across full 0..2.0 (0%..100%):
+    // - At 25% (prog = 0.5): flap 0 is halfway (45°), flap 1 is still 0°
+    assert!((deg_at(&app, 0.5, flaps[0]) - 45.0).abs() < 0.5);
+    assert!(deg_at(&app, 0.5, flaps[1]).abs() < 0.5);
+    // - At 50% (prog = 1.0): flap 0 reached 90°, flap 1 is at 0° (about to start)
+    assert!((deg_at(&app, 1.0, flaps[0]) - 90.0).abs() < 0.5);
+    assert!(deg_at(&app, 1.0, flaps[1]).abs() < 0.5);
+    // - At 75% (prog = 1.5): flap 0 holds 90°, flap 1 is halfway (45°)
+    assert!((deg_at(&app, 1.5, flaps[0]) - 90.0).abs() < 0.5);
+    assert!((deg_at(&app, 1.5, flaps[1]) - 45.0).abs() < 0.5);
+    // - At 100% (prog = 2.0, final frame): BOTH locked at 90° (NO rotation past 90°!), unnumbered flap 2 stays 0°!
+    assert!((deg_at(&app, 2.0, flaps[0]) - 90.0).abs() < 0.5);
+    assert!((deg_at(&app, 2.0, flaps[1]) - 90.0).abs() < 0.5);
+    assert!(deg_at(&app, 2.0, flaps[2]).abs() < 0.5);
+
+    // Calling 'Fijar fotograma final' again on existing fold_tracks at 50% (prog = 1.0)
+    // stretches 0..50% onto 0..100%, locking flap 0 at 90° and flap 1 at 0° at the final frame!
+    app.fold_progress = 1.0;
+    assert!(app.action_set_final_keyframe_3d());
+    assert_eq!(app.fold_total_frames, default_frames);
+    assert!((deg_at(&app, 1.0, flaps[0]) - 45.0).abs() < 0.5);
+    assert!((deg_at(&app, 2.0, flaps[0]) - 90.0).abs() < 0.5);
+    assert!(deg_at(&app, 2.0, flaps[1]).abs() < 0.5);
+}
+
+fn key_down(key: Key) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+fn shortcut_frame(app: &mut CadApp, ctx: &egui::Context, events: Vec<egui::Event>) {
+    let input = egui::RawInput { events, ..Default::default() };
+    let _ = ctx.run(input, |ctx| app.handle_shortcuts(ctx));
+}
+
+#[test]
+fn selection_adds_by_default_and_space_toggles_removal_once_per_press() {
+    let mut app = CadApp::default();
+    let ctx = egui::Context::default();
+    let a = app.doc.add_segment(Vec2::ZERO, Vec2::new(50., 0.), StrokeKind::Cut, None, None).unwrap();
+    let b = app.doc.add_segment(Vec2::new(0., 40.), Vec2::new(50., 40.), StrokeKind::Fold, None, Some(99)).unwrap();
+    let c = app.doc.add_segment(Vec2::new(0., 60.), Vec2::new(50., 60.), StrokeKind::Fold, None, Some(99)).unwrap();
+    let text = app.doc.add_text(Vec2::new(25., 90.), "Caja".into(), 5., [0; 3]);
+    let guide = app.doc.add_guide(GuideOrientation::Horizontal(110.));
+    let click = |app: &mut CadApp, x, y| {
+        let p = Vec2::new(x, y);
+        app.handle_canvas_click(p, p, 2., false, false);
+    };
+    click(&mut app, 25., 0.);
+    click(&mut app, 25., 40.);
+    click(&mut app, 25., 40.);
+    assert_eq!(app.selected, HashSet::from([a, b, c]));
+    let (min, max) = (Vec2::new(10., 80.), Vec2::new(40., 120.));
+    app.select_in_box(min, max, false);
+    assert_eq!(app.selected, HashSet::from([a, b, c, text, guide]));
+
+    shortcut_frame(&mut app, &ctx, vec![key_down(Key::Space)]);
+    shortcut_frame(&mut app, &ctx, vec![key_down(Key::Space)]); // held, egui marks a repeat
+    assert!(app.deselect_mode && app.tool == Tool::Select);
+    click(&mut app, 0., 40.);
+    assert!(app.draft.is_none());
+    assert_eq!(app.selected, HashSet::from([a, text, guide]));
+    click(&mut app, 25., 60.);
+    app.select_in_box(min, max, false);
+    click(&mut app, 25., -1000.);
+    assert!(app.selected.is_empty());
+
+    let mut release = key_down(Key::Space);
+    if let egui::Event::Key { pressed, .. } = &mut release {
+        *pressed = false;
+    }
+    shortcut_frame(&mut app, &ctx, vec![release, key_down(Key::Space)]);
+    assert!(!app.deselect_mode);
+    click(&mut app, 25., -1000.);
+    assert_eq!(app.selected, HashSet::from([a]));
+    click(&mut app, 25., 90.);
+    click(&mut app, 1000., 1000.);
+    assert_eq!(app.selected, HashSet::from([a, text, guide]));
+}
+
+#[test]
+fn enter_focuses_offset_field_and_applies_decimal_xy_as_one_undo() {
+    let mut app = CadApp::default();
+    let ctx = egui::Context::default();
+    let a = app.doc.add_segment(Vec2::ZERO, Vec2::new(50., 0.), StrokeKind::Cut, None, None).unwrap();
+    let text = app.doc.add_text(Vec2::new(20., 30.), "Caja".into(), 5., [0; 3]);
+    let guide = app.doc.add_guide(GuideOrientation::Vertical(10.));
+    app.doc.add_guide(GuideOrientation::Horizontal(40.));
+    app.selected.extend([a, text, guide]);
+    let mut canvas = None;
+    let mut frame = |app: &mut CadApp, events| {
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 650.)));
+        let _ = ctx.run(egui::RawInput { events, screen_rect, ..Default::default() }, |ctx| {
+            app.handle_shortcuts(ctx);
+            app.show_bottom_help(ctx, false, Color32::GRAY, Color32::WHITE);
+            let area = ctx.available_rect();
+            assert_eq!(area, *canvas.get_or_insert(area));
+        });
+    };
+    let enter = || {
+        let mut up = key_down(Key::Enter);
+        if let egui::Event::Key { pressed, .. } = &mut up { *pressed = false; }
+        vec![key_down(Key::Enter), up]
+    };
+    frame(&mut app, vec![]);
+    frame(&mut app, enter());
+    assert!(ctx.memory(|m| m.has_focus(egui::Id::new("selection_offset_xy"))));
+    frame(&mut app, vec![egui::Event::Text("2.125".into())]);
+    frame(&mut app, enter());
+    assert_eq!(app.doc.segments[0].p1, Vec2::ZERO);
+    frame(&mut app, vec![egui::Event::Text(" -3,75".into())]);
+    frame(&mut app, enter());
+    assert!(app.selection_offset_input.is_none());
+    assert_eq!(app.doc.segments[0].p1, Vec2::new(2.125, -3.75));
+    assert_eq!(app.doc.texts[0].pos, Vec2::new(22.125, 26.25));
+    assert_eq!(app.doc.guides[0].orientation, GuideOrientation::Vertical(12.125));
+    assert_eq!(app.doc.guides[1].orientation, GuideOrientation::Horizontal(40.));
+    assert!(app.doc.undo());
+    assert_eq!(app.doc.texts[0].pos, Vec2::new(20., 30.));
+    assert_eq!(app.doc.segments[0].p1, Vec2::ZERO);
+    frame(&mut app, enter());
+    frame(&mut app, vec![key_down(Key::Escape)]);
+    assert!(app.selection_offset_input.is_none());
+    assert_eq!(app.selected.len(), 3);
+    app.selected.clear();
+    frame(&mut app, vec![]);
+}
+
+#[test]
+fn p_centers_pointer_at_key_down_and_keeps_zoom_selection_and_line_draft() {
+    let mut app = CadApp::default();
+    let ctx = egui::Context::default();
+    let rect = Rect::from_min_max(Pos2::new(60., 80.), Pos2::new(900., 650.));
+    app.last_canvas_rect = Some(rect);
+    app.cam.center = Vec2::new(35., -20.);
+    app.cam.zoom = 3.75;
+    app.set_tool(Tool::Line);
+    app.draft = Some(Draft::LineStart(Vec2::ZERO));
+    app.selected.insert(1);
+    let at_press = Pos2::new(245., 516.);
+    let later = Pos2::new(640., 256.);
+    let target = app.cam.screen_to_world(rect, at_press);
+    shortcut_frame(&mut app, &ctx, vec![
+        egui::Event::PointerMoved(at_press), key_down(Key::P), egui::Event::PointerMoved(later),
+    ]);
+    assert_eq!(app.cam.world_to_screen(rect, target), rect.center());
+    assert_eq!(app.cam.zoom, 3.75);
+    assert!(app.tool == Tool::Line && matches!(app.draft, Some(Draft::LineStart(_))));
+    assert!(app.selected.contains(&1));
+    assert_eq!(Tool::Pen.shortcut_key(), None);
+    shortcut_frame(&mut app, &ctx, vec![key_down(Key::P)]);
+    assert_eq!(app.cam.world_to_screen(rect, target), rect.center());
+}
+
+#[test]
+fn p_in_split_view_only_pans_the_view_under_the_pointer() {
+    let mut app = CadApp::default();
+    let ctx = egui::Context::default();
+    app.view_mode = ViewMode::Split;
+    app.last_canvas_rect = Some(Rect::from_min_max(Pos2::ZERO, Pos2::new(400., 400.)));
+    app.cam_3d.last_viewport_rect = Some(Rect::from_min_max(Pos2::new(420., 0.), Pos2::new(820., 400.)));
+    let before = app.cam_3d.target;
+    shortcut_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(Pos2::new(730., 185.))]);
+    shortcut_frame(&mut app, &ctx, vec![key_down(Key::P)]);
+    assert!((app.cam_3d.target - before).len() > 1.);
+    assert_eq!(app.cam.center, Vec2::ZERO);
+    assert_eq!(app.tool, Tool::Select);
+    let after = app.cam_3d.target;
+    app.center_view_at(Pos2::new(410., 80.)); // gap between views
+    assert_eq!((app.cam_3d.target - after).len(), 0.);
+    assert_eq!(app.cam.center, Vec2::ZERO);
+}
+
+#[test]
+fn select_vertex_move_snaps_magnetically_and_ctrl_places_freely() {
+    let mut app = CadApp::default();
+    app.doc.segments.clear();
+    let seg_a = app
+        .doc
+        .add_segment(Vec2::new(0.0, 0.0), Vec2::new(0.0, 50.0), StrokeKind::Cut, None, None)
+        .unwrap();
+    let _seg_b = app
+        .doc
+        .add_segment(Vec2::new(-20.0, 70.0), Vec2::new(0.0, 70.0), StrokeKind::Fold, None, None)
+        .unwrap();
+    app.cam.zoom = 2.0;
+    app.tool = Tool::Select;
+    app.selected.clear();
+    app.selected.insert(seg_a);
+
+    // 1. Click near top vertex (0, 50) of selected line -> picks up vertex without moving (0, 0)
+    app.handle_canvas_click(Vec2::new(0.5, 49.5), Vec2::new(0.0, 50.0), 5.0, false, false);
+    assert!(matches!(
+        app.draft,
+        Some(Draft::SelectVertexMove {
+            seg_id,
+            move_p1: false,
+            fixed_pt,
+            ..
+        }) if seg_id == seg_a && fixed_pt.dist(Vec2::new(0.0, 0.0)) < 1e-6
+    ));
+
+    // 2. Click in space near (5, 65) WITHOUT Ctrl -> magnets to nearest vertex (0, 70)
+    app.handle_canvas_click(Vec2::new(5.0, 65.0), Vec2::new(5.0, 65.0), 5.0, false, false);
+    assert!(app.draft.is_none());
+    let s = &app.doc.segments[app.doc.find_segment_index(seg_a).unwrap()];
+    assert!(s.p1.dist(Vec2::new(0.0, 0.0)) < 1e-6, "Fixed opposite vertex must not move");
+    assert!(
+        s.p2.dist(Vec2::new(0.0, 70.0)) < 1e-6,
+        "Moved vertex must magnet to nearest vertex (0, 70), got ({}, {})",
+        s.p2.x,
+        s.p2.y
+    );
+
+    // 3. Pick up vertex again at (0, 70) and place at (12.3, 66.7) WITH Ctrl -> stays exact, no magnet
+    app.handle_canvas_click(Vec2::new(0.2, 69.8), Vec2::new(0.0, 70.0), 5.0, false, false);
+    assert!(matches!(app.draft, Some(Draft::SelectVertexMove { .. })));
+    app.handle_canvas_click(Vec2::new(12.3, 66.7), Vec2::new(0.0, 70.0), 5.0, true, false);
+    assert!(app.draft.is_none());
+    let s = &app.doc.segments[app.doc.find_segment_index(seg_a).unwrap()];
+    assert!(s.p1.dist(Vec2::new(0.0, 0.0)) < 1e-6, "Fixed opposite vertex must remain fixed");
+    assert!(
+        s.p2.dist(Vec2::new(12.3, 66.7)) < 1e-6,
+        "With Ctrl, vertex must stay at exact click (12.3, 66.7), got ({}, {})",
+        s.p2.x,
+        s.p2.y
+    );
+}
+
+#[test]
+fn scale_s_shortcut_and_second_s_extends_and_shortens_along_trajectory() {
+    assert_eq!(Tool::Scale.shortcut_key(), Some("S"));
+    assert_eq!(Tool::Select.shortcut_key(), Some("V"));
+
+    let mut app = CadApp::default();
+    app.doc.segments.clear();
+    // 45-degree diagonal segment from (0,0) to (100,100)
+    let seg_a = app
+        .doc
+        .add_segment(Vec2::new(0.0, 0.0), Vec2::new(100.0, 100.0), StrokeKind::Cut, None, None)
+        .unwrap();
+    // Remote horizontal segment whose vertex (-10, 140) creates a horizontal Smart Guide at Y = 140
+    let _seg_guide = app
+        .doc
+        .add_segment(Vec2::new(-50.0, 140.0), Vec2::new(-10.0, 140.0), StrokeKind::Fold, None, None)
+        .unwrap();
+    // Crossing line at Y = 60 (intersects 45-degree trajectory at (60, 60))
+    let _seg_cross = app
+        .doc
+        .add_segment(Vec2::new(0.0, 60.0), Vec2::new(200.0, 60.0), StrokeKind::Fold, None, None)
+        .unwrap();
+    app.cam.zoom = 2.0;
+    app.set_tool(Tool::Scale);
+
+    // 1. S×2 near (90, 90) grabs p2 = (100, 100), fixing p1 = (0, 0)
+    assert!(app.start_scale_extend_at(Vec2::new(90.0, 90.0)));
+    assert!(matches!(
+        app.draft,
+        Some(Draft::ScaleExtendLine {
+            seg_id,
+            move_p1: false,
+            fixed_pt,
+            ..
+        }) if seg_id == seg_a && fixed_pt.dist(Vec2::new(0.0, 0.0)) < 1e-6
+    ));
+
+    // Stretch toward Y = 140 Smart Guide without Ctrl -> snaps to (140, 140) keeping 45° trajectory
+    let (preview_pt, preview_snap, preview_sg) = app.spatial.snap_along_trajectory(
+        &app.doc,
+        seg_a,
+        Vec2::new(0.0, 0.0),
+        Vec2::new(1.0, 1.0).normalized().unwrap(),
+        Vec2::new(139.0, 139.2),
+        5.5,
+        false,
+    );
+    assert!(preview_pt.dist(Vec2::new(140.0, 140.0)) < 1e-5);
+    assert_eq!(preview_snap.kind, Some(SnapKind::SmartGuide));
+    assert!(preview_sg.h_guide.is_some());
+
+    app.handle_canvas_click(Vec2::new(139.0, 139.2), Vec2::new(139.0, 139.2), 5.0, false, false);
+    assert!(app.draft.is_none());
+    let s = &app.doc.segments[app.doc.find_segment_index(seg_a).unwrap()];
+    assert!(s.p1.dist(Vec2::new(0.0, 0.0)) < 1e-6);
+    assert!(
+        s.p2.dist(Vec2::new(140.0, 140.0)) < 1e-5,
+        "Expected Smart Guide stretch to (140, 140), got ({}, {})",
+        s.p2.x,
+        s.p2.y
+    );
+
+    // 2. S×2 again and shorten to crossing line at Y = 60 -> snaps to (60, 60) along trajectory
+    assert!(app.start_scale_extend_at(Vec2::new(135.0, 135.0)));
+    app.handle_canvas_click(Vec2::new(61.0, 60.5), Vec2::new(61.0, 60.5), 5.0, false, false);
+    let s = &app.doc.segments[app.doc.find_segment_index(seg_a).unwrap()];
+    assert!(s.p1.dist(Vec2::new(0.0, 0.0)) < 1e-6);
+    assert!(
+        s.p2.dist(Vec2::new(60.0, 60.0)) < 1e-5,
+        "Expected shorten to crossing line (60, 60), got ({}, {})",
+        s.p2.x,
+        s.p2.y
+    );
+
+    // 3. S×2 again and click near Smart Guide Y = 140 WITH Ctrl -> ignores Smart Guide & snaps freely along trajectory
+    assert!(app.start_scale_extend_at(Vec2::new(58.0, 58.0)));
+    app.handle_canvas_click(Vec2::new(138.0, 140.0), Vec2::new(140.0, 140.0), 5.0, true, false);
+    let s = &app.doc.segments[app.doc.find_segment_index(seg_a).unwrap()];
+    assert!(s.p1.dist(Vec2::new(0.0, 0.0)) < 1e-6);
+    // Projection of (138, 140) onto y = x is (139, 139)
+    assert!(
+        s.p2.dist(Vec2::new(139.0, 139.0)) < 1e-5,
+        "With Ctrl, must ignore Smart Guide and stay at raw trajectory projection (139, 139), got ({}, {})",
+        s.p2.x,
+        s.p2.y
+    );
+}

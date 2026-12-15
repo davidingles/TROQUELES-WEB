@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="es" data-visor-state="idle">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <title>Tu caja · Visor 3D</title>
+  <meta name="description" content="Visor 3D sencillo con Three.js: el modelo gira solo y puedes girarlo, escalarlo y moverlo con el ratón o el dedo." />
+  <meta name="theme-color" content="#0a0d16" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='88'>&#128230;</text></svg>" />
+  <link rel="stylesheet" href="./css/styles.css?v=anim-2" />
+
+  <!-- Única librería externa: three.js (módulos ES servidos por CDN) -->
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="app">
+    <section id="client-gate" class="client-gate" aria-labelledby="client-title">
+      <form id="client-form" class="client-card">
+        <span class="client-eyebrow">VISOR 3D</span>
+        <h1 id="client-title">Tu caja, en tus manos.</h1>
+        <p>Introduce la clave que te hemos facilitado para ver tu caja en 3D.</p>
+        <label for="client-key">Clave de tu caja</label>
+        <input id="client-key" name="key" type="text" required maxlength="84" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Ejemplo: cliente123" aria-describedby="client-help client-status" autofocus />
+        <p id="client-help" class="client-help">Puedes escribir el nombre con o sin .glb. Respeta las mayúsculas.</p>
+        <button id="client-submit" class="btn btn--primary" type="submit">Ver mi caja</button>
+        <p id="client-status" role="status" aria-live="polite"></p>
+      </form>
+    </section>
+    <canvas id="scene" aria-label="Visor 3D interactivo"></canvas>
+
+    <!-- Título y origen del modelo -->
+    <header class="hud hud--top">
+      <h1 class="title">Visor 3D</h1>
+      <p class="source" id="source-label"></p>
+    </header>
+
+    <!-- Ayuda de controles: ratón o táctil según el dispositivo -->
+    <aside class="hud hud--hints" aria-label="Controles">
+      <ul class="hints hints--mouse">
+        <li><span class="key">Arrastrar</span> girar</li>
+        <li><span class="key">Rueda</span> escalar (zoom)</li>
+        <li><span class="key">Botón derecho</span> mover</li>
+      </ul>
+      <ul class="hints hints--touch">
+        <li><span class="key">1 dedo</span> girar</li>
+        <li><span class="key">Pellizcar</span> escalar</li>
+        <li><span class="key">2 dedos</span> mover</li>
+      </ul>
+    </aside>
+
+    <!-- Acciones -->
+    <div class="hud hud--actions">
+      <button id="btn-rotate" class="btn" type="button" aria-pressed="false">Animar</button>
+      <button id="btn-reset" class="btn" type="button">Reiniciar vista</button>
+      <button id="btn-change" class="btn btn--primary" type="button">Otra caja</button>
+    </div>
+
+    <!-- Solapas de arriba: abrir y cerrar la caja -->
+    <section class="hud hud--flaps" id="flaps-panel" aria-label="Solapas de arriba" hidden>
+      <h2 class="panel__title">Solapas de arriba</h2>
+      <ul class="flaps" id="flaps-list"></ul>
+      <button id="btn-flaps-reset" class="btn btn--small" type="button">Reiniciar solapas</button>
+    </section>
+
+    
+    <!-- Control de animación y plegado -->
+    <section class="hud hud--animation" id="anim-panel" aria-label="Animación de montaje" hidden>
+      <div class="anim-bar">
+        <button id="btn-anim-play" class="btn anim-play-btn" type="button" aria-label="Reproducir o detener montaje">
+          <span id="anim-icon" class="anim-icon" aria-hidden="true">▶</span>
+          <span id="anim-play-text">Montaje</span>
+        </button>
+        <span class="anim-label" id="anim-min-label">0%</span>
+        <input id="anim-slider" type="range" min="0" max="100" value="0" step="1" aria-label="Progreso del montaje" />
+        <span class="anim-label" id="anim-val-label">0%</span>
+      </div>
+    </section>
+
+    <!-- Estado de carga -->
+    <div class="overlay overlay--hidden" id="overlay">
+      <div class="spinner" aria-hidden="true"></div>
+      <p class="overlay__text" id="overlay-text">Cargando visor…</p>
+    </div>
+
+    <noscript>
+      <div class="overlay"><p class="overlay__text">Este visor necesita JavaScript activado.</p></div>
+    </noscript>
+  </div>
+
+  <script type="module" src="./js/main.js?v=20261126-montaje"></script>
+</body>
+</html>
