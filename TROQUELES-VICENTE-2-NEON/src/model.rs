@@ -289,8 +289,18 @@ pub struct TextItem {
     pub color: [u8; 3],
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum DimsMode {
+    Hidden,
+    Principales,
+    Todas,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DocumentSnapshot {
+    // Solo se guarda en pasos que también cambian las cotas automáticas.
+    #[serde(skip)]
+    auto_dims: Option<DimsMode>,
     pub segments: Vec<Segment>,
     pub guides: Vec<Guide>,
     pub bezier_paths: Vec<BezierPath>,
@@ -350,6 +360,7 @@ impl Document {
 
     pub fn snapshot(&self) -> DocumentSnapshot {
         DocumentSnapshot {
+            auto_dims: None,
             segments: self.segments.clone(),
             guides: self.guides.clone(),
             bezier_paths: self.bezier_paths.clone(),
@@ -383,6 +394,31 @@ impl Document {
 
     pub fn can_redo(&self) -> bool {
         !self.redo_stack.is_empty()
+    }
+
+    pub fn history_allowed(&self, redo: bool, die: bool, dims: bool) -> bool {
+        let stack = if redo { &self.redo_stack } else { &self.undo_stack };
+        stack.last().is_none_or(|snap| {
+            (dims || (snap.auto_dims.is_none() && self.dimensions == snap.dimensions))
+                && (die || (self.segments == snap.segments && self.guides == snap.guides
+                    && self.bezier_paths == snap.bezier_paths && self.texts == snap.texts
+                    && self.fills == snap.fills))
+        })
+    }
+
+    pub fn push_dim_undo(&mut self, mode: DimsMode) {
+        self.push_undo();
+        if let Some(step) = self.undo_stack.last_mut() {
+            step.auto_dims = Some(mode);
+        }
+    }
+
+    pub fn apply_history(&mut self, redo: bool, mode: &mut DimsMode) {
+        let stack = if redo { &mut self.redo_stack } else { &mut self.undo_stack };
+        if let Some(previous) = stack.last_mut().and_then(|step| step.auto_dims.as_mut()) {
+            std::mem::swap(previous, mode);
+        }
+        if redo { self.redo(); } else { self.undo(); }
     }
 
     pub fn undo(&mut self) -> bool {

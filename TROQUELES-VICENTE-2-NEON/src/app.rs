@@ -33,6 +33,8 @@ use crate::viewport_3d::{self, Camera3D};
 mod tests;
 mod ai;
 mod placement;
+pub(crate) mod layers;
+use layers::{Kind as LayerKind, Layers};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewMode {
@@ -762,6 +764,7 @@ fn load_stamp_preview_cards() -> Vec<StampPreviewCard> {
 }
 
 pub struct CadApp {
+    layers: Layers,
     pub doc: Document,
     pub spatial: SpatialIndex,
     pub cam: Camera2D,
@@ -917,6 +920,7 @@ pub struct CadApp {
     pub piece_name_input: String,
     pub saved_pieces: Vec<(String, PathBuf)>,
     pub artwork: Option<ArtworkOverlay>,
+    layer_undo: Option<(LayerKind, u64)>,
     pub artwork_undo: Vec<Option<ArtworkSnapshot>>,
     pub editing_artwork: bool,
     pub artwork_drag: Option<ArtworkDrag>,
@@ -1026,6 +1030,7 @@ impl Default for CadApp {
     fn default() -> Self {
         Self {
             doc: Document::new(),
+            layers: Layers::default(),
             spatial: SpatialIndex::default(),
             cam: Camera2D::default(),
             tool: Tool::Select,
@@ -1171,6 +1176,7 @@ impl Default for CadApp {
             piece_name_input: String::new(),
             saved_pieces: templates::list_pieces(),
             artwork: None,
+            layer_undo: None,
             artwork_undo: Vec::new(),
             editing_artwork: false,
             artwork_drag: None,
@@ -1323,6 +1329,11 @@ impl CadApp {
     }
 
     fn set_tool(&mut self, next: Tool) {
+        if !self.tool_allowed(next) {
+            self.tool = Tool::Select;
+            self.draft = None;
+            return;
+        }
         if next != Tool::Select {
             self.last_tool = Some(next);
         }
@@ -1442,14 +1453,14 @@ impl CadApp {
 
     #[inline]
     fn smart_guides_active(&self) -> bool {
-        !self.any_face_pick_active()
+        !self.layers.die.hidden && !self.any_face_pick_active()
             && ((self.smart_guides_enabled && self.tool.uses_smart_guides())
                 || matches!(self.draft, Some(Draft::ScaleExtendLine { .. })))
     }
 
     #[inline]
     fn live_corners_active(&self) -> bool {
-        !self.deselect_mode && self.tool.uses_live_corners() && !self.any_face_pick_active()
+        !self.deselect_mode && self.layers.die.editable() && self.tool.uses_live_corners() && !self.any_face_pick_active()
     }
 
     fn current_stroke_color(&self) -> Option<[u8; 3]> {
@@ -1470,7 +1481,7 @@ impl CadApp {
         } else if rgb == StrokeKind::Cut.default_rgb() {
             self.active_kind = StrokeKind::Cut;
         }
-        if apply_to_selection && !self.selected.is_empty() {
+        if self.layers.die.editable() && apply_to_selection && !self.selected.is_empty() {
             let ids: Vec<u64> = self.selected.iter().copied().collect();
             self.doc.push_undo();
             let n = geometry::apply_color_to_segments(&mut self.doc, &ids, rgb);
@@ -2325,6 +2336,7 @@ impl CadApp {
 
     /// Commits a list of dimensions with the given parallel offset and active `self.dim_color`.
     fn commit_dimensions(&mut self, dims: Vec<(Vec2, Vec2, String)>, offset: Vec2, msg_suffix: &str) {
+        if !self.require_layer(LayerKind::Dims) { return; }
         self.doc.push_undo();
         let count = dims.len();
         let col = self.dim_color;
@@ -2351,6 +2363,7 @@ impl CadApp {
     }
 
     fn commit_circle_dimension(&mut self, center: Vec2, radius: f64, is_diameter: bool, cursor: Vec2) {
+        if !self.require_layer(LayerKind::Dims) { return; }
         let dir = cursor.sub(center).normalized().unwrap_or(Vec2::new(1.0, 0.0));
         let dist = cursor.dist(center);
         let text_pos = if dist > radius * 1.15 {
@@ -2395,6 +2408,7 @@ impl CadApp {
     }
 
     fn commit_angle_dimension(&mut self, vertex: Vec2, dir1: Vec2, dir2: Vec2, cursor: Vec2) {
+        if !self.require_layer(LayerKind::Dims) { return; }
         let (start_angle, sweep_angle, arc_radius) =
             geometry::compute_angle_dimension_sector(vertex, dir1, dir2, cursor);
         let deg = sweep_angle.to_degrees();
@@ -2442,6 +2456,7 @@ impl CadApp {
     /// are currently visible, converts them into editable/selectable `doc.dimensions` first
     /// (hiding the automatic overlay to avoid duplicates) so every visible dimension is selected.
     fn select_all_dimensions(&mut self) {
+        if !self.require_layer(LayerKind::Dims) { return; }
         if self.dims_mode != DimsMode::Hidden {
             self.planar
                 .ensure_updated_with_auto_base(&self.doc, self.preferred_base_pt, false);
@@ -2449,7 +2464,7 @@ impl CadApp {
             let auto_dims =
                 renderer_2d::collect_visible_auto_dims(&self.planar, self.dims_mode, ext_mm);
             if !auto_dims.is_empty() {
-                self.doc.push_undo();
+                self.doc.push_dim_undo(self.dims_mode);
                 for ad in auto_dims {
                     let (p1, p2, offset) = match (ad.ext1, ad.ext2) {
                         (Some(e1), Some(e2)) => (e1, e2, ad.p1.sub(e1)),
@@ -2527,6 +2542,7 @@ impl CadApp {
     }
 
     fn delete_connected_or_guide(&mut self, id: u64, is_guide: bool, prefix: &str) {
+        if !self.require_layer(LayerKind::Die) { return; }
         self.doc.push_undo();
         if is_guide {
             self.doc.guides.retain(|g| g.id != id);
@@ -2570,6 +2586,7 @@ impl CadApp {
     }
 
     fn nearest_segment_or_guide(&mut self, pt: Vec2, hit_tol: f64, fallback_any: bool) -> Option<(u64, bool)> {
+        if !self.layers.die.editable() {return None;}
         let seg = self.spatial.nearest_segment_with_dist(&self.doc, pt, hit_tol);
         let guide = self.spatial.nearest_guide_with_dist(&self.doc, pt, hit_tol).map(|(g, d)| (g.id, d));
         match (seg, guide) {
@@ -3299,7 +3316,7 @@ impl CadApp {
         if ctrl && !alt && !shift && self.tool == Tool::Texture && !self.artwork_undo.is_empty() {
             let z_pressed = ctx.input(|i| i.key_pressed(Key::Z));
             if z_pressed && self.paint_tool != PaintTool::Text {
-                self.undo_artwork(ctx);
+                self.apply_history(ctx, false);
                 return;
             }
         }
@@ -4031,6 +4048,7 @@ impl CadApp {
         }
         // Shift+N: Desplazar el número de la cota más cercana con línea indicadora
         if shift && ctx.input(|i| i.key_pressed(Key::N)) && self.mouse_over_canvas {
+            if !self.require_layer(LayerKind::Dims) {return;}
             let pt = self.last_world_mouse;
             let mut best: Option<(u64, f64)> = None;
             for dim in &self.doc.dimensions {
@@ -4210,6 +4228,7 @@ impl CadApp {
             return;
         }
         if ctx.input(|i| i.key_pressed(Key::T)) && self.mouse_over_canvas {
+            if !self.require_layer(LayerKind::Die) {return;}
             self.set_tool(Tool::SmartTrim);
             if let Some(id) = self.spatial.nearest_segment(&self.doc, self.last_world_mouse, f64::INFINITY) {
                 self.doc.push_undo();
@@ -4224,6 +4243,7 @@ impl CadApp {
             return;
         }
         if ctx.input(|i| i.key_pressed(Key::F)) && self.mouse_over_canvas {
+            if !self.require_layer(LayerKind::Die) {return;}
             if let Some(id) = self.spatial.nearest_segment(&self.doc, self.last_world_mouse, f64::INFINITY) {
                 self.doc.push_undo();
                 match geometry::extend_or_trim_from_cursor_f(&mut self.doc, id, self.last_world_mouse) {
@@ -4898,6 +4918,7 @@ impl CadApp {
 
     /// Hit-tests user dimensions (line segment, extension lines, label, or angle arc).
     fn nearest_dimension(&self, pt: Vec2, max_dist: f64) -> Option<u64> {
+        if !self.layers.dims.editable() {return None;}
         let mut best: Option<(u64, f64)> = None;
         for dim in &self.doc.dimensions {
             let mut d = f64::INFINITY;
@@ -5109,10 +5130,12 @@ impl CadApp {
             }
         } else {
             self.selected.extend(ids);
+            self.filter_layer_selection();
         }
     }
 
     fn select_segment(&mut self, id: u64, ctrl: bool) {
+        if !self.require_layer(LayerKind::Die) { return; }
         let Some(idx) = self.doc.find_segment_index(id) else { return };
         let seg = &self.doc.segments[idx];
         if self.select_same_color && self.tool == Tool::Select {
@@ -5175,6 +5198,7 @@ impl CadApp {
         for t in &self.doc.texts {
             self.selected.insert(t.id);
         }
+        self.filter_layer_selection();
         self.select_same_color = false;
         self.status = format!(
             "Seleccionar todo: {} elemento(s) seleccionado(s). Usa Ctrl+C/Ctrl+X, G para mover o D/Supr para borrar.",
@@ -5330,6 +5354,12 @@ impl CadApp {
             .map(|(p, k)| (p, Some(k)))
             .unwrap_or((world_raw, None));
 
+        if (!clip.dimensions.is_empty() && !self.require_layer(LayerKind::Dims))
+            || ((!clip.segments.is_empty() || !clip.texts.is_empty() || !clip.bezier_paths.is_empty() || !clip.guides.is_empty())
+                && !self.require_layer(LayerKind::Die)) {
+            self.draft = None;
+            return;
+        }
         let ref_pt = clip.ref_point;
         let (sx, sy) = Self::quadrant_signs(quadrant);
         self.doc.push_undo();
@@ -5539,6 +5569,11 @@ impl CadApp {
     }
 
     fn handle_canvas_click(&mut self, world_raw: Vec2, world_snap: Vec2, hit_tol: f64, ctrl: bool, shift: bool) {
+        if !self.tool_allowed(self.tool) { return; }
+        if self.tool == Tool::Dimension && self.layers.die.hidden && self.dim_mode != DimMode::PointToPoint {
+            self.status = "Muestra la capa «Troquel» para acotar sus vectores.".into();
+            return;
+        }
         self.typed_buf.clear();
         self.star_wheel_accum = 0.0;
         self.last_f_seg = None;
@@ -5965,7 +6000,7 @@ impl CadApp {
                         } else {
                             self.draft = Some(Draft::DimFirstVec(id));
                             self.selected.clear();
-                            self.selected.insert(id);
+                            if self.layers.die.editable() { self.selected.insert(id); }
                             self.status = "Acotar (M×2): 1º vector seleccionado. Haz clic cerca del 2º vector.".into();
                         }
                     } else {
@@ -6055,7 +6090,7 @@ impl CadApp {
                         } else {
                             self.draft = Some(Draft::DimAngleFirst(id));
                             self.selected.clear();
-                            self.selected.insert(id);
+                            if self.layers.die.editable() { self.selected.insert(id); }
                             self.status = "Acotar Ángulo (M×6): 1ª línea seleccionada. Haz clic en la 2ª línea.".into();
                         }
                     } else {
@@ -9116,6 +9151,7 @@ impl CadApp {
     }
 
     fn transform_dieline(&mut self, rot_cw: i32, flip_h: bool, flip_v: bool) {
+        if !self.require_layer(LayerKind::Die) { return; }
         if self.doc.segments.is_empty() && self.doc.guides.is_empty() {
             return;
         }
@@ -9185,7 +9221,7 @@ impl CadApp {
                 }
             }
         }
-        for d in &mut self.doc.dimensions {
+        for d in self.doc.dimensions.iter_mut().filter(|_| self.layers.dims.editable()) {
             d.p1 = xform(d.p1);
             d.p2 = xform(d.p2);
             d.offset = xform_vec(d.offset);
@@ -9261,6 +9297,9 @@ impl CadApp {
     }
 
     fn reset_document_state(&mut self) {
+        self.layers = Layers::default();
+        self.tool = Tool::Select;
+        self.texture_marker_active = false;
         self.ai = ai::Panel::default();
         self.selection_offset_input = None;
         self.deselect_mode = false;
@@ -9298,6 +9337,7 @@ impl CadApp {
         self.picking_base = false;
         self.reset_3d_fold_state();
         self.artwork = None;
+        self.layer_undo = None;
         self.artwork_undo.clear();
         self.editing_artwork = false;
         self.artwork_drag = None;
@@ -9312,6 +9352,7 @@ impl CadApp {
     fn restore_project(&mut self, ctx: &egui::Context, project: Project<Document>) {
         self.replace_document(project.document);
         if let Some(state) = project.workspace {
+            self.layers = state.layers;
             self.preferred_base_pt = state.base;
             self.board_material = state.material;
             self.board_thickness_mm = state.thickness_mm;
@@ -9319,7 +9360,12 @@ impl CadApp {
             self.dims_mode = state.dims_mode;
             self.show_area_names = state.show_area_names;
             self.planar.ensure_updated_with_auto_base(&self.doc, state.base, false);
-            if let Some(art) = state.artwork {
+            if let Some(mut art) = state.artwork {
+                if !art.visible {
+                    self.layers.print.hidden = true;
+                    self.layers.notes.hidden = true;
+                    art.visible = true;
+                }
                 self.restore_artwork(ctx, art);
             }
             self.restore_fold_snapshot(state.folds);
@@ -9371,6 +9417,7 @@ impl CadApp {
     }
 
     fn action_clean_overlaps(&mut self) {
+        if !self.require_layer(LayerKind::Die) { return; }
         if self.doc.segments.len() < 2 {
             self.status = "Limpieza técnica: no hay suficientes trazos para analizar solapamientos.".into();
             return;
@@ -9389,6 +9436,7 @@ impl CadApp {
     }
 
     fn action_el_dibujante(&mut self) {
+        if !self.require_layer(LayerKind::Die) { return; }
         if self.doc.segments.is_empty() {
             self.status = "El dibujante: no hay trazos en el lienzo.".into();
             return;
@@ -9447,13 +9495,13 @@ impl CadApp {
         let paint_items: &[renderer_2d::PaintItem] = self
             .artwork
             .as_ref()
-            .map(|a| a.items.as_slice())
+            .filter(|a| a.show_notes && a.visible).map(|a| a.items.as_slice())
             .unwrap_or(&[]);
         let pdf_bytes = match io_cad::export_pdf_bytes_with_notes(
-            &self.doc,
+            &self.visible_export(),
             self.pdf_page_mode,
             Some(&self.planar),
-            self.dims_mode,
+            self.visible_dims(),
             paint_items,
         ) {
             Ok(b) => b,
@@ -9497,13 +9545,13 @@ impl CadApp {
         let paint_items: &[renderer_2d::PaintItem] = self
             .artwork
             .as_ref()
-            .map(|a| a.items.as_slice())
+            .filter(|a| a.show_notes && a.visible).map(|a| a.items.as_slice())
             .unwrap_or(&[]);
         let pdf_bytes = match io_cad::export_pdf_bytes_with_notes(
-            &self.doc,
+            &self.visible_export(),
             self.pdf_page_mode,
             Some(&self.planar),
-            self.dims_mode,
+            self.visible_dims(),
             paint_items,
         ) {
             Ok(b) => b,
@@ -9589,6 +9637,7 @@ public class MapiHelper {{\n\
     }
 
     fn action_export_svg(&mut self) {
+        if self.layers.die.hidden { self.status = "Muestra la capa «Troquel» para exportar SVG.".into(); return; }
         let Some(path) = rfd::FileDialog::new()
             .set_title("Exportar SVG 1:1 en milímetros")
             .set_file_name("troquel.svg")
@@ -9597,7 +9646,7 @@ public class MapiHelper {{\n\
         else {
             return;
         };
-        let svg = io_cad::export_svg_1to1(&self.doc);
+        let svg = io_cad::export_svg_1to1(&self.visible_export());
         match std::fs::write(&path, svg) {
             Ok(_) => {
                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("troquel.svg").to_string();
@@ -9609,6 +9658,7 @@ public class MapiHelper {{\n\
     }
 
     fn action_export_dxf(&mut self) {
+        if self.layers.die.hidden { self.status = "Muestra la capa «Troquel» para exportar DXF.".into(); return; }
         let Some(path) = rfd::FileDialog::new()
             .set_title("Exportar DXF 1:1 en milímetros (ArtiosCAD / AutoCAD)")
             .set_file_name("troquel.dxf")
@@ -9617,7 +9667,7 @@ public class MapiHelper {{\n\
         else {
             return;
         };
-        let dxf = io_cad::export_dxf_1to1(&self.doc);
+        let dxf = io_cad::export_dxf_1to1(&self.visible_export());
         match std::fs::write(&path, dxf) {
             Ok(_) => {
                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("troquel.dxf").to_string();
@@ -9632,6 +9682,7 @@ public class MapiHelper {{\n\
         Project {
             document: &self.doc,
             workspace: Some(Workspace {
+                layers: self.layers,
                 base: self.preferred_base_pt,
                 folds: self.fold_snapshot(),
                 frames: self.fold_total_frames,
@@ -9649,6 +9700,8 @@ public class MapiHelper {{\n\
         use std::hash::{Hash, Hasher};
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         self.doc.revision.hash(&mut hash);
+        self.layers.hash(&mut hash);
+        (self.dims_mode as u8).hash(&mut hash);
         self.board_material.hash(&mut hash);
         self.board_thickness_mm.to_bits().hash(&mut hash);
         self.fold_total_frames.hash(&mut hash);
@@ -9673,7 +9726,7 @@ public class MapiHelper {{\n\
         if let Some(saved) = self.clean_project {
             return self.project_signature() != saved;
         }
-        !self.doc.segments.is_empty() || !self.doc.guides.is_empty()
+        self.layers != Layers::default() || !self.doc.segments.is_empty() || !self.doc.guides.is_empty()
             || !self.doc.bezier_paths.is_empty() || !self.doc.dimensions.is_empty()
             || !self.doc.texts.is_empty() || !self.doc.fills.is_empty() || self.artwork.is_some()
     }
@@ -9804,6 +9857,7 @@ public class MapiHelper {{\n\
     }
 
     fn push_fold_undo(&mut self) {
+        self.layer_undo = None;
         self.fold_undo_stack.push(self.fold_snapshot());
         if self.fold_undo_stack.len() > 100 {
             self.fold_undo_stack.remove(0);
@@ -9822,15 +9876,23 @@ public class MapiHelper {{\n\
 
     // Toolbar and shortcuts must restore the same history and refresh the same caches.
     fn apply_history(&mut self, ctx: &egui::Context, redo: bool) {
-        if !redo && (self.tool == Tool::Texture || self.editing_artwork || self.texture_marker_active)
-            && !self.artwork_undo.is_empty()
+        // La papelera está disponible en cualquier modo. Priorizar su historial
+        // hasta que se haga otra edición, incluso si cambia la herramienta.
+        let cleared = self.layer_undo
+            .filter(|(_, revision)| !redo && *revision == self.doc.revision)
+            .map(|(kind, _)| kind);
+        let art_context = match cleared {
+            Some(kind) => matches!(kind, LayerKind::Print | LayerKind::Notes),
+            None => self.tool == Tool::Texture || self.editing_artwork || self.texture_marker_active,
+        };
+        if !redo && art_context && !self.artwork_undo.is_empty()
         {
             self.undo_artwork(ctx);
             return;
         }
         let fold_available = if redo { !self.fold_redo_stack.is_empty() } else { !self.fold_undo_stack.is_empty() };
         let cad_available = if redo { self.doc.can_redo() } else { self.doc.can_undo() };
-        if fold_available && (self.is_3d_undo_context() || !cad_available) {
+        if cleared.is_none() && fold_available && (self.is_3d_undo_context() || !cad_available) {
             if redo { self.redo_fold(); } else { self.undo_fold(); }
             return;
         }
@@ -9838,7 +9900,12 @@ public class MapiHelper {{\n\
             if !redo && !self.artwork_undo.is_empty() { self.undo_artwork(ctx); }
             return;
         }
-        if redo { self.doc.redo(); } else { self.doc.undo(); }
+        if !self.doc.history_allowed(redo,self.layers.die.editable(),self.layers.dims.editable()) {
+            self.status = "El cambio afecta a una capa oculta o bloqueada.".into();
+            return;
+        }
+        self.layer_undo = None;
+        self.doc.apply_history(redo, &mut self.dims_mode);
         self.selected.clear();
         self.draft = None;
         self.last_paste = None;
@@ -9867,6 +9934,7 @@ public class MapiHelper {{\n\
 
     fn redo_fold(&mut self) -> bool {
         if let Some(next) = self.fold_redo_stack.pop() {
+            self.layer_undo = None;
             self.fold_undo_stack.push(self.fold_snapshot());
             self.restore_fold_snapshot(next);
             self.status = format!(
@@ -10001,6 +10069,7 @@ public class MapiHelper {{\n\
     }
 
     fn push_artwork_undo(&mut self) {
+        self.layer_undo = None;
         self.artwork_undo.push(self.artwork_snapshot());
         if self.artwork_undo.len() > 25 {
             self.artwork_undo.remove(0);
@@ -10029,6 +10098,8 @@ public class MapiHelper {{\n\
             }
         });
         self.artwork = Some(ArtworkOverlay {
+            show_print: !self.layers.print.hidden,
+            show_notes: !self.layers.notes.hidden,
             texture: tex,
             tex_w: s.tex_w,
             tex_h: s.tex_h,
@@ -10054,7 +10125,12 @@ public class MapiHelper {{\n\
     }
 
     fn undo_artwork(&mut self, ctx: &egui::Context) {
+        if !self.can_undo_art_layers() {
+            self.status = "El cambio afecta a una capa oculta o bloqueada.".into();
+            return;
+        }
         if let Some(prev) = self.artwork_undo.pop() {
+            self.layer_undo = None;
             match prev {
                 None => {
                     self.artwork = None;
@@ -10067,6 +10143,7 @@ public class MapiHelper {{\n\
                 }
                 Some(s) => {
                     self.restore_artwork(ctx, s);
+                    self.sync_art_layers();
                     self.status = "Deshacer aplicado en textura.".into();
                 }
             }
@@ -10080,7 +10157,7 @@ public class MapiHelper {{\n\
         let Some(sel) = self.paint_selection else {
             return;
         };
-        if self.artwork.is_none() {
+        if self.artwork.is_none() || !self.layers.paint_editable(sel) {
             self.paint_selection = None;
             return;
         }
@@ -11804,6 +11881,7 @@ public class MapiHelper {{\n\
     }
 
     fn action_load_artwork(&mut self, ctx: &egui::Context) {
+        if !self.require_layer(LayerKind::Print) {return;}
         let Some(path) = rfd::FileDialog::new()
             .set_title("Colocar imagen de gráfica / referencia (PNG / JPG)")
             .add_filter("Imágenes (PNG / JPG)", &["png", "jpg", "jpeg"])
@@ -11890,6 +11968,8 @@ public class MapiHelper {{\n\
             let color_img = egui::ColorImage::from_rgba_unmultiplied([pad_w, pad_h], &padded);
             let tex = ctx.load_texture(&name, color_img, egui::TextureOptions::LINEAR);
             self.artwork = Some(ArtworkOverlay {
+            show_print: !self.layers.print.hidden,
+            show_notes: !self.layers.notes.hidden,
                 texture: tex,
                 tex_w: pad_w,
                 tex_h: pad_h,
@@ -11963,6 +12043,8 @@ public class MapiHelper {{\n\
         let color_img = egui::ColorImage::from_rgba_unmultiplied([pad_w, pad_h], &padded);
         let tex = ctx.load_texture("rotulador_canvas", color_img, egui::TextureOptions::LINEAR);
         self.artwork = Some(ArtworkOverlay {
+            show_print: !self.layers.print.hidden,
+            show_notes: !self.layers.notes.hidden,
             texture: tex,
             tex_w: pad_w,
             tex_h: pad_h,
@@ -12110,6 +12192,7 @@ public class MapiHelper {{\n\
 
     /// Applies the parametric transformation from the top-left `Ancho / Largo / Alto` HUD inputs.
     fn apply_parametric_hud_dimensions(&mut self) {
+        if !self.require_layer(LayerKind::Die) { return; }
         self.planar
             .ensure_updated_with_auto_base(&self.doc, self.preferred_base_pt, false);
 
@@ -12158,7 +12241,7 @@ public class MapiHelper {{\n\
                 self.doc.segments = res.doc.segments;
                 self.doc.guides = res.doc.guides;
                 self.doc.bezier_paths = res.doc.bezier_paths;
-                self.doc.dimensions = res.doc.dimensions;
+                if self.layers.dims.editable() { self.doc.dimensions = res.doc.dimensions; }
                 self.doc.fills = res.doc.fills;
                 self.doc.texts = res.doc.texts;
                 self.doc.next_id = res.doc.next_id;
@@ -12225,6 +12308,7 @@ public class MapiHelper {{\n\
     }
 
     fn apply_dieboard_template(&mut self) {
+        if !self.require_layer(LayerKind::Die) { return; }
         let has_dieline = self
             .doc
             .segments
@@ -12404,6 +12488,7 @@ public class MapiHelper {{\n\
         prefer_custom_or_selection: bool,
         variant_idx: usize,
     ) {
+        if !self.require_layer(LayerKind::Die) || !self.require_layer(LayerKind::Dims) { return; }
         self.pallet_kind = kind;
         let Some((bw, bl, src_lbl)) = self.detect_box_footprint_for_pallet(prefer_custom_or_selection) else {
             self.status = "Paletizado: carga un troquel o dibuja un rectángulo (C) y pulsa Calcular.".into();
@@ -12477,6 +12562,7 @@ public class MapiHelper {{\n\
     }
 
     fn run_empty_pallet(&mut self, kind: PalletKind) {
+        if !self.require_layer(LayerKind::Die) || !self.require_layer(LayerKind::Dims) { return; }
         self.pallet_kind = kind;
         self.doc.push_undo();
         let res = palletize::draw_empty_pallet_on_doc(
@@ -12548,6 +12634,7 @@ public class MapiHelper {{\n\
     }
 
     fn clear_pallet(&mut self) {
+        if !self.require_layer(LayerKind::Die) || !self.require_layer(LayerKind::Dims) { return; }
         if self.pallet_group_id.is_some() {
             self.doc.push_undo();
             palletize::clear_pallet_instance_from_doc(
@@ -12595,6 +12682,7 @@ public class MapiHelper {{\n\
     }
 
     fn apply_align_op(&mut self, op: geometry::AlignOp) {
+        if !self.require_layer(LayerKind::Die) { return; }
         self.doc.push_undo();
         match geometry::align_or_distribute_selected(&mut self.doc, &self.selected, op) {
             Ok(count) => {
@@ -12677,6 +12765,7 @@ public class MapiHelper {{\n\
     }
 
     fn place_active_stamp_at(&mut self, target_pt: Vec2) {
+        if !self.require_layer(LayerKind::Die) { return; }
         let Some((stamp_name, _, stamp_doc)) = self.active_stamp.clone() else {
             self.status = "No hay ninguna estampa cargada. Elige una abajo o pulsa 'Añadir'.".into();
             return;
@@ -12717,7 +12806,7 @@ public class MapiHelper {{\n\
             new_selected.insert(bp.id);
             self.doc.bezier_paths.push(bp);
         }
-        for mut d in stamp_doc.dimensions {
+        for mut d in stamp_doc.dimensions.into_iter().filter(|_| self.layers.dims.editable()) {
             d.id = self.doc.alloc_id();
             d.p1 = xform(d.p1);
             d.p2 = xform(d.p2);
@@ -12957,6 +13046,7 @@ public class MapiHelper {{\n\
     }
 
     fn nearest_text_item(&self, world_pt: Vec2, hit_tol: f64) -> Option<u64> {
+        if !self.layers.die.editable() {return None;}
         let mut best: Option<(f64, u64)> = None;
         for t in &self.doc.texts {
             let half_h = (t.size_mm as f64 * 0.65).max(hit_tol);
@@ -14832,6 +14922,7 @@ impl eframe::App for CadApp {
                             ui.memory_mut(|m| m.toggle_popup(popup_id));
                         }
                         let mut remove_art = false;
+                        let mut toggle_print = false;
                         egui::popup_below_widget(
                             ui,
                             popup_id,
@@ -14841,11 +14932,13 @@ impl eframe::App for CadApp {
                                 ui.set_min_width(195.0);
                                 if let Some(art) = &mut self.artwork {
                                     ui.horizontal(|ui| {
-                                        ui.checkbox(&mut art.visible, "Visible");
-                                        if ui.small_button("Quitar").clicked() {
+                                        let mut visible = !self.layers.print.hidden;
+                                        toggle_print = ui.checkbox(&mut visible, "Arte Final visible").changed();
+                                        if ui.add_enabled(self.layers.print.editable(), egui::Button::new("Quitar")).clicked() {
                                             remove_art = true;
                                         }
                                     });
+                                    if !self.layers.print.editable() {ui.disable();}
                                     ui.add(egui::Slider::new(&mut art.opacity, 0.05..=1.0).text("Opacidad"));
                                     let old_w = art.width_mm.max(1.0);
                                     let mut new_w = old_w;
@@ -14857,9 +14950,8 @@ impl eframe::App for CadApp {
                                 }
                             },
                         );
-                        if remove_art {
-                            self.artwork = None;
-                        }
+                        if toggle_print { self.change_layer(LayerKind::Print, true); }
+                        if remove_art { self.clear_layer(LayerKind::Print); }
                     }
 
                     self.spatial.ensure_fresh(&self.doc);
@@ -15703,7 +15795,7 @@ impl eframe::App for CadApp {
                                         v.widgets.hovered.bg_stroke = Stroke::new(1.6_f32, Color32::WHITE);
                                         v.widgets.active.bg_fill = accent;
                                         ui.add_enabled(
-                                            self.dims_mode != DimsMode::Hidden,
+                                            self.layers.dims.editable() && self.dims_mode != DimsMode::Hidden,
                                             egui::Slider::new(&mut self.dims_font_size, 8.0..=22.0)
                                                 .show_value(false),
                                         )
@@ -15745,7 +15837,7 @@ impl eframe::App for CadApp {
                                         .fill(fill)
                                         .stroke(stroke)
                                         .min_size(EguiVec2::new(0.0, 22.0));
-                                        if ui.add(btn).clicked() {
+                                        if ui.add_enabled(self.layers.dims.editable(),btn).clicked() {
                                             self.dims_mode = mode;
                                         }
                                     }
@@ -17556,7 +17648,7 @@ impl eframe::App for CadApp {
                             }
 
                             // 2. Nueva textura en blanco
-                            if opt_action_btn(ui, "Nueva textura", Color32::from_rgb(0x02, 0x84, 0xc7)) {
+                            if opt_action_btn(ui, "Nueva textura", Color32::from_rgb(0x02, 0x84, 0xc7)) && self.require_layer(LayerKind::Print) && self.require_layer(LayerKind::Notes) {
                                 self.create_blank_artwork(ctx);
                                 self.texture_marker_active = true;
                                 self.editing_artwork = false;
@@ -17574,7 +17666,7 @@ impl eframe::App for CadApp {
                                 "Cartón",
                                 cur_fill == Some(kraft_rgba),
                                 Color32::from_rgb(0x9a, 0x6b, 0x3f),
-                            ) {
+                            ) && self.require_layer(LayerKind::Print) {
                                 self.ensure_blank_artwork_for_marker(ctx);
                                 self.push_artwork_undo();
                                 if let Some(art) = &mut self.artwork {
@@ -17593,7 +17685,7 @@ impl eframe::App for CadApp {
                                 "Blanco",
                                 cur_fill == Some(white_rgba),
                                 Color32::from_rgb(0x47, 0x55, 0x69),
-                            ) {
+                            ) && self.require_layer(LayerKind::Print) {
                                 self.ensure_blank_artwork_for_marker(ctx);
                                 self.push_artwork_undo();
                                 if let Some(art) = &mut self.artwork {
@@ -17615,7 +17707,7 @@ impl eframe::App for CadApp {
 
                                 let photo_selected = self.paint_tool == PaintTool::Move
                                     && self.paint_selection == Some(PaintSelection::Photo);
-                                if art.photo.is_some()
+                                if self.layers.print.editable() && art.photo.is_some()
                                     && opt_mode_btn(
                                         ui,
                                         "Ajustar imagen",
@@ -17654,7 +17746,7 @@ impl eframe::App for CadApp {
                                     "Multiplicar",
                                     art.multiply,
                                     Color32::from_rgb(0xb4, 0x53, 0x09),
-                                ) {
+                                ) && self.layers.print.editable() {
                                     art.multiply = !art.multiply;
                                     self.status = if art.multiply {
                                         "Textura en modo Multiplicar (sobre-impresa encima del cartón).".into()
@@ -17662,26 +17754,17 @@ impl eframe::App for CadApp {
                                         "Textura en modo opaco normal.".into()
                                     };
                                 }
-                                let hidden_2d = !art.visible;
+                                let hidden_2d = self.layers.print.hidden;
                                 if opt_mode_btn(
                                     ui,
-                                    "Ocultar en el 2D",
+                                    "Ocultar Arte Final",
                                     hidden_2d,
                                     Color32::from_rgb(0x4f, 0x46, 0xe5),
                                 ) {
-                                    art.visible = !art.visible;
-                                    if !art.visible {
-                                        self.artwork_drag = None;
-                                        self.paint_transform_drag = None;
-                                    }
-                                    self.status = if art.visible {
-                                        "Textura visible en 2D y 3D.".into()
-                                    } else {
-                                        "Textura oculta en el 2D (sigue visible en el 3D).".into()
-                                    };
+                                    self.change_layer(LayerKind::Print, true);
                                 }
                             }
-                            if flip_h_clicked {
+                            if flip_h_clicked && self.require_layer(LayerKind::Print) {
                                 self.push_artwork_undo();
                                 if let Some(art) = &mut self.artwork {
                                     if let Some(ref mut ph) = art.photo {
@@ -17695,7 +17778,7 @@ impl eframe::App for CadApp {
                                     }
                                 }
                             }
-                            if flip_v_clicked {
+                            if flip_v_clicked && self.require_layer(LayerKind::Print) {
                                 self.push_artwork_undo();
                                 if let Some(art) = &mut self.artwork {
                                     if let Some(ref mut ph) = art.photo {
@@ -18014,6 +18097,7 @@ impl eframe::App for CadApp {
         // ====================================================================
         // FIXED LEFT VERTICAL DOCK: BIBLIOTECA + CAMBIAR PIEZAS
         // ====================================================================
+        if !self.layers.die.editable() || !self.layers.dims.editable() { self.filter_layer_selection(); }
         self.show_left_vertical_dock(ctx);
         if self.view_mode != previous_view {
             self.pending_fit = true;
@@ -18245,7 +18329,10 @@ impl eframe::App for CadApp {
                 if let Some(sp) = self.last_screen_mouse {
                     let raw = self.cam.screen_to_world(canvas_rect, sp);
                     self.last_world_mouse = raw;
-                    if let Some(Draft::SelectVertexMove {
+                    if self.layers.die.hidden {
+                        self.last_snap = SnapResult {point:raw, kind:None};
+                        self.last_smart_guides = SmartGuidesResult::default();
+                    } else if let Some(Draft::SelectVertexMove {
                         seg_id,
                         fixed_pt,
                         ..
@@ -18690,7 +18777,7 @@ impl eframe::App for CadApp {
                         );
                     } else if let Some(prev) = self.last_tool {
                         self.deselect_mode = false;
-                        self.tool = prev;
+                        self.set_tool(prev);
                         self.draft = None;
                         self.typed_buf.clear();
         self.star_wheel_accum = 0.0;
@@ -18791,7 +18878,7 @@ impl eframe::App for CadApp {
                         ctx.set_cursor_icon(CursorIcon::ResizeHorizontal);
                     }
                 }
-                if response.hovered() && ctx.input(|i| i.pointer.primary_pressed()) {
+                if self.layers.die.editable() && response.hovered() && ctx.input(|i| i.pointer.primary_pressed()) {
                     if let Some(sp) = ctx.input(|i| i.pointer.interact_pos()).or(self.last_screen_mouse) {
                         if corner_ruler_rect.contains(sp) {
                             self.draft = Some(Draft::RulerGuideDrag {
@@ -19384,7 +19471,7 @@ impl eframe::App for CadApp {
                                         };
                                     }
                                 }
-                                Tool::Erase => {
+                                Tool::Erase if self.layers.die.editable() => {
                                     let seg_ids: HashSet<u64> = self.spatial.segments_in_box(&self.doc, min, max).into_iter().collect();
                                     let guide_ids: HashSet<u64> = self.spatial.guides_in_box(&self.doc, min, max).into_iter().collect();
                                     if !seg_ids.is_empty() || !guide_ids.is_empty() {
@@ -19528,13 +19615,13 @@ impl eframe::App for CadApp {
                             (PaintSelection::Item(idx), Some(art)) => idx < art.items.len(),
                             _ => false,
                         };
-                        if !valid {
+                        if !valid || !self.layers.paint_editable(sel) {
                             self.paint_selection = None;
                             self.paint_transform_drag = None;
                         }
                     }
 
-                    if !pointer_in_paint_dock {
+                    if !pointer_in_paint_dock && (self.paint_tool == PaintTool::Move || self.layers.notes.editable()) {
                         match self.paint_tool {
                             PaintTool::Move => {
                                 // Helper to extract transform box of a PaintSelection
@@ -19623,8 +19710,7 @@ impl eframe::App for CadApp {
                                                 CursorIcon::ResizeHorizontal
                                             };
                                         } else if hit_sel_inside
-                                            || art.hit_test_item_world(w_pt, tol_mm).is_some()
-                                            || art.photo.as_ref().map_or(false, |ph| ph.contains_world(w_pt))
+                                            || self.layers.pick_paint(art, w_pt, tol_mm).is_some()
                                         {
                                             hover_cursor = CursorIcon::Move;
                                         }
@@ -19672,7 +19758,7 @@ impl eframe::App for CadApp {
                                                 } else if hit_sel_inside {
                                                     // If a drawn item sits ON TOP of selected Photo, allow picking that item;
                                                     // otherwise drag the selected object!
-                                                    let top_item_hit = if sel == PaintSelection::Photo {
+                                                    let top_item_hit = if sel == PaintSelection::Photo && self.layers.notes.editable() {
                                                         art.hit_test_item_world(w_pt, tol_mm)
                                                     } else {
                                                         None
@@ -19700,15 +19786,7 @@ impl eframe::App for CadApp {
                                                     });
                                                 } else {
                                                     // Clicked outside current selection: pick item first (on top), else independent photo, else deselect
-                                                    let picked = art
-                                                        .hit_test_item_world(w_pt, tol_mm)
-                                                        .map(PaintSelection::Item)
-                                                        .or_else(|| {
-                                                            art.photo
-                                                                .as_ref()
-                                                                .filter(|ph| ph.contains_world(w_pt))
-                                                                .map(|_| PaintSelection::Photo)
-                                                        });
+                                                    let picked = self.layers.pick_paint(art, w_pt, tol_mm);
                                                     self.paint_selection = picked;
                                                     if let Some(chosen) = picked {
                                                         let chosen_center = match chosen {
@@ -19732,15 +19810,7 @@ impl eframe::App for CadApp {
                                                 }
                                             } else {
                                                 // Nothing selected yet: pick item first, else independent photo!
-                                                let picked = art
-                                                    .hit_test_item_world(w_pt, tol_mm)
-                                                    .map(PaintSelection::Item)
-                                                    .or_else(|| {
-                                                        art.photo
-                                                            .as_ref()
-                                                            .filter(|ph| ph.contains_world(w_pt))
-                                                            .map(|_| PaintSelection::Photo)
-                                                    });
+                                                let picked = self.layers.pick_paint(art, w_pt, tol_mm);
                                                 self.paint_selection = picked;
                                                 if let Some(chosen) = picked {
                                                     let chosen_center = match chosen {
@@ -20114,7 +20184,9 @@ impl eframe::App for CadApp {
                         .filter(|p| canvas_rect.contains(*p));
                     if let Some(sp) = click_pos {
                         let raw = self.cam.screen_to_world(canvas_rect, sp);
-                        if self.picking_support || self.fold_pick_mode != FoldPickMode::None {
+                        if self.layers.die.hidden && self.any_face_pick_active() {
+                            self.status = "Muestra la capa «Troquel» para elegir una cara.".into();
+                        } else if self.picking_support || self.fold_pick_mode != FoldPickMode::None {
                             if let Some(fid) = self.planar.face_at_point(raw) {
                                 self.handle_3d_face_pick(fid, Some(raw));
                             } else {
@@ -20172,7 +20244,7 @@ impl eframe::App for CadApp {
                             self.cam.zoom_at(canvas_rect, sp, factor);
                             self.status = format!("Zoom {:.0}%.", (self.cam.zoom / 2.2) * 100.0);
                         } else {
-                            let base_snap = self.spatial.snap(&self.doc, raw, snap_tol_mm);
+                            let base_snap = if self.layers.die.hidden { SnapResult {point:raw, kind:None} } else { self.spatial.snap(&self.doc, raw, snap_tol_mm) };
                             let snapped = if self.smart_guides_active() {
                                 self.spatial
                                     .eval_smart_guides(&self.doc, base_snap, snap_tol_mm)
@@ -20215,6 +20287,8 @@ impl eframe::App for CadApp {
                     &self.selected,
                     &self.spatial,
                     self.light_canvas,
+                    !self.layers.die.hidden,
+                    !self.layers.dims.hidden,
                 );
                 // Live preview while dragging a raster Oval, Rect, or Arrow on the canvas
                 if paint_mode_on {
@@ -20270,13 +20344,13 @@ impl eframe::App for CadApp {
                     &self.planar,
                     explicit_support_id,
                     hovered_pick_face_id,
-                    self.show_faces || self.any_face_pick_active(),
-                    self.show_area_names
+                    !self.layers.die.hidden && (self.show_faces || self.any_face_pick_active()),
+                    !self.layers.die.hidden && (self.show_area_names
                         || self.picking_support
                         || self.fold_pick_mode != FoldPickMode::None
-                        || self.parts.picking_face,
+                        || self.parts.picking_face),
                     self.area_name_size,
-                    self.dims_mode,
+                    self.visible_dims(),
                     self.dims_font_size,
                 );
                 // Transform handles (Move / Scale corners & sides / Rotate) for the selected Photo or PaintItem on top!
@@ -20314,11 +20388,11 @@ impl eframe::App for CadApp {
                         }
                     }
                 }
-                if self.tool == Tool::View3D
+                if !self.layers.die.hidden && (self.tool == Tool::View3D
                     || self.fold_pick_mode != FoldPickMode::None
                     || !self.fold_order_pts.is_empty()
                     || !self.negative_fold_pts.is_empty()
-                    || self.manual_fold_enabled
+                    || self.manual_fold_enabled)
                 {
                     let ord_ids = self.resolve_face_pts(&self.fold_order_pts);
                     let neg_ids = self.resolve_face_pts(&self.negative_fold_pts);
@@ -20337,7 +20411,7 @@ impl eframe::App for CadApp {
                         man_ids.as_deref(),
                     );
                 }
-                if self.tool == Tool::Dimension && self.mouse_over_canvas {
+                if !self.layers.die.hidden && self.tool == Tool::Dimension && self.mouse_over_canvas {
                     renderer_2d::draw_dimension_hover_area_overlay(
                         &painter,
                         canvas_rect,
@@ -20348,7 +20422,7 @@ impl eframe::App for CadApp {
                         self.dims_font_size,
                     );
                 }
-                {
+                if self.layers.die.editable() {
                     let mut hover_faces: Vec<usize> = if let Some(hk) = self.parts.hover_kind {
                         if !hk.b1_adjustment() && !self.parts.selected_face_centroids.is_empty() {
                             self.parts
@@ -20419,7 +20493,7 @@ impl eframe::App for CadApp {
                         self.last_smart_guides,
                     );
                 }
-                if self.mouse_over_canvas
+                if (!self.layers.die.hidden || self.draft.is_some()) && (self.mouse_over_canvas
                     || (self.tool == Tool::Transform && !self.selected.is_empty())
                     || (self.tool == Tool::Area && !self.measured_areas.is_empty())
                     || matches!(
@@ -20435,7 +20509,7 @@ impl eframe::App for CadApp {
                                 | Draft::SelectVertexMove { .. }
                                 | Draft::ScaleExtendLine { .. }
                         )
-                    )
+                    ))
                 {
                     self.draw_live_draft(&painter, canvas_rect, self.last_snap.point, ctrl, shift);
                 }
@@ -20679,7 +20753,7 @@ impl eframe::App for CadApp {
                                                         p.line_segment([Pos2::new(c.x, er.min.y), Pos2::new(c.x, er.max.y)], s);
                                                     }
                                                 }
-                                                if resp.on_hover_text(tip).clicked() {
+                                                if resp.on_hover_text(tip).clicked() && (ptool == PaintTool::Move || self.require_layer(LayerKind::Notes)) {
                                                     self.paint_tool = ptool;
                                                     self.editing_artwork = false;
                                                     self.texture_marker_active = true;
@@ -20900,7 +20974,7 @@ impl eframe::App for CadApp {
                     if do_delete_sel {
                         self.delete_selected_paint_target();
                     }
-                    if do_clear_draw {
+                    if do_clear_draw && self.require_layer(LayerKind::Notes) {
                         self.push_artwork_undo();
                         if let Some(art) = &mut self.artwork {
                             art.clear_drawing(&self.planar);
@@ -20909,14 +20983,14 @@ impl eframe::App for CadApp {
                             self.status = "Dibujo sobre textura limpiado (Ctrl+Z para deshacer).".into();
                         }
                     }
-                    if do_new_tex {
+                    if do_new_tex && self.require_layer(LayerKind::Print) && self.require_layer(LayerKind::Notes) {
                         self.create_blank_artwork(ctx);
                         self.status = "Nueva textura en blanco creada sobre el troquel.".into();
                     }
                 }
 
                 // Blender-style 2D Orientation / Rotation Gizmo in top-right corner of the 2D canvas
-                {
+                if self.layers.die.editable() {
                     let top = if canvas_rect.width() < 570.0 { 56.0 } else { 12.0 };
                     let gizmo_anchor = Pos2::new(canvas_rect.max.x - 14.0, canvas_rect.min.y + RULER_SIZE + top);
                     let g_bg = if self.light_canvas {
@@ -21055,7 +21129,7 @@ impl eframe::App for CadApp {
                 }
 
                 // Top-Left Parametric Dimensions HUD inside the 2D canvas: Ancho / Largo / Alto
-                {
+                if !self.layers.die.hidden {
                     let w_id = egui::Id::new("hud_param_ancho_input");
                     let l_id = egui::Id::new("hud_param_largo_input");
                     let h_id = egui::Id::new("hud_param_alto_input");
@@ -21065,7 +21139,7 @@ impl eframe::App for CadApp {
                     let any_param_focused = w_focused || l_focused || h_focused;
                     self.sync_parametric_hud_if_needed(any_param_focused);
 
-                    let has_dieline = self.param_topology != BoxTopology::Empty;
+                    let has_dieline = self.layers.die.editable() && self.param_topology != BoxTopology::Empty;
                     let has_height = has_dieline && self.param_has_height;
                     let mut target_focus: Option<egui::Id> = None;
                     let mut release_focus = false;
@@ -21334,7 +21408,7 @@ impl eframe::App for CadApp {
         self.show_placement(ctx);
         self.show_ai_windows(ctx);
         self.show_fase4_modals(ctx);
-        self.show_part_options_window(ctx);
+        if self.layers.die.editable() { self.show_part_options_window(ctx); }
 
         let cpu_ms = update_start.elapsed().as_secs_f32() * 1000.0;
         self.cpu_ms_smooth = self.cpu_ms_smooth * 0.85 + cpu_ms * 0.15;
@@ -21343,6 +21417,7 @@ impl eframe::App for CadApp {
 
 impl CadApp {
     fn apply_parts_rebuild(&mut self) {
+        if !self.require_layer(LayerKind::Die) { return; }
         parts::rebuild_doc_from_parts(&mut self.doc, &mut self.parts, self.preferred_base_pt);
         self.spatial.ensure_fresh(&self.doc);
         self.planar
@@ -21407,6 +21482,7 @@ impl CadApp {
     }
 
     fn select_part_card(&mut self, kind: PartKind) {
+        if !self.require_layer(LayerKind::Die) { return; }
         if self.doc.segments.is_empty() {
             self.status = "Carga o dibuja un troquel primero para aplicar variaciones de piezas.".into();
             return;
@@ -21576,7 +21652,10 @@ impl CadApp {
                     .inner_margin(egui::Margin::symmetric(10, 10)),
             )
             .show(ctx, |ui| {
-                self.render_cambiar_piezas_section(ui, &mut clicked_part);
+                self.show_layers(ui);
+                ui.add_enabled_ui(self.layers.die.editable(), |ui| {
+                    self.render_cambiar_piezas_section(ui, &mut clicked_part);
+                });
             });
         }
 

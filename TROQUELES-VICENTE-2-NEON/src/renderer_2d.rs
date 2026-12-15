@@ -7,12 +7,7 @@ use crate::model::{Camera2D, DimensionKind, Document, StrokeKind, Vec2};
 use crate::planar::PlanarGraph;
 use crate::spatial::{SmartGuidesResult, SnapKind, SnapResult};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum DimsMode {
-    Hidden,
-    Principales,
-    Todas,
-}
+pub use crate::model::DimsMode;
 
 /// A visible automatic dimension in world millimeter coordinates, shared between
 /// the 2D canvas renderer and the vector PDF exporter so both match exactly.
@@ -223,7 +218,7 @@ pub fn collect_visible_auto_dims(
     out
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum PaintItemKind {
     Stroke {
         pts: Vec<Vec2>,
@@ -254,7 +249,7 @@ pub enum PaintItemKind {
     },
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PaintItem {
     pub kind: PaintItemKind,
     pub rgba: [u8; 4],
@@ -610,6 +605,8 @@ impl PhotoLayer {
 }
 
 pub struct ArtworkOverlay {
+    pub show_print: bool,
+    pub show_notes: bool,
     pub texture: egui::TextureHandle,
     pub tex_w: usize,
     pub tex_h: usize,
@@ -793,8 +790,8 @@ impl ArtworkOverlay {
     /// items), allowing the 3D renderer to sample `photo.raw_rgba` directly at 100% native 2D
     /// resolution with zero downsampling or resampling loss.
     pub fn uses_direct_photo_3d(&self) -> bool {
-        self.board_fill.is_none()
-            && self.items.is_empty()
+        self.show_print && self.board_fill.is_none()
+            && (!self.show_notes || self.items.is_empty())
             && self.photo.as_ref().is_some_and(|p| {
                 p.orig_w > 0
                     && p.orig_h > 0
@@ -940,7 +937,7 @@ impl ArtworkOverlay {
         // a pixel is solid if it lies inside an ODD number of planar faces? Wait: in planar subdivision,
         // adjacent faces are disjoint, and a cutout hole inside a face IS a separate face ONLY if closed
         // by Cut edges with 0 fold hinges and completely enclosed inside a parent face!).
-        if let Some(fill_rgba) = self.board_fill {
+        if let Some(fill_rgba) = self.board_fill.filter(|_| self.show_print) {
             // Rasterize every solid (non-hole) face polygon in pixel space using scanline fill
             for face in &planar.faces {
                 if face.is_hole || face.polygon.len() < 3 {
@@ -1032,7 +1029,7 @@ impl ArtworkOverlay {
         }
 
         // Layer 2: Independent movable/scalable/rotatable photo layer (sits UNDERNEATH all drawn items!)
-        if let Some(ref photo) = self.photo {
+        if let Some(photo) = self.photo.as_ref().filter(|_| self.show_print) {
             let inner_w = (self.tex_w.saturating_sub(2)).max(1) as f64;
             let inner_h = (self.tex_h.saturating_sub(2)).max(1) as f64;
             let (sr, cr) = self.rotation_deg.to_radians().sin_cos();
@@ -1078,7 +1075,7 @@ impl ArtworkOverlay {
         self.base_pixels = self.pixels.clone();
 
         // Layer 3: Independent transformable paint items ON TOP (respecting item rotation!)
-        let items_clone = self.items.clone();
+        let items_clone = if self.show_notes { self.items.clone() } else { Vec::new() };
         for item in &items_clone {
             match &item.kind {
                 PaintItemKind::Stroke { pts, radius_mm, erase } => {
@@ -1568,7 +1565,7 @@ pub fn draw_artwork_underlay(
     let p = painter.with_clip_rect(draw_rect);
 
     // Layer 1: Crisp island-aware cardboard / white fill inside solid planar.faces (respecting holes!)
-    if let Some(fill_rgba) = art.board_fill {
+    if let Some(fill_rgba) = art.board_fill.filter(|_| art.show_print) {
         let fill_col = Color32::from_rgba_unmultiplied(fill_rgba[0], fill_rgba[1], fill_rgba[2], fill_rgba[3]);
         let mut fill_mesh = egui::Mesh::default();
         for face in &planar.faces {
@@ -1594,7 +1591,7 @@ pub fn draw_artwork_underlay(
     }
 
     // Layer 2: Independent movable/scalable/rotatable photo layer
-    if let Some(ref photo) = art.photo {
+    if let Some(photo) = art.photo.as_ref().filter(|_| art.show_print) {
         let corners = photo.world_corners();
         let sc: [Pos2; 4] = [
             cam.world_to_screen(canvas_rect, corners[0]),
@@ -1621,6 +1618,7 @@ pub fn draw_artwork_underlay(
     }
 
     // Layer 3: Unbounded world-space paint items (can extend anywhere outside the dieline!)
+    if !art.show_notes { return; }
     for item in &art.items {
         let col = Color32::from_rgba_unmultiplied(item.rgba[0], item.rgba[1], item.rgba[2], item.rgba[3]);
         match &item.kind {
@@ -2548,6 +2546,8 @@ pub fn draw_cad_entities(
     selected_ids: &HashSet<u64>,
     spatial: &crate::spatial::SpatialIndex,
     light_canvas: bool,
+    show_die: bool,
+    show_dims: bool,
 ) {
     let draw_rect = Rect::from_min_max(
         Pos2::new(canvas_rect.min.x + RULER_SIZE, canvas_rect.min.y + RULER_SIZE),
@@ -2573,7 +2573,7 @@ pub fn draw_cad_entities(
     let diag = canvas_rect.width().hypot(canvas_rect.height()) + 200.0;
     let guide_stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(88, 96, 108, 115));
     let guide_sel = Stroke::new(1.0_f32, sel_col);
-    for g in &doc.guides {
+    for g in doc.guides.iter().filter(|_| show_die) {
         let (p0, v) = g.line_def();
         let s0 = cam.world_to_screen(canvas_rect, p0);
         let dir = EguiVec2::new(v.x as f32, -(v.y as f32));
@@ -2587,7 +2587,7 @@ pub fn draw_cad_entities(
     }
 
     // 4. Region Fills
-    for fill in &doc.fills {
+    for fill in doc.fills.iter().filter(|_| show_die) {
         if fill.polygon.len() >= 3 {
             let pts: Vec<Pos2> = fill
                 .polygon
@@ -2605,7 +2605,7 @@ pub fn draw_cad_entities(
     }
 
     // 5. User Dimensions (Acotar — ALWAYS drawn UNDERNEATH drawing segments so arrows never cover lines!)
-    for dim in &doc.dimensions {
+    for dim in doc.dimensions.iter().filter(|_| show_dims) {
         let is_sel = selected_ids.contains(&dim.id);
         let col = if is_sel { sel_rgb } else { dim.color };
         draw_dimension_typed_styled(
@@ -2625,6 +2625,7 @@ pub fn draw_cad_entities(
         );
     }
 
+    if !show_die { return; }
     // 6. Segments & True Smooth Circles (drawn ON TOP of dimensions & guides)
     let margin = 10.0 / cam.zoom.max(0.05);
     let c_min_x = min_wx - margin;
@@ -3554,6 +3555,8 @@ mod tests {
             egui::TextureOptions::LINEAR,
         );
         let mut art = ArtworkOverlay {
+            show_print: true,
+            show_notes: true,
             texture: base_tex,
             tex_w: 1026,
             tex_h: 438,

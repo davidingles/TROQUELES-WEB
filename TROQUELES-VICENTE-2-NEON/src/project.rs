@@ -18,6 +18,8 @@ pub struct Project<D> {
 
 #[derive(Serialize, Deserialize)]
 pub struct Workspace {
+    #[serde(default)]
+    pub layers: crate::app::layers::Layers,
     pub base: Option<Vec2>,
     pub folds: FoldStateSnapshot,
     pub frames: u32,

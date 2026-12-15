@@ -83,6 +83,7 @@ impl CadApp {
             Ok(Output::Choose(choice)) => self.ai.choice = Some((job.path, choice)),
             Ok(Output::Ready(data)) => {
                 if job.refresh {
+                    if !self.require_layer(LayerKind::Print) { return; }
                     if self
                         .ai_source()
                         .is_none_or(|src| src.geometry != data.source.geometry)

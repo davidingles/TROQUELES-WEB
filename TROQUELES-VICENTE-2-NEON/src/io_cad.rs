@@ -1724,9 +1724,6 @@ pub fn export_pdf_bytes_with_notes(
     dims_mode: crate::renderer_2d::DimsMode,
     paint_items: &[crate::renderer_2d::PaintItem],
 ) -> Result<Vec<u8>, String> {
-    if doc.segments.is_empty() && doc.texts.is_empty() && paint_items.is_empty() {
-        return Err("El lienzo está vacío. No hay trazos para exportar a PDF.".into());
-    }
 
     let mut min_x = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
@@ -1756,6 +1753,10 @@ pub fn export_pdf_bytes_with_notes(
         Vec::new()
     };
 
+    if doc.segments.is_empty() && doc.texts.is_empty() && paint_items.is_empty()
+        && doc.dimensions.is_empty() && auto_dims.is_empty() {
+        return Err("El lienzo está vacío. No hay trazos para exportar a PDF.".into());
+    }
     // Expand bounding box to include all visible manual & automatic dimensions
     let mut include_pt = |p: Vec2| {
         min_x = min_x.min(p.x);
