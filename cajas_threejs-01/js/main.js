@@ -21,15 +21,108 @@ const btnAnimPlay = document.getElementById('btn-anim-play');
 const animPlayText = document.getElementById('anim-play-text');
 const animIcon = document.getElementById('anim-icon');
 const animValLabel = document.getElementById('anim-val-label');
+const btnGizmo = document.getElementById('btn-gizmo');
+const btnBonesReset = document.getElementById('btn-bones-reset');
+const bonePanel = document.getElementById('bone-panel');
+const boneNameEl = document.getElementById('bone-name');
+const boneAngleEl = document.getElementById('bone-angle');
+const boneSliderRow = document.getElementById('bone-slider-row');
+const boneSlider = document.getElementById('bone-slider');
+const btnGizmoHinge = document.getElementById('btn-gizmo-hinge');
+const btnGizmoFree = document.getElementById('btn-gizmo-free');
+const btnBoneClose = document.getElementById('btn-bone-close');
+const btnBoneReset = document.getElementById('btn-bone-reset');
+const visorLive = document.getElementById('visor-live');
+const actionsToolbar = document.querySelector('.hud--actions[role="toolbar"]');
 let viewer = null;
 let busy = false;
+let lastSelectedBoneName = null;
+
+function announce(message) {
+  if (visorLive) visorLive.textContent = message;
+}
+
+function refreshToolbarTabOrder() {
+  if (!actionsToolbar || 'focusGroup' in HTMLElement.prototype) return;
+  const visible = Array.from(actionsToolbar.querySelectorAll('button')).filter((b) => !b.hidden);
+  if (!visible.length) return;
+  const activeIdx = visible.indexOf(document.activeElement);
+  const keepIdx = activeIdx >= 0 ? activeIdx : 0;
+  visible.forEach((b, i) => (b.tabIndex = i === keepIdx ? 0 : -1));
+}
+
+function syncBoneGizmoUI(info = {}) {
+  const hasSkeleton = Boolean(info.hasSkeleton);
+  const enabled = Boolean(info.enabled);
+  const selected = info.selected || null;
+  const mode = info.mode || 'hinge';
+
+  root.dataset.hasSkeleton = hasSkeleton ? 'true' : 'false';
+  if (btnGizmo) {
+    btnGizmo.hidden = !hasSkeleton;
+    btnGizmo.setAttribute('aria-pressed', String(enabled));
+  }
+  if (btnBonesReset) {
+    btnBonesReset.hidden = !hasSkeleton;
+  }
+  refreshToolbarTabOrder();
+
+  if (!bonePanel) return;
+
+  if (!hasSkeleton || !enabled || !selected) {
+    bonePanel.hidden = true;
+    lastSelectedBoneName = null;
+    syncRotateButton();
+    return;
+  }
+
+  bonePanel.hidden = false;
+  if (boneNameEl) boneNameEl.textContent = selected.label;
+
+  const isHinge = mode === 'hinge' && selected.hasHingeAxis;
+  if (boneAngleEl) {
+    if (isHinge) {
+      const sign = selected.angleDeg > 0.05 ? '+' : '';
+      boneAngleEl.textContent = `${sign}${selected.angleDeg.toFixed(1)}°`;
+      boneAngleEl.hidden = false;
+    } else {
+      boneAngleEl.textContent = '3D';
+      boneAngleEl.hidden = false;
+    }
+  }
+  if (boneSliderRow) boneSliderRow.hidden = !isHinge;
+  if (boneSlider && isHinge && document.activeElement !== boneSlider) {
+    boneSlider.value = String(Math.round(selected.angleDeg * 2) / 2);
+  }
+  if (btnGizmoHinge) {
+    btnGizmoHinge.hidden = !selected.hasHingeAxis;
+    btnGizmoHinge.setAttribute('aria-pressed', String(isHinge));
+  }
+  if (btnGizmoFree) {
+    btnGizmoFree.setAttribute('aria-pressed', String(!isHinge));
+  }
+  for (const presetBtn of bonePanel.querySelectorAll('[data-bone-angle]')) {
+    presetBtn.hidden = !isHinge;
+  }
+
+  if (selected.name !== lastSelectedBoneName) {
+    lastSelectedBoneName = selected.name;
+    announce(`Zona seleccionada: ${selected.label}`);
+  }
+  syncRotateButton();
+}
 
 function returnToGate(message = '') {
   root.dataset.visorState = message ? 'error' : 'idle';
   root.dataset.visorReady = 'false';
+  root.dataset.hasSkeleton = 'false';
+  root.dataset.hasAnimations = 'false';
   overlay.classList.add('overlay--hidden');
   gate.hidden = false;
   if (animPanel) animPanel.hidden = true;
+  if (bonePanel) bonePanel.hidden = true;
+  if (btnGizmo) btnGizmo.hidden = true;
+  if (btnBonesReset) btnBonesReset.hidden = true;
   status.textContent = message;
   input.disabled = submit.disabled = false;
   input.focus();
@@ -45,7 +138,7 @@ async function getViewer() {
   let timer;
   try {
     const module = await Promise.race([
-      import('./viewer.js?v=20261126-montaje'),
+      import('./viewer.js?v=20261215-gizmo'),
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Comprueba tu conexión e inténtalo de nuevo.')), 20000); })
     ]);
     viewer = new module.ModelViewer(canvas, CONFIG);
@@ -54,6 +147,9 @@ async function getViewer() {
       if (animSlider && document.activeElement !== animSlider) animSlider.value = pct;
       if (animValLabel) animValLabel.textContent = pct + '%';
       syncAnimButton(isPlaying);
+    };
+    viewer.onBoneGizmoUpdate = (info) => {
+      syncBoneGizmoUI(info);
     };
   } finally { clearTimeout(timer); }
   viewer.onStatus = (state, detail = {}) => {
@@ -64,6 +160,8 @@ async function getViewer() {
     } else if (state === 'ready') {
       root.dataset.visorState = 'ready';
       root.dataset.visorReady = 'true';
+      root.dataset.hasAnimations = detail.hasAnimations ? 'true' : 'false';
+      root.dataset.hasSkeleton = detail.hasSkeleton ? 'true' : 'false';
       sourceLabel.textContent = viewer.contentLabel;
       buildFlapsUI();
       syncRotateButton();
@@ -75,6 +173,12 @@ async function getViewer() {
         animValLabel.textContent = '0%';
         syncAnimButton(false);
       }
+      syncBoneGizmoUI({
+        hasSkeleton: detail.hasSkeleton,
+        enabled: viewer.boneGizmo?.enabled ?? true,
+        mode: viewer.boneGizmo?.mode ?? 'hinge',
+        selected: null,
+      });
     } else if (state === 'error') {
       const missing = detail.error?.response?.status === 404;
       returnToGate(missing ? 'No encontramos una caja con esa clave. Comprueba el nombre y las mayúsculas. Si acaba de publicarse, espera unos minutos.' : 'No se ha podido cargar la caja. Comprueba la clave y tu conexión, e inténtalo de nuevo.');
@@ -136,10 +240,67 @@ document.getElementById('btn-change').addEventListener('click', () => {
 });
 btnRotate.addEventListener('click', () => { viewer?.toggleAutoRotate(); syncRotateButton(); });
 btnReset.addEventListener('click', () => viewer?.resetView());
+btnGizmo?.addEventListener('click', () => {
+  if (!viewer) return;
+  const next = !(viewer.boneGizmo?.enabled ?? true);
+  viewer.setBoneGizmoEnabled(next);
+  announce(next ? 'Rotación de zonas activada' : 'Rotación de zonas desactivada');
+});
+btnBonesReset?.addEventListener('click', () => {
+  if (!viewer) return;
+  viewer.resetAllBones();
+  announce('Todos los huesos restablecidos a su posición inicial');
+});
+boneSlider?.addEventListener('input', () => {
+  if (!viewer) return;
+  viewer.setSelectedBoneAngle(Number(boneSlider.value));
+});
+btnGizmoHinge?.addEventListener('click', () => viewer?.setBoneGizmoMode('hinge'));
+btnGizmoFree?.addEventListener('click', () => viewer?.setBoneGizmoMode('free3d'));
+btnBoneClose?.addEventListener('click', () => viewer?.deselectBone());
+btnBoneReset?.addEventListener('click', () => {
+  viewer?.resetSelectedBone();
+  announce('Zona restablecida a su ángulo inicial');
+});
+bonePanel?.addEventListener('click', (event) => {
+  const target = event.target instanceof HTMLElement ? event.target.closest('[data-bone-angle]') : null;
+  if (!target || !viewer) return;
+  viewer.setSelectedBoneAngle(Number(target.dataset.boneAngle));
+});
+
+// Fallback de roving-tabindex para navegadores sin `focusgroup` nativo
+if (actionsToolbar && !('focusGroup' in HTMLElement.prototype)) {
+  const getVisibleItems = () =>
+    Array.from(actionsToolbar.querySelectorAll('button')).filter((b) => !b.hidden);
+  refreshToolbarTabOrder();
+  actionsToolbar.addEventListener('focusin', ({ target }) => {
+    const visible = getVisibleItems();
+    if (visible.includes(target)) {
+      visible.forEach((b) => (b.tabIndex = b === target ? 0 : -1));
+    }
+  });
+  actionsToolbar.addEventListener('keydown', (event) => {
+    const visible = getVisibleItems();
+    const idx = visible.indexOf(document.activeElement);
+    if (idx < 0 || !visible.length) return;
+    const rtl = getComputedStyle(actionsToolbar).direction === 'rtl';
+    let next = -1;
+    if (event.key === 'ArrowRight') next = (idx + (rtl ? -1 : 1) + visible.length) % visible.length;
+    else if (event.key === 'ArrowLeft') next = (idx + (rtl ? 1 : -1) + visible.length) % visible.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = visible.length - 1;
+    if (next >= 0) {
+      event.preventDefault();
+      visible[next].focus();
+    }
+  });
+}
+
 window.addEventListener('keydown', event => {
   if (root.dataset.visorState !== 'ready' || event.target instanceof HTMLInputElement || event.target instanceof HTMLButtonElement) return;
   if (event.code === 'Space') { event.preventDefault(); viewer?.toggleAutoRotate(); syncRotateButton(); }
   if (event.key.toLowerCase() === 'r') viewer?.resetView();
+  if (event.key === 'Escape') viewer?.deselectBone();
 });
 canvas.addEventListener('webglcontextlost', event => {
   event.preventDefault();

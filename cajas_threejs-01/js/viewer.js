@@ -4,6 +4,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { BoneGizmoController } from './bone-gizmo.js?v=20261215-gizmo';
 
 /**
  * Decodificadores de compresión soportados (por si el .glb viene comprimido
@@ -43,6 +44,7 @@ export class ModelViewer {
     this.activeAction = null;
     this.isPlayingAnimation = false;
     this.onAnimationUpdate = null;
+    this.onBoneGizmoUpdate = null;
 
     this._initRenderer();
     this._initScene();
@@ -51,6 +53,7 @@ export class ModelViewer {
     this._initEnvironment();
     this._initHelpers();
     this._initControls();
+    this._initBoneGizmo();
     this._initLoaders();
     this._initResize();
 
@@ -91,7 +94,13 @@ export class ModelViewer {
       this._registerModel(gltf.scene);
       this._setupAnimations(gltf.scene, gltf.animations);
       this._setContent(gltf.scene, name);
-      this.onStatus('ready', { label: this.contentLabel, hasAnimations: this.hasAnimations });
+      this.boneGizmo.attachModel(gltf.scene, gltf.animations, this._boneRest);
+      this.onStatus('ready', {
+        label: this.contentLabel,
+        hasAnimations: this.hasAnimations,
+        hasSkeleton: this.hasSkeletonControls,
+        boneCount: this.boneGizmo.entries.length,
+      });
     } catch (error) {
       if (token !== this._loadToken) return;
       console.error('[visor] error al cargar el modelo', error);
@@ -133,6 +142,7 @@ export class ModelViewer {
     window.removeEventListener('resize', this._resize);
     this._resizeObserver?.disconnect();
     this.timer.disconnect();
+    this.boneGizmo?.dispose();
     this.controls.dispose();
     this._draco.dispose();
     if (this.content) this._disposeObject(this.content);
@@ -175,6 +185,32 @@ export class ModelViewer {
   }
 
   get hasAnimations() { return Boolean(this.animClips && this.animClips.length > 0); }
+
+  get hasSkeletonControls() { return Boolean(this.boneGizmo?.hasSkeleton); }
+
+  setBoneGizmoEnabled(value) {
+    return this.boneGizmo?.setEnabled(value) ?? false;
+  }
+
+  setBoneGizmoMode(mode) {
+    this.boneGizmo?.setMode(mode);
+  }
+
+  setSelectedBoneAngle(deg) {
+    this.boneGizmo?.setSelectedAngleDeg(deg);
+  }
+
+  resetSelectedBone() {
+    this.boneGizmo?.resetSelectedBone();
+  }
+
+  resetAllBones() {
+    this.boneGizmo?.resetAllBones();
+  }
+
+  deselectBone() {
+    this.boneGizmo?.deselect();
+  }
 
   _setupAnimations(scene, animations) {
     if (this.mixer) {
@@ -325,6 +361,32 @@ export class ModelViewer {
     this.controls.update();
   }
 
+  _initBoneGizmo() {
+    this.boneGizmo = new BoneGizmoController({
+      scene: this.scene,
+      camera: this.camera,
+      canvas: this.canvas,
+      orbitControls: this.controls,
+      config: this.config,
+    });
+    this.boneGizmo.onChange = (state) => {
+      this.onBoneGizmoUpdate?.(state);
+    };
+    this.boneGizmo.onManualEdit = () => {
+      // Pausar animación/giro automático para que no sobrescriba el ángulo editado por el usuario
+      if (this.activeAction && this.mixer) {
+        this.activeAction.paused = true;
+        this.activeAction.stop();
+        this._hasStartedAssembly = false;
+        this.isPlayingAnimation = false;
+        this.onAnimationUpdate?.(0, false);
+      }
+      if (this.autoRotate) {
+        this.autoRotate = false;
+      }
+    };
+  }
+
   _initLoaders() {
     this._draco = new DRACOLoader();
     this._draco.setDecoderPath(DRACO_DECODER_PATH);
@@ -389,6 +451,7 @@ export class ModelViewer {
    * @param {string} label
    */
   _setContent(object, label) {
+    this.boneGizmo?.clearModel();
     if (this.content) {
       this.pivot.remove(this.content);
       this._disposeObject(this.content);
@@ -729,6 +792,7 @@ export class ModelViewer {
       this.onAnimationUpdate?.(progress, this.isPlayingAnimation);
     }
     this.controls.update();
+    this.boneGizmo?.update();
     this.renderer.render(this.scene, this.camera);
   }
 

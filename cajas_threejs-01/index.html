@@ -7,7 +7,7 @@
   <meta name="description" content="Visor 3D sencillo con Three.js: el modelo gira solo y puedes girarlo, escalarlo y moverlo con el ratón o el dedo." />
   <meta name="theme-color" content="#0a0d16" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='88'>&#128230;</text></svg>" />
-  <link rel="stylesheet" href="./css/styles.css?v=anim-2" />
+  <link rel="stylesheet" href="./css/styles.css?v=20261215-gizmo" />
 
   <!-- Única librería externa: three.js (módulos ES servidos por CDN) -->
   <script type="importmap">
@@ -47,20 +47,49 @@
         <li><span class="key">Arrastrar</span> girar</li>
         <li><span class="key">Rueda</span> escalar (zoom)</li>
         <li><span class="key">Botón derecho</span> mover</li>
+        <li class="hint-skeleton"><span class="key">Clic en zona</span> rotar hueso</li>
       </ul>
       <ul class="hints hints--touch">
         <li><span class="key">1 dedo</span> girar</li>
         <li><span class="key">Pellizcar</span> escalar</li>
         <li><span class="key">2 dedos</span> mover</li>
+        <li class="hint-skeleton"><span class="key">Tocar zona</span> rotar hueso</li>
       </ul>
     </aside>
 
     <!-- Acciones -->
-    <div class="hud hud--actions">
+    <div class="hud hud--actions" role="toolbar" focusgroup="toolbar wrap" aria-label="Acciones del visor" aria-controls="scene">
+      <button id="btn-gizmo" class="btn" type="button" aria-pressed="true" hidden>Rotar zonas</button>
+      <button id="btn-bones-reset" class="btn" type="button" hidden>Restablecer huesos</button>
       <button id="btn-rotate" class="btn" type="button" aria-pressed="false">Animar</button>
       <button id="btn-reset" class="btn" type="button">Reiniciar vista</button>
       <button id="btn-change" class="btn btn--primary" type="button">Otra caja</button>
     </div>
+
+    <!-- Control del hueso / área seleccionada -->
+    <section class="hud hud--bone" id="bone-panel" role="region" aria-label="Control de hueso seleccionado" hidden>
+      <div class="bone-header">
+        <span class="bone-dot" aria-hidden="true"></span>
+        <strong class="bone-title" id="bone-name">Zona</strong>
+        <span class="bone-angle" id="bone-angle">0.0°</span>
+        <div class="bone-mode-group" role="group" aria-label="Modo de gizmo">
+          <button id="btn-gizmo-hinge" class="btn btn--xs" type="button" aria-pressed="true" title="Rotar sobre el eje de hendido">Eje</button>
+          <button id="btn-gizmo-free" class="btn btn--xs" type="button" aria-pressed="false" title="Rotación libre en 3 ejes (X, Y, Z)">3D</button>
+        </div>
+        <button id="btn-bone-close" class="btn btn--xs bone-close" type="button" aria-label="Deseleccionar zona" title="Cerrar (Esc)">×</button>
+      </div>
+      <div class="bone-slider-row" id="bone-slider-row">
+        <input id="bone-slider" type="range" min="-180" max="180" value="0" step="0.5" aria-label="Ángulo del hueso en grados" />
+      </div>
+      <div class="bone-presets" role="group" aria-label="Ángulos rápidos">
+        <button class="btn btn--xs" type="button" data-bone-angle="-90">-90°</button>
+        <button class="btn btn--xs" type="button" data-bone-angle="0">0°</button>
+        <button class="btn btn--xs" type="button" data-bone-angle="90">+90°</button>
+        <button id="btn-bone-reset" class="btn btn--xs" type="button">Inicial</button>
+      </div>
+    </section>
+
+    <p id="visor-live" class="sr-only" role="status" aria-live="polite"></p>
 
     <!-- Solapas de arriba: abrir y cerrar la caja -->
     <section class="hud hud--flaps" id="flaps-panel" aria-label="Solapas de arriba" hidden>
@@ -94,6 +123,6 @@
     </noscript>
   </div>
 
-  <script type="module" src="./js/main.js?v=20261126-montaje"></script>
+  <script type="module" src="./js/main.js?v=20261215-gizmo"></script>
 </body>
 </html>

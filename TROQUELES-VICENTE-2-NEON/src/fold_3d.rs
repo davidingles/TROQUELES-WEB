@@ -2884,9 +2884,48 @@ pub fn export_placed_glb(
     let mut bfs_depth: Vec<usize> = vec![0; n_faces];
     let mut visited = vec![false; n_faces];
     let mut hinge_origin_cad: Vec<Vec3> = vec![origin_cad; n_faces];
+    let mut hinge_end_cad: Vec<Vec3> = vec![origin_cad; n_faces];
     let mut hinge_axis_cad: Vec<Vec3> = vec![Vec3::new(1.0, 0.0, 0.0); n_faces];
     let mut hinge_axis_gltf: Vec<[f64; 3]> = vec![[1.0, 0.0, 0.0]; n_faces];
     let mut bfs_order: Vec<usize> = Vec::with_capacity(n_faces);
+
+    // Helper: merge collinear FoldHinge sub-segments shared between `u` and `v` so the
+    // exported hinge metadata spans the full physical crease.
+    let merged_crease_2d = |u: usize, v: usize, seed_p1: Vec2, seed_p2: Vec2| -> (Vec2, Vec2) {
+        let mut best_p1 = seed_p1;
+        let mut best_p2 = seed_p2;
+        let mut best_len = seed_p1.dist(seed_p2);
+        for &(neighbor, p1, p2) in &adj[u] {
+            if neighbor == v && p1.dist(p2) > best_len {
+                best_len = p1.dist(p2);
+                best_p1 = p1;
+                best_p2 = p2;
+            }
+        }
+        let Some(dir) = (best_p2 - best_p1).normalized() else {
+            return (seed_p1, seed_p2);
+        };
+        let nrm = Vec2::new(-dir.y, dir.x);
+        let mut min_t = 0.0_f64;
+        let mut max_t = best_len;
+        for &(neighbor, p1, p2) in &adj[u] {
+            if neighbor != v {
+                continue;
+            }
+            if let Some(hd) = (p2 - p1).normalized() {
+                if dir.dot(hd).abs() >= 0.998
+                    && (p1 - best_p1).dot(nrm).abs() <= 0.6
+                    && (p2 - best_p1).dot(nrm).abs() <= 0.6
+                {
+                    let t1 = (p1 - best_p1).dot(dir);
+                    let t2 = (p2 - best_p1).dot(dir);
+                    min_t = min_t.min(t1).min(t2);
+                    max_t = max_t.max(t1).max(t2);
+                }
+            }
+        }
+        (best_p1 + dir * min_t, best_p1 + dir * max_t)
+    };
 
     let root_children_faces = fold_roots(planar, fold_root, &adj);
     let mut queue = VecDeque::new();
@@ -2905,17 +2944,20 @@ pub fn export_placed_glb(
             bfs_depth[child] = bfs_depth[parent] + 1;
             children_faces[parent].push(child);
 
+            let (mp1, mp2) = merged_crease_2d(parent, child, hp1, hp2);
             let child_c = planar.faces[child].centroid;
-            let u2 = hp2 - hp1;
-            let d2 = child_c - hp1;
+            let u2 = mp2 - mp1;
+            let d2 = child_c - mp1;
             let (a, b) = if u2.cross(d2) >= 0.0 {
-                (hp1, hp2)
+                (mp1, mp2)
             } else {
-                (hp2, hp1)
+                (mp2, mp1)
             };
             let orig = Vec3::new(a.x, a.y, 0.0);
+            let end_p = Vec3::new(b.x, b.y, 0.0);
             let axis = Vec3::new(b.x - a.x, b.y - a.y, 0.0).normalized();
             hinge_origin_cad[child] = orig;
+            hinge_end_cad[child] = end_p;
             hinge_axis_cad[child] = axis;
             // X-mirrored CAD axis (-M * axis = (axis.x, -axis.y, -axis.z)) mapped to glTF (x, z, -y)
             hinge_axis_gltf[child] = [axis.x, -axis.z, axis.y];
@@ -3751,6 +3793,11 @@ pub fn export_placed_glb(
         "translation": final_root_t,
         "rotation": final_root_q,
         "children": root_child_nodes,
+        "extras": {
+            "isRoot": true,
+            "skeletonInteractive": true,
+            "preserveInitialPose": true,
+        },
     }));
     for fid in 0..n_faces {
         let local_t = if let Some(p) = parent_face[fid] {
@@ -3780,10 +3827,43 @@ pub fn export_placed_glb(
                  mat3_to_quat(cad_rot_to_gltf_mat3(mirror_rot_x_mat3(xf.r))))
             } else { (local_t, local_q) }
         } else { (local_t, local_q) };
+        let node_extras = if let Some(p) = parent_face[fid] {
+            let a = hinge_origin_cad[fid];
+            let b = hinge_end_cad[fid];
+            let edge_cad = b - a;
+            let hinge_len_m = (edge_cad.x.hypot(edge_cad.y) * scale) as f32;
+            let hinge_mid_local = [
+                (-0.5 * edge_cad.x * scale) as f32,
+                0.0_f32,
+                (-0.5 * edge_cad.y * scale) as f32,
+            ];
+            let fc = planar.faces[fid].centroid;
+            let panel_center_local = [
+                (-(fc.x - a.x) * scale) as f32,
+                0.0_f32,
+                (-(fc.y - a.y) * scale) as f32,
+            ];
+            let ax = hinge_axis_gltf[fid];
+            serde_json::json!({
+                "faceId": fid,
+                "parentFaceId": p,
+                "hingeAxis": [ax[0] as f32, ax[1] as f32, ax[2] as f32],
+                "hingeMidLocal": hinge_mid_local,
+                "hingeLength": hinge_len_m,
+                "panelCenterLocal": panel_center_local,
+                "restAngleDeg": final_angles[fid].to_degrees() as f32,
+            })
+        } else {
+            serde_json::json!({
+                "faceId": fid,
+                "isRoot": true,
+            })
+        };
         let mut node = serde_json::json!({
             "name": format!("Panel_{fid}"),
             "translation": local_t,
             "rotation": local_q,
+            "extras": node_extras,
         });
         if !children_faces[fid].is_empty() {
             let ch: Vec<usize> = children_faces[fid].iter().map(|&c| 2 + c).collect();
@@ -5555,6 +5635,54 @@ mod tests {
                 "Hinge gizmo rotation plane must match child_dir_3d (angle={})",
                 h.current_angle_deg
             );
+        }
+    }
+
+    #[test]
+    fn glb_exports_interactive_hinge_extras() {
+        let mut doc = Document::new();
+        doc.add_segment(Vec2::new(0.0, 0.0), Vec2::new(100.0, 0.0), StrokeKind::Fold, None, None);
+        doc.add_segment(Vec2::new(100.0, 0.0), Vec2::new(100.0, 80.0), StrokeKind::Fold, None, None);
+        doc.add_segment(Vec2::new(100.0, 80.0), Vec2::new(0.0, 80.0), StrokeKind::Fold, None, None);
+        doc.add_segment(Vec2::new(0.0, 80.0), Vec2::new(0.0, 0.0), StrokeKind::Fold, None, None);
+        doc.add_segment(Vec2::new(0.0, 0.0), Vec2::new(0.0, -30.0), StrokeKind::Cut, None, None);
+        doc.add_segment(Vec2::new(0.0, -30.0), Vec2::new(100.0, -30.0), StrokeKind::Cut, None, None);
+        doc.add_segment(Vec2::new(100.0, -30.0), Vec2::new(100.0, 0.0), StrokeKind::Cut, None, None);
+        doc.add_segment(Vec2::new(0.0, 80.0), Vec2::new(0.0, 110.0), StrokeKind::Cut, None, None);
+        doc.add_segment(Vec2::new(0.0, 110.0), Vec2::new(100.0, 110.0), StrokeKind::Cut, None, None);
+        doc.add_segment(Vec2::new(100.0, 110.0), Vec2::new(100.0, 80.0), StrokeKind::Cut, None, None);
+
+        let graph = build_planar_graph(&doc, None);
+        let glb = export_animated_glb(
+            &graph,
+            2.0,
+            BoardMaterial::KraftKraft,
+            FoldOptions::default(),
+            1.0,
+            None,
+        );
+        let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+        let root: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
+        let nodes = root["nodes"].as_array().unwrap();
+        let root_apoyo = nodes.iter().find(|n| n["name"] == "Root_Apoyo").unwrap();
+        assert_eq!(root_apoyo["extras"]["skeletonInteractive"], true);
+
+        let hinged: Vec<_> = nodes
+            .iter()
+            .filter(|n| n["extras"].get("hingeAxis").is_some())
+            .collect();
+        assert_eq!(hinged.len(), 2, "Expected 2 hinged child panels with hinge extras");
+        for node in hinged {
+            let ex = &node["extras"];
+            let ax = ex["hingeAxis"].as_array().unwrap();
+            let norm = (ax[0].as_f64().unwrap().powi(2)
+                + ax[1].as_f64().unwrap().powi(2)
+                + ax[2].as_f64().unwrap().powi(2))
+            .sqrt();
+            assert!((norm - 1.0).abs() < 1e-4, "hingeAxis must be unit length");
+            assert!(ex["hingeLength"].as_f64().unwrap() > 0.09);
+            assert!(ex["hingeMidLocal"].as_array().unwrap().len() == 3);
+            assert!(ex["panelCenterLocal"].as_array().unwrap().len() == 3);
         }
     }
 }
