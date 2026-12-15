@@ -11602,7 +11602,7 @@ public class MapiHelper {{\n\
         };
         self.publish_error = None;
         self.publish_result = None;
-        self.status = format!("Subiendo '{key_input}.glb' a GitHub (cajas_threejs-01/modelos)...");
+        self.status = format!("Subiendo '{key_input}.glb' a GitHub (TROQUELES-WEB/cajas_threejs-01/modelos)...");
         let (tx, rx) = mpsc::channel();
         self.publish_rx = Some(rx);
         std::thread::spawn(move || {
@@ -13246,7 +13246,7 @@ public class MapiHelper {{\n\
             self.show_pdf_modal = open;
         }
 
-        // --- MODAL: SUBIR MODELO .GLB AL VISOR WEB (GitHub cajas_threejs-01/modelos) ---
+        // --- MODAL: SUBIR MODELO .GLB AL VISOR WEB (GitHub TROQUELES-WEB/cajas_threejs-01/modelos) ---
         if self.show_publish_modal {
             let mut open = self.show_publish_modal;
             let mut trigger_upload = false;
@@ -13257,7 +13257,7 @@ public class MapiHelper {{\n\
             let mut open_url_now: Option<String> = None;
             let is_uploading = self.publish_rx.is_some();
 
-            egui::Window::new("Subir 3D al Visor Web (cajas_threejs-01)")
+            egui::Window::new("Subir 3D al Visor Web (TROQUELES-WEB)")
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
@@ -13269,7 +13269,7 @@ public class MapiHelper {{\n\
                     ui.label(
                         RichText::new(
                             "Publica el modelo .glb (con texturas, animación y posición final) en:\n\
-                             github.com/davidingles/cajas_threejs-01/tree/main/modelos",
+                             github.com/davidingles/TROQUELES-WEB/tree/main/cajas_threejs-01/modelos",
                         )
                         .size(12.0)
                         .color(Color32::from_rgb(0x94, 0xa3, 0xb8)),
@@ -13427,7 +13427,7 @@ public class MapiHelper {{\n\
                         .show(ui, |ui| {
                             ui.label(
                                 RichText::new(
-                                    "En este equipo se usa Git automáticamente. Para que la app funcione en otros PCs sin instalar Git, pega aquí un Token de GitHub (Fine-Grained PAT con permiso 'Contents: Read and write' sobre davidingles/cajas_threejs-01):",
+                                    "En este equipo se usa Git automáticamente. Para que la app funcione en otros PCs sin instalar Git, pega aquí un Token de GitHub (Fine-Grained PAT con permiso 'Contents: Read and write' sobre davidingles/TROQUELES-WEB):",
                                 )
                                 .size(11.0)
                                 .color(Color32::from_rgb(0x94, 0xa3, 0xb8)),
@@ -13970,7 +13970,7 @@ impl eframe::App for CadApp {
             }
         }
 
-        // Poll background GitHub publishing job (cajas_threejs-01/modelos)
+        // Poll background GitHub publishing job (TROQUELES-WEB/cajas_threejs-01/modelos)
         if let Some(ref rx) = self.publish_rx {
             match rx.try_recv() {
                 Ok(Ok(res)) => {
@@ -14481,7 +14481,7 @@ impl eframe::App for CadApp {
                                     (
                                         "WEB",
                                         "Subir a Visor Web (GitHub)...",
-                                        "Publicar .glb en cajas_threejs-01 con clave",
+                                        "Publicar .glb en TROQUELES-WEB con clave",
                                         Color32::from_rgb(0x16, 0xa3, 0x4a),
                                     ),
                                 ];

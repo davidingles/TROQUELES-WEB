@@ -1,5 +1,5 @@
 //! Portable `.blend` generation (via local Blender) and GitHub Web Viewer publishing
-//! to `https://github.com/davidingles/cajas_threejs-01` (`modelos/<clave>.glb`).
+//! to `https://github.com/davidingles/TROQUELES-WEB` (`cajas_threejs-01/modelos/<clave>.glb`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,11 +13,11 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 pub const GITHUB_OWNER: &str = "davidingles";
-pub const GITHUB_REPO: &str = "cajas_threejs-01";
+pub const GITHUB_REPO: &str = "TROQUELES-WEB";
 pub const GITHUB_BRANCH: &str = "main";
-pub const GITHUB_MODELS_DIR: &str = "modelos";
-pub const GITHUB_CLONE_URL: &str = "https://github.com/davidingles/cajas_threejs-01.git";
-pub const VIEWER_BASE_URL: &str = "https://davidingles.github.io/cajas_threejs-01/";
+pub const GITHUB_MODELS_DIR: &str = "cajas_threejs-01/modelos";
+pub const GITHUB_CLONE_URL: &str = "https://github.com/davidingles/TROQUELES-WEB.git";
+pub const VIEWER_BASE_URL: &str = "https://davidingles.github.io/TROQUELES-WEB/";
 
 const CREATE_BLEND_PY: &str = include_str!("../assets/create_blend.py");
 
@@ -212,7 +212,7 @@ fn publish_via_token_curl(
     }
     if status_code == "401" || status_code == "403" {
         return Err(
-            "El token de GitHub no es válido o no tiene permiso 'Contents: Read and write' sobre cajas_threejs-01."
+            "El token de GitHub no es válido o no tiene permiso 'Contents: Read and write' sobre TROQUELES-WEB."
                 .into(),
         );
     }
@@ -386,8 +386,8 @@ fn run_git(repo: &Path, args: &[&str]) -> Result<String, String> {
     }
 }
 
-/// Strategy 3: Auto-cached shallow `git` clone in `%LOCALAPPDATA%\TroquelesVicente\cajas_threejs-01`
-/// (or existing Desktop `CAJAS_THREEJS-01`). Uses Windows Git Credential Manager automatically!
+/// Strategy 3: Auto-cached shallow `git` clone in `%LOCALAPPDATA%\TroquelesVicente\TROQUELES-WEB`.
+/// Uses Windows Git Credential Manager automatically!
 fn publish_via_cached_git(
     key: &str,
     file_name: &str,
@@ -476,7 +476,7 @@ fn publish_via_cached_git(
     })
 }
 
-/// Publishes a `.glb` model to `https://github.com/davidingles/cajas_threejs-01/tree/main/modelos`
+/// Publishes a `.glb` model to `https://github.com/davidingles/TROQUELES-WEB/tree/main/cajas_threejs-01/modelos`
 /// trying portable strategies in order:
 /// 1. Saved / provided GitHub Personal Access Token (via Windows built-in `curl.exe` — works on any PC!)
 /// 2. GitHub CLI (`gh api`) if authenticated
@@ -532,8 +532,8 @@ pub fn publish_glb_to_github(
     }
 
     Err(format!(
-        "No se pudo subir al repositorio cajas_threejs-01.\n\
-         En equipos sin Git autenticado, configura un Token de GitHub (Fine-Grained PAT con permiso 'Contents: Read and write' sobre davidingles/cajas_threejs-01) en la sección 'Configurar acceso GitHub' de esta ventana.\n\
+        "No se pudo subir al repositorio TROQUELES-WEB.\n\
+         En equipos sin Git autenticado, configura un Token de GitHub (Fine-Grained PAT con permiso 'Contents: Read and write' sobre davidingles/TROQUELES-WEB) en la sección 'Configurar acceso GitHub' de esta ventana.\n\
          Detalles: {}",
         errors.join(" | ")
     ))
