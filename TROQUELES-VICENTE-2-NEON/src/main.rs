@@ -3,6 +3,7 @@
 mod app;
 mod fold_3d;
 mod geometry;
+mod help;
 mod icons;
 mod illustrator;
 mod io_cad;

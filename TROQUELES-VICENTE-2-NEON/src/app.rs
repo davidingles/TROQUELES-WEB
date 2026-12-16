@@ -1000,6 +1000,7 @@ pub struct CadApp {
     ai: ai::Panel,
     blend_rx: Option<mpsc::Receiver<Result<PathBuf, String>>>,
     pub show_help_modal: bool,
+    help: crate::help::Guide,
     // Top-left Parametric Dimensions HUD (Ancho / Largo / Alto)
     pub param_w_buf: String,
     pub param_l_buf: String,
@@ -1255,6 +1256,7 @@ impl Default for CadApp {
             ai: ai::Panel::default(),
             blend_rx: None,
             show_help_modal: false,
+            help: crate::help::Guide::default(),
             param_w_buf: String::new(),
             param_l_buf: String::new(),
             param_h_buf: String::new(),
@@ -13576,210 +13578,6 @@ public class MapiHelper {{\n\
             self.show_publish_modal = open;
         }
 
-        if self.show_help_modal {
-            let mut open = self.show_help_modal;
-            if ctx.input(|i| i.key_pressed(Key::Escape)) {
-                open = false;
-            }
-            let light = self.light_mode;
-            let title_col = if light {
-                Color32::from_rgb(0x03, 0x69, 0xa1)
-            } else {
-                Color32::from_rgb(0x38, 0xbd, 0xf8)
-            };
-            let text_col = if light {
-                Color32::from_rgb(0x0f, 0x17, 0x2a)
-            } else {
-                Color32::from_rgb(0xe2, 0xe8, 0xf0)
-            };
-            let muted_col = if light {
-                Color32::from_rgb(0x47, 0x55, 0x69)
-            } else {
-                Color32::from_rgb(0x94, 0xa3, 0xb8)
-            };
-            let key_bg = if light {
-                Color32::from_rgb(0xe2, 0xe8, 0xf0)
-            } else {
-                Color32::from_rgb(0x1e, 0x29, 0x3b)
-            };
-            let card_bg = if light {
-                Color32::from_rgb(0xf8, 0xfa, 0xfc)
-            } else {
-                Color32::from_rgb(0x11, 0x18, 0x27)
-            };
-            let border_col = if light {
-                Color32::from_rgb(0xcb, 0xd5, 0xe1)
-            } else {
-                Color32::from_rgb(0x33, 0x41, 0x55)
-            };
-
-            egui::Window::new("Ayuda — Troqueles Vicente 2.0")
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(true)
-                .default_width(720.0)
-                .default_height(560.0)
-                .anchor(Align2::CENTER_CENTER, EguiVec2::ZERO)
-                .show(ctx, |ui| {
-                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                        // About / Creator & Date banner
-                        egui::Frame::NONE
-                            .fill(card_bg)
-                            .stroke(Stroke::new(1.0_f32, border_col))
-                            .corner_radius(8.0)
-                            .inner_margin(egui::Margin::symmetric(14, 10))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.vertical(|ui| {
-                                        ui.label(
-                                            RichText::new("Troqueles Vicente 2.0")
-                                                .strong()
-                                                .size(18.0)
-                                                .color(title_col),
-                                        );
-                                        ui.label(
-                                            RichText::new(
-                                                "Motor CAD 2D/3D nativo en Rust acelerado por GPU (eframe + egui + wgpu + rstar)",
-                                            )
-                                            .size(12.0)
-                                            .color(muted_col),
-                                        );
-                                    });
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        ui.vertical(|ui| {
-                                            ui.label(
-                                                RichText::new("Creador: David Inglés")
-                                                    .strong()
-                                                    .size(12.5)
-                                                    .color(text_col),
-                                            );
-                                            ui.label(
-                                                RichText::new("Fecha: Diciembre 2026 (v2.0)")
-                                                    .size(12.0)
-                                                    .color(muted_col),
-                                            );
-                                        });
-                                    });
-                                });
-                            });
-
-                        ui.add_space(10.0);
-                        ui.label(
-                            RichText::new("Atajos de teclado")
-                                .strong()
-                                .size(15.0)
-                                .color(title_col),
-                        );
-                        ui.separator();
-
-                        let shortcuts: [(&str, &str); 24] = [
-                            ("Ctrl+S / Ctrl+O", "Guardar proyecto editable / Abrir diseño"),
-                            ("F1 / Tab / Enter", "Editar Ancho, Largo y Alto paramétricos arriba a la izq. (selecciona todo el texto)"),
-                            ("V / Espacio", "Seleccionar · Clic o cuadro para añadir · Espacio alterna añadir y quitar · Ctrl+A selecciona todo"),
-                            ("G", "Mover · G×2 estirar extremo · G×3 prolongar · AltGr+G mover cota · Ctrl+Shift+S copias"),
-                            ("Shift + M", "Desplazar / Estirar por ventana (Stretch) manteniendo fijos los extremos externos"),
-                            ("M", "Acotar (cicla Punto a punto → X → Y → Ortogonal → Paralelas → Radio → Diámetro → Ángulo)"),
-                            ("Shift + N", "Mover el número/etiqueta de la cota más cercana"),
-                            ("A", "Texto (clic para añadir o editar un texto existente)"),
-                            ("L", "Línea · L×2 curvar con manejadores · L → Mayús+P perpendicular · Shift/rueda ortogonal"),
-                            ("P", "Centrar la vista 2D o 3D en el puntero sin cambiar el zoom"),
-                            ("N", "Lápiz a mano alzada · N×2 suavizar a spline · N×3 cerrar trazado"),
-                            ("C", "Formas: Rectángulo → C×2 Círculo → C×3 Triángulo → C×4 Estrella"),
-                            ("W", "Mediatriz: W guía → W×2 corte azul → W×3 hendido rojo"),
-                            ("O / Espacio", "Espejo (alterna Vertical / Horizontal o ángulo tecleado en grados)"),
-                            ("R", "Matriz / Array circular o lineal (rueda cambia copias, Ctrl 5°, Shift 1°)"),
-                            ("T", "Recorte inteligente (Trim) entre cruces"),
-                            ("I", "Intersección (prolonga y une dos trazos abiertos en su esquina)"),
-                            ("F", "Extender / recortar trazo hasta la primera colisión"),
-                            ("D / Supr", "Borrar selección o figura/cadena completa conectada (igual que clic con la goma)"),
-                            ("E", "Borrado parcial (arrastra un cuadro para borrar solo el tramo interior)"),
-                            ("Z / Shift+Z / Q", "Acercar al puntero / Alejar / Encuadrar todo el troquel"),
-                            ("Ctrl+Z / Ctrl+Y", "Deshacer / Rehacer"),
-                            ("Ctrl+C / X / V", "Copiar / Cortar con punto de referencia / Pegar (Ctrl+Espacio cambia cuadrante)"),
-                            ("Clic derecho", "Deseleccionar esquina viva / cancelar herramienta / arrastrar para mover lienzo"),
-                        ];
-
-                        egui::Grid::new("help_shortcuts_grid")
-                            .num_columns(2)
-                            .spacing([12.0, 5.0])
-                            .striped(true)
-                            .show(ui, |ui| {
-                                for (k, desc) in shortcuts {
-                                    egui::Frame::NONE
-                                        .fill(key_bg)
-                                        .stroke(Stroke::new(1.0_f32, border_col))
-                                        .corner_radius(4.0)
-                                        .inner_margin(egui::Margin::symmetric(7, 2))
-                                        .show(ui, |ui| {
-                                            ui.label(
-                                                RichText::new(k)
-                                                    .strong()
-                                                    .size(12.0)
-                                                    .color(title_col),
-                                            );
-                                        });
-                                    ui.label(RichText::new(desc).size(12.0).color(text_col));
-                                    ui.end_row();
-                                }
-                            });
-
-                        ui.add_space(12.0);
-                        ui.label(
-                            RichText::new("Herramientas, funcionalidades y tips")
-                                .strong()
-                                .size(15.0)
-                                .color(title_col),
-                        );
-                        ui.separator();
-
-                        let tips: [(&str, &str); 7] = [
-                            (
-                                "Motor paramétrico (Ancho / Largo / Alto)",
-                                "Muestra las medidas reales de la BASE arriba a la izquierda. Pulsa F1, escribe la medida, salta con Tab y confirma con Enter (o usa la rueda del ratón). Conserva solapas de pegado rígidas, huecos/asas interiores, límites de solapas y pliegues a 45°.",
-                            ),
-                            (
-                                "Esquinas vivas (Radio, Chaflán 45° y Chaflán ángulo)",
-                                "Haz clic en el widget amarillo de cualquier esquina para seleccionarlo (puedes seleccionar varias esquinas). Usa las sub-herramientas en Opciones abajo o clic rueda para alternar Radio/Chaflán/Ángulo, teclea la medida + Enter o haz clic derecho para deseleccionar.",
-                            ),
-                            (
-                                "Acotar y cotas virtuales",
-                                "Con Acotar activo, pasa el puntero por cualquier área para ver sus cotas virtuales temporales en rosa pastel punteado. El botón 'Seleccionar cotas' también convierte las auto-cotas visibles en editables. En 'Principales' se muestran solo ancho, largo y alto.",
-                            ),
-                            (
-                                "Troquel de madera",
-                                "La tarjeta 'Troquel' añade el tablero de madera con esquinas R10, asa superior y taco de pinza. Las cotas generales lo ignoran para medir solo corte y hendido, y se reajusta automáticamente al parametrizar.",
-                            ),
-                            (
-                                "Cambiar piezas y Biblioteca 2D/3D",
-                                "El panel izquierdo añade muescas, pestañas, asas, ventanas, tiras de rasgado, solapas dobles o chaflanes sobre las áreas elegidas. La Biblioteca derecha incluye estuches, bandejas, B1 y modelos FEFCO plegables en 3D en tiempo real.",
-                            ),
-                            (
-                                "Doctor y 3D",
-                                "El icono de cruz roja ('Doctor') junto a Zoom elimina líneas solapadas/duplicadas y contiene 'El dibujante' (recalcula cortes azules y hendidos rojos). En la tarjeta '3D' tienes Elegir Base, Apoyo, orden de doblado, doblado negativo/manual, vista wire, material y textura 3D.",
-                            ),
-                            (
-                                "Exportación 1:1 mm, PDF y Recientes",
-                                "Ctrl+S guarda el proyecto editable (.tv2.json) con plegado y gráfica. Ctrl+O abre proyectos, AI, PDF, SVG y DXF. Exporta en SVG o DXF 1:1, PDF, GLB, OBJ y Blender. Usa ↑↓, Tab y Enter en Guardar y Recientes.",
-                            ),
-                        ];
-
-                        for (title, body) in tips {
-                            egui::Frame::NONE
-                                .fill(card_bg)
-                                .stroke(Stroke::new(1.0_f32, border_col))
-                                .corner_radius(6.0)
-                                .inner_margin(egui::Margin::symmetric(10, 7))
-                                .show(ui, |ui| {
-                                    ui.label(RichText::new(title).strong().size(13.0).color(text_col));
-                                    ui.label(RichText::new(body).size(12.0).color(muted_col));
-                                });
-                            ui.add_space(4.0);
-                        }
-                    });
-                });
-            self.show_help_modal = open;
-        }
-
         // --- MODAL: BASE DE DATOS DE TROQUELES (5 CATEGORÍAS) ---
         if self.show_catalog_modal {
             let mut open = self.show_catalog_modal;
@@ -14131,6 +13929,10 @@ impl eframe::App for CadApp {
             .ensure_updated_with_auto_base(&self.doc, self.preferred_base_pt, false);
         if self.view_mode != ViewMode::Mode2D {
             self.ensure_mesh_3d();
+        }
+
+        if self.show_help_modal {
+            self.show_help_modal = self.help.show(ctx);
         }
 
         if self.picking_base && ctx.input(|i| i.key_pressed(Key::Escape)) {
@@ -15588,7 +15390,7 @@ impl eframe::App for CadApp {
                                     if is_open || hovered { disp_accent } else { text_primary },
                                 );
                                 if resp
-                                    .on_hover_text("Ayuda: atajos de teclado, herramientas, tips e información del creador")
+                                    .on_hover_text("Ayuda · Buscar atajos, consultar herramientas y practicar con ejemplos ilustrados")
                                     .clicked()
                                 {
                                     self.show_help_modal = !self.show_help_modal;
