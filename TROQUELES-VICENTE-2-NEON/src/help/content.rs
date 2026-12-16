@@ -136,6 +136,17 @@ pub(super) const LESSONS: &[Lesson] = &[
             "Elige la familia en la barra superior y un modelo en la Biblioteca derecha. Puedes partir de un estuche, una caja o una bandeja.",
             "Cuando veas las medidas arriba a la izquierda, pulsa F1. Edita Ancho, avanza con Tab a Largo y, si está disponible, a Alto. Confirma con Enter.",
         ], tip: "Comprueba las medidas de la base y las del pliego por separado. Las solapas aumentan el tamaño del desarrollo." },
+    Lesson { page: Drawing, picture: Icon(Tool::Select), title: "Proteger el dibujo con las cuatro capas",
+        steps: &[
+            "En 2D, abre el panel izquierdo. Troquel contiene los trazos y las guías. Cotas reúne las medidas manuales y automáticas.",
+            "Bloquea Troquel para trabajar sobre la gráfica sin mover una línea. Arte Final contiene la impresión y el fondo. Apuntes guarda las indicaciones que dibujas o escribes en Textura.",
+            "Para revisar la impresión limpia, oculta Apuntes y Cotas. Vaciar borra el contenido de una capa tras pedir confirmación.",
+        ], tip: "Si una herramienta no responde, comprueba el ojo y el candado de su capa. Para exportar SVG o DXF, deja Troquel visible." },
+    Lesson { page: Drawing, picture: BoxPlan, title: "Ajustar las solapas y los retranqueos de una B1",
+        steps: &[
+            "Con una B1 abierta, busca Solapas-Peq-Est en Cambiar piezas. Prueba 2 mm en Por cada lado. Cada una de las cuatro solapas pequeñas pierde 4 mm de ancho.",
+            "En Retranqueos, usa Hendidos hacia fuera para desplazar los pliegues de las caras largas. Recorte por extremo acorta la primera y la última cara.",
+        ], tip: "Amplía una ranura con Z y comprueba que el hendido llega al corte redondeado. Pulsa Q para ver el conjunto." },
     Lesson { page: Drawing, picture: Icon(Tool::StrokeColor), title: "Distinguir corte, hendido y guía",
         steps: &[
             "Usa azul para los bordes que se cortan y rojo para las bisagras que se doblan. Con V, Tab cambia el color del próximo trazo.",
