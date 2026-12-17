@@ -903,6 +903,7 @@ pub struct CadApp {
 
     // Fase 4: Catalog Database (5 categories), Parametric B1, Piezas & Artwork Overlay
     pub show_b1_modal: bool,
+    carton: crate::carton::Wizard,
     pub b1_params: B1Params,
     pub quick_b1_active: bool,
     pub quick_b1_ancho: String,
@@ -1163,6 +1164,7 @@ impl Default for CadApp {
             cached_mesh_3d: FoldedMesh3D::default(),
             mesh_3d_key: u64::MAX,
             show_b1_modal: false,
+            carton: Default::default(),
             b1_params: B1Params::default(),
             quick_b1_active: false,
             quick_b1_ancho: String::new(),
@@ -11997,8 +11999,8 @@ public class MapiHelper {{\n\
         }
     }
 
-    fn load_template_doc(&mut self, new_doc: Document, label: &str) {
-        if !self.confirm_replace() { return; }
+    fn load_template_doc(&mut self, new_doc: Document, label: &str) -> bool {
+        if !self.confirm_replace() { return false; }
         let n = new_doc.segments.len();
         self.replace_document(new_doc);
         self.show_area_names = true;
@@ -12013,6 +12015,7 @@ public class MapiHelper {{\n\
         self.cam_3d.auto_fitted = false;
         self.clean_project = Some(self.project_signature());
         self.status = format!("Plantilla generada: {label} ({n} trazos, 1:1 mm).");
+        true
     }
 
     fn action_load_artwork(&mut self, ctx: &egui::Context) {
@@ -14089,7 +14092,9 @@ impl eframe::App for CadApp {
             ctx.copy_text("TROQUELES_VICENTE_CLIPBOARD".to_owned());
             self.pending_os_clipboard_sync = false;
         }
-        self.handle_shortcuts(ctx);
+        if !self.carton.open {
+            self.handle_shortcuts(ctx);
+        }
 
         // ====================================================================
         // Theme palette (Dark Slate vs Light Gray)
@@ -15084,11 +15089,25 @@ impl eframe::App for CadApp {
                         },
                     );
                     let action_w = ui.available_width();
-                    let category_w = ((action_w - 460.0) / 6.0).floor().clamp(78.0, 98.0);
+                    let category_w = ((action_w - 536.0) / 6.0).floor().clamp(66.0, 98.0);
                     ui.allocate_ui_with_layout(
                         EguiVec2::new(action_w, 60.0),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
+                            {
+                                let (r, response) = ui.allocate_exact_size(EguiVec2::new(68., 60.), egui::Sense::click());
+                                let accent = if light { Color32::from_rgb(0, 116, 100) } else { Color32::from_rgb(97, 231, 173) };
+                                let painter = ui.painter();
+                                painter.rect_filled(r, 8., if response.hovered() { btn_hover } else { card_bg });
+                                painter.rect_stroke(r, 8., (1., accent), egui::StrokeKind::Inside);
+                                let icon = Rect::from_center_size(r.center_top() + EguiVec2::new(0., 22.), EguiVec2::new(38., 30.));
+                                icons::draw_category_icon(painter, icon, CatalogCategory::Estuches, accent);
+                                painter.text(r.center_bottom() - EguiVec2::new(0., 11.), Align2::CENTER_CENTER,
+                                    "Estuche", FontId::proportional(12.5), text_primary);
+                                if response.on_hover_text("Crear estuche paso a paso · Caras, tapa, fondo y pegado").clicked() {
+                                    self.carton.start();
+                                }
+                            }
                             // Troquel button (wooden die-board frame around current carton/box)
                             {
                                 let has_board = self.dieboard_group_id.map_or(false, |gid| {
@@ -21422,6 +21441,12 @@ impl eframe::App for CadApp {
         self.show_placement(ctx);
         self.show_ai_windows(ctx);
         self.show_fase4_modals(ctx);
+        if let Some(doc) = self.carton.show(ctx) {
+            if self.load_template_doc(doc, "Estuche personalizado") {
+                self.carton.open = false;
+                self.clean_project = None;
+            }
+        }
         if self.layers.die.editable() { self.show_part_options_window(ctx); }
 
         let cpu_ms = update_start.elapsed().as_secs_f32() * 1000.0;

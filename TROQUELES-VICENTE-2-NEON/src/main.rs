@@ -20,6 +20,7 @@ mod publish;
 mod renderer_2d;
 mod spatial;
 mod templates;
+mod carton;
 mod viewport_3d;
 
 use app::CadApp;
