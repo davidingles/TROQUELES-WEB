@@ -304,25 +304,37 @@ pub fn draw_tool_icon(painter: &Painter, rect: Rect, tool: Tool, col: Color32) {
             painter.line_segment([Pos2::new(rx - 1.5, c.y), Pos2::new(rx - 4.3, c.y + 2.4)], thin);
         }
         Tool::Chamfer => {
-            // Beveled corner
+            // Beveled corner with faint original 90° vertex guide
+            let orig_v = Pos2::new(c.x - r * 0.8, c.y - r * 0.75);
+            let p1 = Pos2::new(c.x - r * 0.8, c.y - r * 0.05);
+            let p2 = Pos2::new(c.x + r * 0.05, c.y - r * 0.75);
+            painter.line_segment([p1, orig_v], dim);
+            painter.line_segment([orig_v, p2], dim);
             let pts = vec![
-                Pos2::new(c.x - r * 0.8, c.y + r * 0.75),
-                Pos2::new(c.x - r * 0.8, c.y - r * 0.15),
-                Pos2::new(c.x + r * 0.15, c.y - r * 0.75),
-                Pos2::new(c.x + r * 0.85, c.y - r * 0.75),
+                Pos2::new(c.x - r * 0.8, c.y + r * 0.78),
+                p1,
+                p2,
+                Pos2::new(c.x + r * 0.82, c.y - r * 0.75),
             ];
             painter.add(egui::Shape::line(pts, s));
+            painter.circle_filled(p1, 1.5, col);
+            painter.circle_filled(p2, 1.5, col);
         }
         Tool::Fillet => {
-            // Rounded arc corner
-            let mut pts = vec![Pos2::new(c.x - r * 0.75, c.y + r * 0.75)];
-            let arc_c = Pos2::new(c.x + r * 0.1, c.y + r * 0.05);
+            // Rounded arc corner with faint original 90° vertex guide
+            let orig_v = Pos2::new(c.x - r * 0.75, c.y - r * 0.78);
+            let arc_c = Pos2::new(c.x + r * 0.1, c.y + r * 0.07);
             let ar = r * 0.85;
-            for i in 0..=6 {
-                let ang = std::f32::consts::PI + (i as f32 / 6.0) * (std::f32::consts::FRAC_PI_2);
+            let p1 = Pos2::new(arc_c.x - ar, arc_c.y);
+            let p2 = Pos2::new(arc_c.x, arc_c.y - ar);
+            painter.line_segment([p1, orig_v], dim);
+            painter.line_segment([orig_v, p2], dim);
+            let mut pts = vec![Pos2::new(c.x - r * 0.75, c.y + r * 0.78)];
+            for i in 0..=8 {
+                let ang = std::f32::consts::PI + (i as f32 / 8.0) * (std::f32::consts::FRAC_PI_2);
                 pts.push(Pos2::new(arc_c.x + ang.cos() * ar, arc_c.y + ang.sin() * ar));
             }
-            pts.push(Pos2::new(c.x + r * 0.85, c.y - r * 0.8));
+            pts.push(Pos2::new(c.x + r * 0.85, c.y - r * 0.78));
             painter.add(egui::Shape::line(pts, s));
         }
         Tool::Scale => {

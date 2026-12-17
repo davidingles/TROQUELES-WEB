@@ -438,8 +438,8 @@ impl Tool {
             Tool::SmartTrim => "Trim (T)",
             Tool::Intersect => "Intersección (I)",
             Tool::Extend => "Ext./Contraer (F)",
-            Tool::Chamfer => "Chaflán",
-            Tool::Fillet => "Radio",
+            Tool::Chamfer => "Chaflán (teclea la medida abajo y haz clic cerca de cualquier esquina)",
+            Tool::Fillet => "Redondear esquina (teclea el radio abajo y haz clic cerca de cualquier esquina)",
             Tool::Scale => "Escalar (S · S×2 sobre trazo: estirar/acortar en su trayectoria)",
             Tool::Erase => "Delete (borrar con un clic)",
             Tool::ErasePartial => "Borrado parcial (E)",
@@ -789,6 +789,7 @@ pub struct CadApp {
 
     // Tool parameters (all wheel-adjustable!)
     pub corner_val_mm: f64,
+    pub corner_input_buf: String,
     pub parallel_dist_mm: f64,
     pub parallel_use_dist: bool,
     pub parallel_repeat: bool,
@@ -1055,6 +1056,7 @@ impl Default for CadApp {
             last_f_seg: None,
             status: "Troqueles Vicente 2.0 (Rust + wgpu nativo) listo para dibujar.".into(),
             corner_val_mm: 5.0,
+            corner_input_buf: "5".into(),
             parallel_dist_mm: 20.0,
             parallel_use_dist: false,
             parallel_repeat: false,
@@ -1384,6 +1386,20 @@ impl CadApp {
         }
         if next == Tool::Star {
             self.star_points_input = self.star_points.to_string();
+        }
+        if matches!(next, Tool::Chamfer | Tool::Fillet) {
+            self.corner_input_buf = crate::corner_tool::format_mm_clean(self.corner_val_mm);
+            self.status = if next == Tool::Fillet {
+                format!(
+                    "Redondear esquina (R {} mm): teclea un número abajo y haz clic en el lienzo sobre la esquina más cercana.",
+                    self.corner_input_buf
+                )
+            } else {
+                format!(
+                    "Chaflán ({} mm): teclea un número abajo y haz clic en el lienzo sobre la esquina más cercana.",
+                    self.corner_input_buf
+                )
+            };
         }
         if next == Tool::StrokeColor {
             self.status = "Trazo/Color: elige un color abajo (o arriba) y haz clic o arrastra un cuadro sobre los trazos · Shift+clic: cadena · Ctrl+clic: trazo suelto.".into();
@@ -3583,9 +3599,16 @@ impl CadApp {
                 self.circle_use_radius = false;
                 self.parallel_use_dist = false;
                 self.tangent_use_radius = false;
+                if matches!(self.tool, Tool::Chamfer | Tool::Fillet) {
+                    self.corner_input_buf = crate::corner_tool::format_mm_clean(self.corner_val_mm);
+                }
             } else if let Ok(val) = self.typed_buf.parse::<f64>() {
                 if val > 0.0 {
                     match self.tool {
+                        Tool::Chamfer | Tool::Fillet => {
+                            self.corner_val_mm = val.clamp(0.05, 5000.0);
+                            self.corner_input_buf = self.typed_buf.clone();
+                        }
                         Tool::Move => {
                             self.move_dist_mm = val;
                             self.move_use_dist = true;
@@ -3760,6 +3783,34 @@ impl CadApp {
                             self.xy_dim_focus = true;
                             continue;
                         }
+                        if matches!(self.tool, Tool::Chamfer | Tool::Fillet) {
+                            if txt == "-" {
+                                continue;
+                            }
+                            let ch = if txt == "," { "." } else { txt.as_str() };
+                            if ch == "." && self.typed_buf.contains('.') {
+                                continue;
+                            }
+                            self.typed_buf.push_str(ch);
+                            self.corner_input_buf = self.typed_buf.clone();
+                            if let Ok(val) = self.typed_buf.parse::<f64>() {
+                                if val > 0.0 {
+                                    self.corner_val_mm = val.clamp(0.05, 5000.0);
+                                    self.status = if self.tool == Tool::Fillet {
+                                        format!(
+                                            "Redondear esquina · Radio = {} mm (haz clic en el lienzo para redondear la esquina más cercana).",
+                                            self.typed_buf
+                                        )
+                                    } else {
+                                        format!(
+                                            "Chaflán · Medida = {} mm (haz clic en el lienzo para chaflanar la esquina más cercana).",
+                                            self.typed_buf
+                                        )
+                                    };
+                                }
+                            }
+                            continue;
+                        }
                         if self.tool == Tool::Star {
                             if txt.chars().all(|c| c.is_ascii_digit()) {
                                 if self.typed_buf.len() >= 3 {
@@ -3901,6 +3952,22 @@ impl CadApp {
             {
                 self.selection_offset_input = Some(String::new());
                 ctx.memory_mut(|m| m.request_focus(egui::Id::new("selection_offset_xy")));
+                return;
+            }
+            if matches!(self.tool, Tool::Chamfer | Tool::Fillet) && !self.typed_buf.is_empty() {
+                self.typed_buf.clear();
+                self.corner_input_buf = crate::corner_tool::format_mm_clean(self.corner_val_mm);
+                self.status = if self.tool == Tool::Fillet {
+                    format!(
+                        "Radio fijado en {} mm. Haz clic en el lienzo para redondear la esquina más cercana.",
+                        self.corner_input_buf
+                    )
+                } else {
+                    format!(
+                        "Chaflán fijado en {} mm. Haz clic en el lienzo para aplicar en la esquina más cercana.",
+                        self.corner_input_buf
+                    )
+                };
                 return;
             }
             self.confirm_active_draft_with_enter();
@@ -4998,11 +5065,16 @@ impl CadApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    self.show_selection_offset(ui);
-                    if self.selection_offset_input.is_some() {
-                        return;
+                    if matches!(self.tool, Tool::Chamfer | Tool::Fillet) {
+                        self.show_corner_bottom_input(ui);
+                        ui.separator();
+                    } else {
+                        self.show_selection_offset(ui);
+                        if self.selection_offset_input.is_some() {
+                            return;
+                        }
+                        ui.separator();
                     }
-                    ui.separator();
                     let hint = match self.tool {
                         _ if self.deselect_mode => "DESELECCIONAR · Clic o cuadro para quitar · Espacio para volver a añadir · P para centrar la vista en el puntero",
                         Tool::Select => "Seleccionar (V) · Clic o cuadro para añadir · Espacio para deseleccionar · Clic en vértice seleccionado para moverlo · P para centrar la vista · Enter para desplazar X Y · D: borrar",
@@ -5034,12 +5106,56 @@ impl CadApp {
                         Tool::Intersect => "I: 1º clic cerca de un trazo abierto y 2º clic cerca de otro para prolongarlos hasta encontrarse.",
                         Tool::SmartTrim => "T: borra el tramo entre cruces más cercano al cursor · D: Delete (borra trazo completo o guía).",
                         Tool::Extend => "Extender / Contraer (F): clic o F sobre un trazo para extenderlo o contraerlo automáticamente hasta las colisiones más cercanas a ambos lados del cursor.",
+                        Tool::Chamfer => "Chaflán: teclea la medida (mm) y haz clic en el lienzo para aplicar el chaflán en la esquina más cercana al puntero · Esc: salir.",
+                        Tool::Fillet => "Redondear esquina: teclea el radio (mm) y haz clic en el lienzo para redondear la esquina más cercana al puntero · Esc: salir.",
                         Tool::StrokeColor => "Trazo/Color: clic o arrastra un cuadro para pintar trazos · Shift+clic: cadena conectada · Ctrl+clic: trazo suelto · Elige color o Alternar Corte/Hendido abajo.",
                         _ => &self.status,
                     };
                     ui.add(egui::Label::new(RichText::new(hint).size(12.5).color(text_primary)).truncate());
                 });
             });
+    }
+
+    fn show_corner_bottom_input(&mut self, ui: &mut egui::Ui) {
+        let is_fillet = self.tool == Tool::Fillet;
+        let accent = if is_fillet {
+            Color32::from_rgb(0xf4, 0x72, 0xb6)
+        } else {
+            Color32::from_rgb(0xf9, 0x73, 0x16)
+        };
+        let label = if is_fillet {
+            "Redondear · Radio (mm):"
+        } else {
+            "Chaflán · Medida (mm):"
+        };
+        ui.label(RichText::new(label).strong().size(12.5).color(accent));
+        let id = egui::Id::new("corner_tool_val_input");
+        let (enter, cancel) = ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut self.corner_input_buf)
+                .id(id)
+                .desired_width(74.0)
+                .hint_text("Ej. 5"),
+        );
+        if field.changed() {
+            self.typed_buf.clear();
+            let norm = self.corner_input_buf.trim().replace(',', ".");
+            if let Ok(val) = norm.parse::<f64>() {
+                if val > 0.0 {
+                    self.corner_val_mm = val.clamp(0.05, 5000.0);
+                }
+            }
+        }
+        if field.has_focus() && (enter || cancel) {
+            field.surrender_focus();
+            self.typed_buf.clear();
+            self.corner_input_buf = crate::corner_tool::format_mm_clean(self.corner_val_mm);
+        } else if !field.has_focus() && self.typed_buf.is_empty() {
+            let expected = crate::corner_tool::format_mm_clean(self.corner_val_mm);
+            if self.corner_input_buf != expected {
+                self.corner_input_buf = expected;
+            }
+        }
     }
 
     fn can_offset_selection(&self) -> bool {
@@ -6661,22 +6777,22 @@ impl CadApp {
             }
             Tool::Chamfer | Tool::Fillet => {
                 let rounded = self.tool == Tool::Fillet;
-                if let Some(id) = self.spatial.nearest_segment(&self.doc, world_raw, hit_tol * 2.5) {
-                    if let Some(Draft::FirstSeg { id: id1, .. }) = self.draft {
-                        self.doc.push_undo();
-                        match geometry::corner_chamfer_or_fillet(&mut self.doc, id1, id, self.corner_val_mm, rounded) {
-                            Ok(_) => {
-                                self.draft = None;
-                                self.selected.clear();
-                                self.status = if rounded { "Radio aplicado.".into() } else { "Chaflán aplicado.".into() };
-                            }
-                            Err(e) => { self.doc.undo(); self.status = e; }
-                        }
-                    } else {
-                        self.draft = Some(Draft::FirstSeg { id, click: world_raw });
+                self.doc.push_undo();
+                match crate::corner_tool::apply_nearest_corner(&mut self.doc, world_raw, self.corner_val_mm, rounded) {
+                    Ok(_) => {
+                        self.draft = None;
                         self.selected.clear();
-                        self.selected.insert(id);
-                        self.status = "Primera línea seleccionada. Clic en la segunda línea de la esquina.".into();
+                        self.typed_buf.clear();
+                        self.corner_input_buf = crate::corner_tool::format_mm_clean(self.corner_val_mm);
+                        self.status = if rounded {
+                            format!("Esquina redondeada con radio R {} mm.", self.corner_input_buf)
+                        } else {
+                            format!("Chaflán de {} mm aplicado en la esquina.", self.corner_input_buf)
+                        };
+                    }
+                    Err(e) => {
+                        self.doc.undo();
+                        self.status = e;
                     }
                 }
             }
@@ -14796,7 +14912,7 @@ impl eframe::App for CadApp {
                     Tool::Select, Tool::Transform, Tool::Move, Tool::Stretch, Tool::Dimension, Tool::Text, Tool::Line, Tool::Perpendicular,
                     Tool::Pen, Tool::Pencil, Tool::Rect, Tool::StrokeColor, Tool::Parallel,
                     Tool::Mediatriz, Tool::Mirror, Tool::Array, Tool::Tangent, Tool::Group, Tool::SmartTrim, Tool::Intersect,
-                    Tool::Extend, Tool::Scale, Tool::Erase,
+                    Tool::Extend, Tool::Chamfer, Tool::Fillet, Tool::Scale, Tool::Erase,
                     Tool::ErasePartial, Tool::Align, Tool::Zoom,
                 ];
 
@@ -17779,14 +17895,19 @@ impl eframe::App for CadApp {
                             }
                         }
                         Tool::Chamfer | Tool::Fillet => {
+                            let prev_val = self.corner_val_mm;
                             wheel_f64(
                                 ui,
-                                if self.tool == Tool::Fillet { "Radio (mm)" } else { "Distancia (mm)" },
+                                if self.tool == Tool::Fillet { "Radio (mm)" } else { "Chaflán (mm)" },
                                 &mut self.corner_val_mm,
                                 1.0,
                                 0.5,
                                 500.0,
                             );
+                            if (self.corner_val_mm - prev_val).abs() > 1e-9 {
+                                self.typed_buf.clear();
+                                self.corner_input_buf = crate::corner_tool::format_mm_clean(self.corner_val_mm);
+                            }
                         }
                         Tool::Scale => {
                             wheel_f64(ui, "Factor", &mut self.scale_factor, 0.1, 0.05, 100.0);
@@ -20419,6 +20540,69 @@ impl eframe::App for CadApp {
                                     .any(|c| c.vertex.dist(corner.vertex) <= 0.2);
                                 self.draw_single_corner_handle(&p, canvas_rect, &corner, is_sel, true);
                             }
+                        }
+                    }
+                }
+                if matches!(self.tool, Tool::Chamfer | Tool::Fillet) && self.mouse_over_canvas {
+                    if let Some(corner) = crate::corner_tool::find_nearest_corner(&self.doc, self.last_world_mouse) {
+                        let rounded = self.tool == Tool::Fillet;
+                        let preview = crate::corner_tool::compute_corner_preview(corner, self.corner_val_mm, rounded);
+                        let draw_clip = Rect::from_min_max(
+                            Pos2::new(canvas_rect.min.x + RULER_SIZE, canvas_rect.min.y + RULER_SIZE),
+                            canvas_rect.max,
+                        );
+                        let p = painter.with_clip_rect(draw_clip);
+                        let v_s = self.cam.world_to_screen(canvas_rect, corner.vertex);
+                        let m_s = self.cam.world_to_screen(canvas_rect, self.last_world_mouse);
+                        let accent = if rounded {
+                            Color32::from_rgb(0xf4, 0x72, 0xb6)
+                        } else {
+                            Color32::from_rgb(0xf9, 0x73, 0x16)
+                        };
+                        if m_s.distance(v_s) > 10.0 {
+                            let guide_col = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 110);
+                            p.line_segment([m_s, v_s], Stroke::new(1.0_f32, guide_col));
+                        }
+                        if preview.fits {
+                            let pts: Vec<Pos2> = preview
+                                .curve_points
+                                .iter()
+                                .map(|&pt| self.cam.world_to_screen(canvas_rect, pt))
+                                .collect();
+                            let ps = self.cam.world_to_screen(canvas_rect, preview.p);
+                            let qs = self.cam.world_to_screen(canvas_rect, preview.q);
+                            let trim_col = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 90);
+                            p.line_segment([v_s, ps], Stroke::new(1.2_f32, trim_col));
+                            p.line_segment([v_s, qs], Stroke::new(1.2_f32, trim_col));
+                            if pts.len() >= 2 {
+                                p.add(egui::Shape::line(pts, Stroke::new(2.6_f32, accent)));
+                            }
+                            p.circle_filled(ps, 3.2, accent);
+                            p.circle_filled(qs, 3.2, accent);
+                            p.circle_stroke(v_s, 6.0, Stroke::new(1.5_f32, accent));
+                            let val_txt = crate::corner_tool::format_mm_clean(preview.value_mm);
+                            let tag = if rounded {
+                                format!("R {val_txt} mm")
+                            } else {
+                                format!("Ch {val_txt} mm")
+                            };
+                            p.text(
+                                v_s + EguiVec2::new(10.0, -10.0),
+                                Align2::LEFT_BOTTOM,
+                                tag,
+                                FontId::proportional(12.0),
+                                accent,
+                            );
+                        } else {
+                            let err_col = Color32::from_rgb(0xef, 0x44, 0x44);
+                            p.circle_stroke(v_s, 7.5, Stroke::new(2.0_f32, err_col));
+                            p.text(
+                                v_s + EguiVec2::new(10.0, -10.0),
+                                Align2::LEFT_BOTTOM,
+                                format!("Máx. {:.1} mm", preview.max_value_mm),
+                                FontId::proportional(12.0),
+                                err_col,
+                            );
                         }
                     }
                 }
