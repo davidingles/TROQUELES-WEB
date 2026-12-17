@@ -33,6 +33,7 @@ use crate::viewport_3d::{self, Camera3D};
 mod tests;
 mod ai;
 mod placement;
+mod toolbar;
 pub(crate) mod layers;
 use layers::{Kind as LayerKind, Layers};
 
@@ -14114,6 +14115,7 @@ impl eframe::App for CadApp {
         // CAD toolbar, file actions and viewport controls
         // ====================================================================
         egui::TopBottomPanel::top("cad_toolbar")
+            .default_height(toolbar::HEADER_HEIGHT)
             .frame(
                 egui::Frame::NONE
                     .fill(bar_bg)
@@ -14921,175 +14923,144 @@ impl eframe::App for CadApp {
                     Tool::ErasePartial, Tool::Align, Tool::Zoom,
                 ];
 
-                // Give each group its own row on laptop screens. An egui wrapped
-                // row inherits the tallest widget's height, including separators.
-                let bar_w = ui.available_width();
-                let stacked = bar_w < 2300.0;
-                let layout = if stacked {
-                    egui::Layout::top_down(egui::Align::Min)
-                } else {
-                    egui::Layout::left_to_right(egui::Align::Center)
-                };
-                ui.allocate_ui_with_layout(EguiVec2::new(bar_w, if stacked { 110.0 } else { 60.0 }), layout, |ui| {
+                let grid = toolbar::ToolGrid::new(ui.available_width(), all_tools.len() + 2);
+                grid.show(ui, |ui| {
                     ui.spacing_mut().item_spacing = EguiVec2::new(3.0, 4.0);
-                    let tool_w = if stacked { bar_w } else { bar_w - 1060.0 };
-                    ui.allocate_ui_with_layout(
-                        EguiVec2::new(tool_w, 46.0),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            let tool_count = (all_tools.len() + 2) as f32;
-                            let button_w = (tool_w / tool_count - 3.0).floor().min(56.0);
-                            for &t in &all_tools {
-                                // Place "Doctor" (red cross icon-only) immediately to the left of Zoom
-                                if t == Tool::Zoom {
-                                    let red = Color32::from_rgb(0xef, 0x44, 0x44);
-                                    let doc_active = self.tool == Tool::Doctor;
-                                    let (c_rect, c_resp) = ui.allocate_exact_size(
-                                        EguiVec2::new(button_w, 46.0),
-                                        egui::Sense::click(),
-                                    );
-                                    let c_resp = c_resp.on_hover_text(
-                                        "Doctor — Elimina líneas duplicadas/superpuestas y abre El dibujante abajo en Opciones",
-                                    );
-                                    let c_hov = c_resp.hovered();
-                                    let cp = ui.painter();
-                                    let fill_bg = if doc_active {
-                                        Color32::from_rgba_unmultiplied(0xef, 0x44, 0x44, 52)
-                                    } else if c_hov {
-                                        btn_hover
-                                    } else {
-                                        btn_bg
-                                    };
-                                    cp.rect_filled(c_rect, 6.0, fill_bg);
-                                    cp.rect_stroke(
-                                        c_rect,
-                                        6.0,
-                                        Stroke::new(
-                                            if doc_active || c_hov { 1.5_f32 } else { 1.0_f32 },
-                                            if doc_active || c_hov { red } else { btn_border },
-                                        ),
-                                        egui::StrokeKind::Inside,
-                                    );
-                                    let ico_r = Rect::from_center_size(c_rect.center(), EguiVec2::splat(24.0));
-                                    icons::draw_red_cross_icon(cp, ico_r);
-                                    if c_resp.clicked() {
-                                        self.set_tool(Tool::Doctor);
-                                        self.action_clean_overlaps();
-                                    }
-                                }
-
-                                let is_active = self.tool == t
-                                    || (t == Tool::Rect && matches!(self.tool, Tool::Circle | Tool::Triangle | Tool::Star));
-                                let accent = t.accent();
-                                let key_badge = t.shortcut_key();
-                                let w = button_w;
-                                let (rect, resp) = ui.allocate_exact_size(
-                                    EguiVec2::new(w, 46.0),
-                                    egui::Sense::click(),
+                    let (tools, _) = ui.allocate_exact_size(grid.size(), egui::Sense::hover());
+                    {
+                        let mut next_button = grid.buttons(ui, tools);
+                        let button_w = grid.button_width;
+                        for &t in &all_tools {
+                            // Place "Doctor" (red cross icon-only) immediately to the left of Zoom
+                            if t == Tool::Zoom {
+                                let red = Color32::from_rgb(0xef, 0x44, 0x44);
+                                let doc_active = self.tool == Tool::Doctor;
+                                let (c_rect, c_resp) = next_button();
+                                let c_resp = c_resp.on_hover_text(
+                                    "Doctor — Elimina líneas duplicadas/superpuestas y abre El dibujante abajo en Opciones",
                                 );
-                                let resp = resp.on_hover_text(t.shortcut_hint());
-                                let hovered = resp.hovered();
-                                let disp_accent = if light { darken_for_light(accent) } else { accent };
-                                let bg = if is_active {
-                                    if light {
-                                        Color32::from_rgb(0x02, 0x84, 0xc7)
-                                    } else {
-                                        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 56)
-                                    }
-                                } else if hovered {
+                                let c_hov = c_resp.hovered();
+                                let cp = ui.painter();
+                                let fill_bg = if doc_active {
+                                    Color32::from_rgba_unmultiplied(0xef, 0x44, 0x44, 52)
+                                } else if c_hov {
                                     btn_hover
                                 } else {
                                     btn_bg
                                 };
-                                let border = if is_active {
-                                    Stroke::new(1.6_f32, if light { Color32::from_rgb(0x03, 0x69, 0xa1) } else { accent })
-                                } else if hovered {
-                                    Stroke::new(1.0_f32, disp_accent)
-                                } else {
-                                    Stroke::new(1.0_f32, btn_border)
-                                };
-                                let p = ui.painter();
-                                p.rect_filled(rect, 6.0, bg);
-                                p.rect_stroke(rect, 6.0, border, egui::StrokeKind::Inside);
-
-                                let icon_fg = if is_active { Color32::WHITE } else { disp_accent };
-                                let icon_size = if w < 38.0 {
-                                    EguiVec2::splat(21.0)
-                                } else if t == Tool::Move {
-                                    EguiVec2::new(30.0, 24.0)
-                                } else {
-                                    EguiVec2::splat(26.0)
-                                };
-                                if let Some(k) = key_badge {
-                                    let icon_center = Pos2::new(rect.center().x - 3.5, rect.center().y + 2.5);
-                                    let icon_rect = Rect::from_center_size(icon_center, icon_size);
-                                    icons::draw_tool_icon(p, icon_rect, t, icon_fg);
-                                    let key_pos = Pos2::new(rect.max.x - 4.0, rect.min.y + 2.5);
-                                    let key_font = FontId::proportional(13.0);
-                                    p.text(key_pos, Align2::RIGHT_TOP, k, key_font.clone(), icon_fg);
-                                    p.text(key_pos + EguiVec2::new(0.75, 0.0), Align2::RIGHT_TOP, k, key_font, icon_fg);
-                                } else {
-                                    let icon_rect = Rect::from_center_size(rect.center(), icon_size);
-                                    icons::draw_tool_icon(p, icon_rect, t, icon_fg);
-                                }
-
-                                if resp.clicked() {
-                                    if t == Tool::Rect {
-                                        match self.tool {
-                                            Tool::Rect => self.set_tool(Tool::Circle),
-                                            Tool::Circle => self.set_tool(Tool::Triangle),
-                                            Tool::Triangle => self.set_tool(Tool::Star),
-                                            _ => self.set_tool(Tool::Rect),
-                                        }
-                                    } else {
-                                        self.set_tool(t);
-                                    }
-                                }
-                            }
-
-                            // Quick B1 button (right of Zoom): miniature B1 dieline icon
-                            {
-                                let is_active = self.quick_b1_active;
-                                let accent = Color32::from_rgb(0x00, 0xb8, 0xf5);
-                                let (rect, resp) = ui.allocate_exact_size(
-                                    EguiVec2::new(button_w, 46.0),
-                                    egui::Sense::click(),
+                                cp.rect_filled(c_rect, 6.0, fill_bg);
+                                cp.rect_stroke(
+                                    c_rect,
+                                    6.0,
+                                    Stroke::new(
+                                        if doc_active || c_hov { 1.5_f32 } else { 1.0_f32 },
+                                        if doc_active || c_hov { red } else { btn_border },
+                                    ),
+                                    egui::StrokeKind::Inside,
                                 );
-                                let resp = resp.on_hover_text("Caja B1 rápida (Ancho × Largo × Alto)");
-                                let hovered = resp.hovered();
-                                let disp_accent = if light { darken_for_light(accent) } else { accent };
-                                let bg = if is_active {
-                                    if light {
-                                        Color32::from_rgb(0x02, 0x84, 0xc7)
-                                    } else {
-                                        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 56)
-                                    }
-                                } else if hovered {
-                                    btn_hover
-                                } else {
-                                    btn_bg
-                                };
-                                let border = if is_active {
-                                    Stroke::new(1.6_f32, if light { Color32::from_rgb(0x03, 0x69, 0xa1) } else { accent })
-                                } else if hovered {
-                                    Stroke::new(1.0_f32, disp_accent)
-                                } else {
-                                    Stroke::new(1.0_f32, btn_border)
-                                };
-                                let p = ui.painter();
-                                p.rect_filled(rect, 6.0, bg);
-                                p.rect_stroke(rect, 6.0, border, egui::StrokeKind::Inside);
-                                let icon_rect = Rect::from_center_size(rect.center(), EguiVec2::new((rect.width() - 6.0).min(42.0), 22.0));
-                                icons::draw_b1_box_icon(p, icon_rect, light, is_active);
-                                if resp.clicked() {
-                                    self.open_quick_b1();
+                                let ico_r = Rect::from_center_size(c_rect.center(), EguiVec2::splat(21.0));
+                                icons::draw_red_cross_icon(cp, ico_r);
+                                if c_resp.clicked() {
+                                    self.set_tool(Tool::Doctor);
+                                    self.action_clean_overlaps();
                                 }
                             }
-
-                        },
-                    );
-                    let action_w = ui.available_width();
-                    let category_w = ((action_w - 536.0) / 6.0).floor().clamp(66.0, 98.0);
+                            let is_active = self.tool == t
+                                || (t == Tool::Rect && matches!(self.tool, Tool::Circle | Tool::Triangle | Tool::Star));
+                            let accent = t.accent();
+                            let key_badge = t.shortcut_key();
+                            let w = button_w;
+                            let (rect, resp) = next_button();
+                            let resp = resp.on_hover_text(t.shortcut_hint());
+                            let hovered = resp.hovered();
+                            let disp_accent = if light { darken_for_light(accent) } else { accent };
+                            let bg = if is_active {
+                                if light {
+                                    Color32::from_rgb(0x02, 0x84, 0xc7)
+                                } else {
+                                    Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 56)
+                                }
+                            } else if hovered {
+                                btn_hover
+                            } else {
+                                btn_bg
+                            };
+                            let border = if is_active {
+                                Stroke::new(1.6_f32, if light { Color32::from_rgb(0x03, 0x69, 0xa1) } else { accent })
+                            } else if hovered {
+                                Stroke::new(1.0_f32, disp_accent)
+                            } else {
+                                Stroke::new(1.0_f32, btn_border)
+                            };
+                            let p = ui.painter();
+                            p.rect_filled(rect, 6.0, bg);
+                            p.rect_stroke(rect, 6.0, border, egui::StrokeKind::Inside);
+                            let icon_fg = if is_active { Color32::WHITE } else { disp_accent };
+                            let badge = key_badge.filter(|_| w >= 34.0);
+                            let icon_size = EguiVec2::splat(if badge.is_some() { 20.0 } else { 22.0 });
+                            if let Some(k) = badge {
+                                let icon_center = rect.center() - EguiVec2::new(4.0, 0.0);
+                                let icon_rect = Rect::from_center_size(icon_center, icon_size);
+                                icons::draw_tool_icon(p, icon_rect, t, icon_fg);
+                                let key_pos = Pos2::new(rect.max.x - 2.0, rect.min.y + 1.0);
+                                let key_font = FontId::proportional(10.0);
+                                p.text(key_pos, Align2::RIGHT_TOP, k, key_font.clone(), icon_fg);
+                                p.text(key_pos + EguiVec2::new(0.75, 0.0), Align2::RIGHT_TOP, k, key_font, icon_fg);
+                            } else {
+                                let icon_rect = Rect::from_center_size(rect.center(), icon_size);
+                                icons::draw_tool_icon(p, icon_rect, t, icon_fg);
+                            }
+                            if resp.clicked() {
+                                if t == Tool::Rect {
+                                    match self.tool {
+                                        Tool::Rect => self.set_tool(Tool::Circle),
+                                        Tool::Circle => self.set_tool(Tool::Triangle),
+                                        Tool::Triangle => self.set_tool(Tool::Star),
+                                        _ => self.set_tool(Tool::Rect),
+                                    }
+                                } else {
+                                    self.set_tool(t);
+                                }
+                            }
+                        }
+                        // Quick B1 button (right of Zoom): miniature B1 dieline icon
+                        {
+                            let is_active = self.quick_b1_active;
+                            let accent = Color32::from_rgb(0x00, 0xb8, 0xf5);
+                            let (rect, resp) = next_button();
+                            let resp = resp.on_hover_text("Caja B1 rápida (Ancho × Largo × Alto)");
+                            let hovered = resp.hovered();
+                            let disp_accent = if light { darken_for_light(accent) } else { accent };
+                            let bg = if is_active {
+                                if light {
+                                    Color32::from_rgb(0x02, 0x84, 0xc7)
+                                } else {
+                                    Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 56)
+                                }
+                            } else if hovered {
+                                btn_hover
+                            } else {
+                                btn_bg
+                            };
+                            let border = if is_active {
+                                Stroke::new(1.6_f32, if light { Color32::from_rgb(0x03, 0x69, 0xa1) } else { accent })
+                            } else if hovered {
+                                Stroke::new(1.0_f32, disp_accent)
+                            } else {
+                                Stroke::new(1.0_f32, btn_border)
+                            };
+                            let p = ui.painter();
+                            p.rect_filled(rect, 6.0, bg);
+                            p.rect_stroke(rect, 6.0, border, egui::StrokeKind::Inside);
+                            let icon_rect = Rect::from_center_size(rect.center(), EguiVec2::new((rect.width() - 6.0).min(42.0), 22.0));
+                            icons::draw_b1_box_icon(p, icon_rect, light, is_active);
+                            if resp.clicked() {
+                                self.open_quick_b1();
+                            }
+                        }
+                    }
+                    let action_w = grid.bar_width - tools.width() - 3.0;
+                    let category_w = grid.category_width();
                     ui.allocate_ui_with_layout(
                         EguiVec2::new(action_w, 60.0),
                         egui::Layout::left_to_right(egui::Align::Center),
@@ -15149,7 +15120,6 @@ impl eframe::App for CadApp {
                                 let p = ui.painter();
                                 p.rect_filled(rect, 8.0, bg);
                                 p.rect_stroke(rect, 8.0, border, egui::StrokeKind::Inside);
-
                                 let icon_rect = Rect::from_center_size(
                                     Pos2::new(rect.center().x, rect.min.y + 22.0),
                                     EguiVec2::new(44.0, 30.0),
@@ -15166,7 +15136,6 @@ impl eframe::App for CadApp {
                                     self.apply_dieboard_template();
                                 }
                             }
-
                             // Estampas button (multi-vector reusable stamps attached to cursor)
                             {
                                 let is_active = self.tool == Tool::Stamp;
@@ -15206,7 +15175,6 @@ impl eframe::App for CadApp {
                                 let p = ui.painter();
                                 p.rect_filled(rect, 8.0, bg);
                                 p.rect_stroke(rect, 8.0, border, egui::StrokeKind::Inside);
-
                                 let icon_rect = Rect::from_center_size(
                                     Pos2::new(rect.center().x, rect.min.y + 22.0),
                                     EguiVec2::new(38.0, 30.0),
@@ -15223,11 +15191,9 @@ impl eframe::App for CadApp {
                                     self.activate_stamp_tool();
                                 }
                             }
-
                             ui.add_space(4.0);
                             ui.separator();
                             ui.add_space(4.0);
-
                             // Right: 5 large Library Category Cards — switch the right-side Biblioteca directly (NO modal!)
                             ui.spacing_mut().item_spacing = EguiVec2::new(6.0, 0.0);
                             for cat in CatalogCategory::ALL {
@@ -15273,7 +15239,6 @@ impl eframe::App for CadApp {
                                 let p = ui.painter();
                                 p.rect_filled(rect, 8.0, bg);
                                 p.rect_stroke(rect, 8.0, border, egui::StrokeKind::Inside);
-
                                 let icon_rect = Rect::from_center_size(
                                     Pos2::new(rect.center().x, rect.min.y + 22.0),
                                     EguiVec2::new(40.0, 30.0),
@@ -15286,7 +15251,6 @@ impl eframe::App for CadApp {
                                     FontId::proportional(12.5),
                                     if is_open { Color32::WHITE } else { text_primary },
                                 );
-
                                 if resp
                                     .on_hover_text(format!("Mostrar {} en la Biblioteca (panel derecho)", cat.label()))
                                     .clicked()
@@ -15297,7 +15261,6 @@ impl eframe::App for CadApp {
                                     self.status = format!("Biblioteca filtrada: {}.", cat.label());
                                 }
                             }
-
                             // Card 'Paletizado' a la derecha de 'Otros': Palé Americano (1200×1000) y Palé Europeo (1200×800)
                             {
                                 let is_active = self.tool == Tool::Palletize;
@@ -15334,7 +15297,6 @@ impl eframe::App for CadApp {
                                 let p = ui.painter();
                                 p.rect_filled(rect, 8.0, bg);
                                 p.rect_stroke(rect, 8.0, border, egui::StrokeKind::Inside);
-
                                 let icon_rect = Rect::from_center_size(
                                     Pos2::new(rect.center().x, rect.min.y + 22.0),
                                     EguiVec2::new(40.0, 28.0),
@@ -15347,7 +15309,6 @@ impl eframe::App for CadApp {
                                     FontId::proportional(12.5),
                                     if is_active { Color32::WHITE } else { text_primary },
                                 );
-
                                 if resp
                                     .on_hover_text("Paletizado en planta: Palé Americano (1200×1000) o Palé Europeo (1200×800) con giro óptimo 0°/90° (abajo en Opciones)")
                                     .clicked()
@@ -15360,7 +15321,6 @@ impl eframe::App for CadApp {
                                     self.status = "Paletizado activo: elige 'Palé Americano' o 'Palé Europeo' abajo, o dibuja tu rectángulo y pulsa 'Calcular'.".into();
                                 }
                             }
-
                             // Card '3D' a la derecha de 'Paletizado': orden de doblado, doblado negativo, doblado manual, vista wire, material y textura 3D
                             {
                                 let is_active = self.tool == Tool::View3D;
@@ -15397,7 +15357,6 @@ impl eframe::App for CadApp {
                                 let p = ui.painter();
                                 p.rect_filled(rect, 8.0, bg);
                                 p.rect_stroke(rect, 8.0, border, egui::StrokeKind::Inside);
-
                                 let icon_rect = Rect::from_center_size(
                                     Pos2::new(rect.center().x, rect.min.y + 22.0),
                                     EguiVec2::new(38.0, 28.0),
@@ -15410,7 +15369,6 @@ impl eframe::App for CadApp {
                                     FontId::proportional(12.5),
                                     if is_active { Color32::WHITE } else { text_primary },
                                 );
-
                                 if resp
                                     .on_hover_text("3D: orden de doblado, doblado negativo, doblado manual, vista wire y material (abajo en Opciones)")
                                     .clicked()
@@ -15424,7 +15382,6 @@ impl eframe::App for CadApp {
                                     self.status = "3D activo: elige Apoyo, orden de doblado, doblado manual, vista wire o material abajo.".into();
                                 }
                             }
-
                             // Card independiente 'Textura' a la derecha de '3D': imagen, ajustar proporción/giro, espejar, multiplicar y rotulador
                             {
                                 let is_active = self.tool == Tool::Texture;
@@ -15461,7 +15418,6 @@ impl eframe::App for CadApp {
                                 let p = ui.painter();
                                 p.rect_filled(rect, 8.0, bg);
                                 p.rect_stroke(rect, 8.0, border, egui::StrokeKind::Inside);
-
                                 let icon_rect = Rect::from_center_size(
                                     Pos2::new(rect.center().x, rect.min.y + 22.0),
                                     EguiVec2::new(38.0, 28.0),
@@ -15474,7 +15430,6 @@ impl eframe::App for CadApp {
                                     FontId::proportional(12.5),
                                     if is_active { Color32::WHITE } else { text_primary },
                                 );
-
                                 if resp
                                     .on_hover_text("Textura: dibujar sobre el troquel, añadir imagen, cartón/blanco, ajustar, espejar y multiplicar")
                                     .clicked()
@@ -15492,7 +15447,6 @@ impl eframe::App for CadApp {
                                     self.status = "Textura activa: usa la barra de dibujo inferior (Mover, Pincel, Rotulador, Flecha, Óvalo, Rect, Texto, Borrador).".into();
                                 }
                             }
-
                             // Round '?' Ayuda button aligned at the far right of the toolbar row
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let is_open = self.show_help_modal;
@@ -15571,300 +15525,17 @@ impl eframe::App for CadApp {
                     .inner_margin(egui::Margin { left: 12, right: 12, top: 6, bottom: 6 }),
             )
             .show(ctx, |ui| {
-                // Right: 2-row program & view controls tray (Theme + Calc. área / Auto-cotas + Mostrar caras + Mostrar rejilla)
                 egui::SidePanel::right("cad_bottom_program_icons")
                     .resizable(false)
-                    .exact_width(518.0)
+                    .exact_width(348.0)
                     .frame(
                         egui::Frame::NONE
                             .fill(card_bg)
                             .stroke(Stroke::new(1.0_f32, card_border))
                             .corner_radius(6.0)
-                            .inner_margin(egui::Margin::symmetric(8, 5)),
+                            .inner_margin(egui::Margin::symmetric(8, 6)),
                     )
-                    .show_inside(ui, |ui| {
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 4.0;
-                            // Tray Row 1: Mostrar caras + Mostrar rejilla + Calc. área + Theme icons
-                            ui.allocate_ui(EguiVec2::new(ui.available_width(), 26.0), |ui| {
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-
-                                    // 1. Canvas / Artboard White-Black toggle icon (rightmost)
-                                    {
-                                        let (rect, resp) = ui.allocate_exact_size(
-                                            EguiVec2::new(30.0, 26.0),
-                                            egui::Sense::click(),
-                                        );
-                                        let hovered = resp.hovered();
-                                        let c_bg = if hovered { btn_hover } else { btn_bg };
-                                        let c_col = if self.light_canvas {
-                                            brand_col
-                                        } else {
-                                            text_primary
-                                        };
-                                        let c_border = if hovered || self.light_canvas {
-                                            Stroke::new(1.2_f32, brand_col)
-                                        } else {
-                                            Stroke::new(1.0_f32, btn_border)
-                                        };
-                                        let p = ui.painter();
-                                        p.rect_filled(rect, 5.0, c_bg);
-                                        p.rect_stroke(rect, 5.0, c_border, egui::StrokeKind::Inside);
-                                        icons::draw_canvas_theme_icon(p, rect.shrink(5.0), self.light_canvas, c_col);
-                                        let tip = if self.light_canvas {
-                                            "Mesa de dibujo y reglas negras"
-                                        } else {
-                                            "Mesa de dibujo y reglas blancas"
-                                        };
-                                        if resp.on_hover_text(tip).clicked() {
-                                            self.light_canvas = !self.light_canvas;
-                                            self.status = if self.light_canvas {
-                                                "Mesa de trabajo y reglas en blanco activadas.".into()
-                                            } else {
-                                                "Mesa de trabajo y reglas en negro activadas.".into()
-                                            };
-                                        }
-                                    }
-
-                                    // 2. UI Theme Light / Dark toggle icon (Sun / Moon)
-                                    {
-                                        let (rect, resp) = ui.allocate_exact_size(
-                                            EguiVec2::new(30.0, 26.0),
-                                            egui::Sense::click(),
-                                        );
-                                        let hovered = resp.hovered();
-                                        let t_bg = if hovered { btn_hover } else { btn_bg };
-                                        let t_col = if light {
-                                            Color32::from_rgb(0x1e, 0x29, 0x3b)
-                                        } else {
-                                            Color32::from_rgb(0xfb, 0xbf, 0x24)
-                                        };
-                                        let t_border = if hovered {
-                                            Stroke::new(1.2_f32, t_col)
-                                        } else {
-                                            Stroke::new(1.0_f32, btn_border)
-                                        };
-                                        let p = ui.painter();
-                                        p.rect_filled(rect, 5.0, t_bg);
-                                        p.rect_stroke(rect, 5.0, t_border, egui::StrokeKind::Inside);
-                                        icons::draw_theme_icon(p, rect.shrink(4.0), light, t_col);
-                                        let tip = if light {
-                                            "Cambiar barras y menús a tema oscuro (Theme Dark)"
-                                        } else {
-                                            "Cambiar barras y menús a gris claro (Theme Light)"
-                                        };
-                                        if resp.on_hover_text(tip).clicked() {
-                                            self.light_mode = !self.light_mode;
-                                            apply_theme_visuals(ctx, self.light_mode);
-                                            self.status = if self.light_mode {
-                                                "Tema claro (Theme Light) activado.".into()
-                                            } else {
-                                                "Tema oscuro (Theme Dark) activado.".into()
-                                            };
-                                        }
-                                    }
-
-                                    // 3. Mostrar rejilla + Mostrar caras (Calc. área eliminado)
-
-                                    ui.scope(|ui| {
-                                        let accent = Color32::from_rgb(0xa7, 0x8b, 0xfa);
-                                        let v = ui.visuals_mut();
-                                        v.widgets.inactive.bg_fill = if self.show_grid {
-                                            Color32::from_rgba_unmultiplied(0xa7, 0x8b, 0xfa, 65)
-                                        } else {
-                                            Color32::from_rgba_unmultiplied(0xa7, 0x8b, 0xfa, 22)
-                                        };
-                                        v.widgets.inactive.bg_stroke = Stroke::new(1.3_f32, accent);
-                                        v.widgets.inactive.fg_stroke = Stroke::new(2.0_f32, accent);
-                                        v.widgets.hovered.bg_stroke = Stroke::new(1.6_f32, accent);
-                                        v.widgets.hovered.fg_stroke = Stroke::new(2.0_f32, Color32::WHITE);
-                                        v.selection.bg_fill = accent;
-                                        let lbl_col = if self.show_grid {
-                                            if light { Color32::from_rgb(0x6d, 0x28, 0xd9) } else { accent }
-                                        } else {
-                                            text_primary
-                                        };
-                                        ui.checkbox(&mut self.show_grid, RichText::new("Mostrar rejilla").color(lbl_col));
-                                    });
-                                    ui.scope(|ui| {
-                                        let accent = Color32::from_rgb(0x38, 0xbd, 0xf8);
-                                        let v = ui.visuals_mut();
-                                        v.widgets.inactive.bg_fill = if self.show_faces {
-                                            Color32::from_rgba_unmultiplied(0x38, 0xbd, 0xf8, 65)
-                                        } else {
-                                            Color32::from_rgba_unmultiplied(0x38, 0xbd, 0xf8, 22)
-                                        };
-                                        v.widgets.inactive.bg_stroke = Stroke::new(1.3_f32, accent);
-                                        v.widgets.inactive.fg_stroke = Stroke::new(2.0_f32, accent);
-                                        v.widgets.hovered.bg_stroke = Stroke::new(1.6_f32, accent);
-                                        v.widgets.hovered.fg_stroke = Stroke::new(2.0_f32, Color32::WHITE);
-                                        v.selection.bg_fill = accent;
-                                        let lbl_col = if self.show_faces {
-                                            if light { Color32::from_rgb(0x03, 0x69, 0xa1) } else { accent }
-                                        } else {
-                                            text_primary
-                                        };
-                                        ui.checkbox(&mut self.show_faces, RichText::new("Mostrar caras").color(lbl_col));
-                                    });
-                                    ui.scope(|ui| {
-                                        let accent = Color32::from_rgb(0xf4, 0x72, 0xb6);
-                                        let v = ui.visuals_mut();
-                                        v.widgets.inactive.bg_fill = if self.smart_guides_enabled {
-                                            Color32::from_rgba_unmultiplied(0xf4, 0x72, 0xb6, 65)
-                                        } else {
-                                            Color32::from_rgba_unmultiplied(0xf4, 0x72, 0xb6, 22)
-                                        };
-                                        v.widgets.inactive.bg_stroke = Stroke::new(1.3_f32, accent);
-                                        v.widgets.inactive.fg_stroke = Stroke::new(2.0_f32, accent);
-                                        v.widgets.hovered.bg_stroke = Stroke::new(1.6_f32, accent);
-                                        v.widgets.hovered.fg_stroke = Stroke::new(2.0_f32, Color32::WHITE);
-                                        v.selection.bg_fill = accent;
-                                        let lbl_col = if self.smart_guides_enabled {
-                                            if light { Color32::from_rgb(0xbe, 0x18, 0x5d) } else { accent }
-                                        } else {
-                                            text_primary
-                                        };
-                                        ui.checkbox(
-                                            &mut self.smart_guides_enabled,
-                                            RichText::new("Guías inteligentes").color(lbl_col),
-                                        )
-                                        .on_hover_text("Guías rosas, centros virtuales y tangencias al dibujar o mover");
-                                    });
-                                });
-                            });
-
-                            // Tray Row 2: Auto-cotas (Ocultas / Principales / Todas) + fixed Texto slider — ALWAYS VISIBLE
-                            ui.allocate_ui(EguiVec2::new(ui.available_width(), 24.0), |ui| {
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.spacing_mut().item_spacing.x = 5.0;
-                                    ui.scope(|ui| {
-                                        let accent = Color32::from_rgb(0x22, 0xc5, 0x5e);
-                                        let v = ui.visuals_mut();
-                                        v.selection.bg_fill = accent;
-                                        v.widgets.inactive.bg_fill = Color32::from_rgba_unmultiplied(0x22, 0xc5, 0x5e, 55);
-                                        v.widgets.inactive.bg_stroke = Stroke::new(1.4_f32, accent);
-                                        v.widgets.inactive.fg_stroke = Stroke::new(1.8_f32, accent);
-                                        v.widgets.hovered.bg_fill = Color32::from_rgba_unmultiplied(0x22, 0xc5, 0x5e, 90);
-                                        v.widgets.hovered.bg_stroke = Stroke::new(1.6_f32, Color32::WHITE);
-                                        v.widgets.active.bg_fill = accent;
-                                        ui.add_enabled(
-                                            self.layers.dims.editable() && self.dims_mode != DimsMode::Hidden,
-                                            egui::Slider::new(&mut self.dims_font_size, 8.0..=22.0)
-                                                .show_value(false),
-                                        )
-                                        .on_hover_text("Tamaño de texto de auto-cotas");
-                                    });
-                                    ui.label(
-                                        RichText::new("Texto")
-                                            .size(11.0)
-                                            .strong()
-                                            .color(if self.dims_mode != DimsMode::Hidden {
-                                                if light { Color32::from_rgb(0x15, 0x80, 0x3d) } else { Color32::from_rgb(0x4a, 0xde, 0x80) }
-                                            } else {
-                                                text_muted
-                                            }),
-                                    );
-                                    for (mode, label) in [
-                                        (DimsMode::Todas, "Todas"),
-                                        (DimsMode::Principales, "Principales"),
-                                        (DimsMode::Hidden, "Ocultas"),
-                                    ] {
-                                        let active = self.dims_mode == mode;
-                                        let fill = if active {
-                                            Color32::from_rgb(0x02, 0x84, 0xc7)
-                                        } else {
-                                            btn_bg
-                                        };
-                                        let stroke = if active {
-                                            Stroke::new(1.3_f32, Color32::WHITE)
-                                        } else {
-                                            Stroke::new(1.0_f32, btn_border)
-                                        };
-                                        let prefix = if active { "☑ " } else { "☐ " };
-                                        let btn = egui::Button::new(
-                                            RichText::new(format!("{prefix}{label}"))
-                                                .size(11.5)
-                                                .strong()
-                                                .color(if active { Color32::WHITE } else { text_primary }),
-                                        )
-                                        .fill(fill)
-                                        .stroke(stroke)
-                                        .min_size(EguiVec2::new(0.0, 22.0));
-                                        if ui.add_enabled(self.layers.dims.editable(),btn).clicked() {
-                                            self.dims_mode = mode;
-                                        }
-                                    }
-                                    ui.label(
-                                        RichText::new("Auto-cotas")
-                                            .size(11.8)
-                                            .strong()
-                                            .color(Color32::from_rgb(0x38, 0xbd, 0xf8)),
-                                    );
-                                });
-                            });
-
-                            // Tray Row 3: Mostrar nombres de áreas + slider de tamaño (fijo y con color)
-                            ui.allocate_ui(EguiVec2::new(ui.available_width(), 22.0), |ui| {
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    ui.scope(|ui| {
-                                        let accent = Color32::from_rgb(0xf5, 0x9e, 0x0b);
-                                        let v = ui.visuals_mut();
-                                        v.selection.bg_fill = accent;
-                                        v.widgets.inactive.bg_fill = Color32::from_rgba_unmultiplied(0xf5, 0x9e, 0x0b, 55);
-                                        v.widgets.inactive.bg_stroke = Stroke::new(1.4_f32, accent);
-                                        v.widgets.inactive.fg_stroke = Stroke::new(1.8_f32, accent);
-                                        v.widgets.hovered.bg_fill = Color32::from_rgba_unmultiplied(0xf5, 0x9e, 0x0b, 95);
-                                        v.widgets.hovered.bg_stroke = Stroke::new(1.6_f32, Color32::WHITE);
-                                        v.widgets.active.bg_fill = accent;
-                                        ui.add_enabled(
-                                            self.show_area_names,
-                                            egui::Slider::new(&mut self.area_name_size, 8.0..=24.0)
-                                                .show_value(true)
-                                                .max_decimals(0),
-                                        )
-                                        .on_hover_text("Tamaño del texto de los nombres de áreas");
-                                    });
-                                    ui.label(
-                                        RichText::new("Tamaño")
-                                            .size(11.0)
-                                            .strong()
-                                            .color(if self.show_area_names {
-                                                if light { Color32::from_rgb(0xb4, 0x53, 0x09) } else { Color32::from_rgb(0xfb, 0xbf, 0x24) }
-                                            } else {
-                                                text_muted
-                                            }),
-                                    );
-                                    ui.scope(|ui| {
-                                        let accent = Color32::from_rgb(0xf5, 0x9e, 0x0b);
-                                        let v = ui.visuals_mut();
-                                        v.widgets.inactive.bg_fill = if self.show_area_names {
-                                            Color32::from_rgba_unmultiplied(0xf5, 0x9e, 0x0b, 65)
-                                        } else {
-                                            Color32::from_rgba_unmultiplied(0xf5, 0x9e, 0x0b, 22)
-                                        };
-                                        v.widgets.inactive.bg_stroke = Stroke::new(1.3_f32, accent);
-                                        v.widgets.inactive.fg_stroke = Stroke::new(2.0_f32, accent);
-                                        v.widgets.hovered.bg_stroke = Stroke::new(1.6_f32, accent);
-                                        v.widgets.hovered.fg_stroke = Stroke::new(2.0_f32, Color32::WHITE);
-                                        v.selection.bg_fill = accent;
-                                        let lbl_col = if self.show_area_names {
-                                            if light { Color32::from_rgb(0xb4, 0x53, 0x09) } else { Color32::from_rgb(0xfb, 0xbf, 0x24) }
-                                        } else {
-                                            text_primary
-                                        };
-                                        ui.checkbox(&mut self.show_area_names, RichText::new("Mostrar nombres").color(lbl_col))
-                                            .on_hover_text("Mostrar nombres automáticos de cada área (BASE, A1, A2, Solapa-sup-1...)");
-                                    });
-                                    ui.checkbox(&mut self.show_corner_widgets, "Widget")
-                                        .on_hover_text("Mostrar los controles de radio y chaflán en las esquinas");
-                                    ui.add_enabled(self.smart_guides_enabled, egui::Checkbox::new(&mut self.smart_tangents, "Tangentes"))
-                                        .on_hover_text("Guías tangentes a círculos al dibujar líneas o mover elementos. Mayús da prioridad al modo ortogonal.");
-                                });
-                            });
-                        });
-                    });
+                    .show_inside(ui, |ui| self.view_controls(ui));
 
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 2, right: 10, top: 2, bottom: 2 }))
