@@ -1988,7 +1988,15 @@ pub fn snap_line_endpoint_tangent(
     cursor: Vec2,
     tol: f64,
 ) -> Option<(Vec2, Vec2, Vec2)> {
-    let circles = detect_circles(doc);
+    tangent_on_circles(&detect_circles(doc), start, cursor, tol)
+}
+
+pub fn tangent_on_circles(
+    circles: &[DetectedCircle],
+    start: Vec2,
+    cursor: Vec2,
+    tol: f64,
+) -> Option<(Vec2, Vec2, Vec2)> {
     if circles.is_empty() {
         return None;
     }
@@ -2001,7 +2009,7 @@ pub fn snap_line_endpoint_tangent(
     let mut best_d = tol * 2.2;
     let mut best: Option<(Vec2, Vec2, Vec2)> = None;
 
-    for c in &circles {
+    for c in circles {
         // Skip if cursor is nowhere near this circle's bounding ring
         let cursor_ring_dist = (cursor.dist(c.center) - c.radius).abs();
         if cursor_ring_dist > tol * 3.0 {
@@ -2089,12 +2097,24 @@ pub fn snap_moved_elements_tangent(
         return None;
     }
 
-    let all_circles = detect_circles(doc);
+    tangent_on_move(doc, &detect_circles(doc), moving_ids, delta, tol)
+}
+
+pub fn tangent_on_move(
+    doc: &Document,
+    all_circles: &[DetectedCircle],
+    moving_ids: &HashSet<u64>,
+    delta: Vec2,
+    tol: f64,
+) -> Option<(Vec2, Vec2, Vec2)> {
+    if all_circles.is_empty() {
+        return None;
+    }
     let mut moving_circles: Vec<&DetectedCircle> = Vec::new();
     let mut static_circles: Vec<&DetectedCircle> = Vec::new();
     let mut circle_seg_ids: HashSet<u64> = HashSet::new();
 
-    for c in &all_circles {
+    for c in all_circles {
         for &sid in &c.seg_ids {
             circle_seg_ids.insert(sid);
         }

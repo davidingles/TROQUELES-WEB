@@ -982,6 +982,8 @@ pub struct CadApp {
     pub stamp_name_input: String,
     pub active_stamp: Option<(String, PathBuf, Document)>,
     pub stamp_angle_deg: f64,
+    pub show_corner_widgets: bool,
+    pub smart_tangents: bool,
     pub smart_guides_enabled: bool,
     pub last_smart_guides: SmartGuidesResult,
     pub suppress_select_release_click: bool,
@@ -1238,6 +1240,8 @@ impl Default for CadApp {
             stamp_name_input: String::new(),
             active_stamp: None,
             stamp_angle_deg: 0.0,
+            show_corner_widgets: true,
+            smart_tangents: true,
             smart_guides_enabled: true,
             last_smart_guides: SmartGuidesResult::default(),
             suppress_select_release_click: false,
@@ -1377,7 +1381,6 @@ impl CadApp {
         }
         if next == Tool::Tangent {
             self.tangent_use_radius = false;
-            self.tangent_snap_active = true;
         }
         if next == Tool::Star {
             self.star_points_input = self.star_points.to_string();
@@ -1461,8 +1464,31 @@ impl CadApp {
     }
 
     #[inline]
+    fn tangent_tolerance(&self, whole: bool, shift: bool) -> Option<f64> {
+        if self.layers.die.hidden || self.any_face_pick_active() {
+            return None;
+        }
+        let pixels = if self.tool == Tool::Tangent || self.tangent_snap_active {
+            if whole { 24.0 } else if self.tool == Tool::Tangent { 22.0 } else { 15.0 }
+        } else if self.smart_guides_enabled && self.smart_tangents && !shift && !self.ortho_mode {
+            // The endpoint solver searches 2.2 times its tolerance.
+            if whole { 11.0 } else { 5.0 }
+        } else {
+            return None;
+        };
+        Some(pixels / self.cam.zoom.max(0.05))
+    }
+
+    fn line_tangent(&self, start: Vec2, raw: Vec2, shift: bool) -> Option<(Vec2, Vec2, Vec2)> {
+        if self.tool == Tool::Line && (self.line_use_len || !self.xy_dim_input.trim().is_empty()) {
+            return None;
+        }
+        let tol = self.tangent_tolerance(false, shift)?;
+        geometry::tangent_on_circles(&self.spatial.circles, start, raw, tol)
+    }
+
     fn live_corners_active(&self) -> bool {
-        !self.deselect_mode && self.layers.die.editable() && self.tool.uses_live_corners() && !self.any_face_pick_active()
+        self.show_corner_widgets && !self.deselect_mode && self.layers.die.editable() && self.tool.uses_live_corners() && !self.any_face_pick_active()
     }
 
     fn current_stroke_color(&self) -> Option<[u8; 3]> {
@@ -5744,14 +5770,11 @@ impl CadApp {
                 if let Some(Draft::LineStart(mut start)) = self.draft {
                     let mut end = world_snap;
                     let mut snapped_tangent = false;
-                    if self.tangent_snap_active {
-                        if let Some((adj_start, t_end, _)) =
-                            geometry::snap_line_endpoint_tangent(&self.doc, start, world_raw, hit_tol * 1.5)
-                        {
-                            start = adj_start;
-                            end = t_end;
-                            snapped_tangent = true;
-                        }
+                    self.spatial.ensure_fresh(&self.doc);
+                    if let Some((adj_start, t_end, _)) = self.line_tangent(start, world_raw, shift) {
+                        start = adj_start;
+                        end = t_end;
+                        snapped_tangent = true;
                     }
                     if !snapped_tangent && (self.ortho_mode || shift) {
                         end = geometry::snap_ortho_45(start, end);
@@ -6486,13 +6509,13 @@ impl CadApp {
                                 target.sub(origin)
                             };
                             let mut snapped_tangent = false;
-                            if !self.move_use_dist && self.tangent_snap_active {
+                            if let Some(tol) = self.tangent_tolerance(true, shift).filter(|_| !self.move_use_dist) {
                                 let moving_set: HashSet<u64> = ids.iter().copied().collect();
                                 if let Some((adj_d, _, _)) = geometry::snap_moved_elements_tangent(
                                     &self.doc,
                                     &moving_set,
                                     d,
-                                    hit_tol * 2.4,
+                                    tol,
                                 ) {
                                     d = adj_d;
                                     snapped_tangent = true;
@@ -6520,12 +6543,12 @@ impl CadApp {
                                     let len = geometry::quantize_positive_half_mm(self.move_dist_mm);
                                     let dir = target.sub(fixed_pt).normalized().unwrap_or(Vec2::new(1.0, 0.0));
                                     target = fixed_pt.add(dir.scale(len));
-                                } else if self.tangent_snap_active {
+                                } else if let Some(tol) = self.tangent_tolerance(false, shift) {
                                     if let Some((_, t_pt, _)) = geometry::snap_line_endpoint_tangent(
                                         &self.doc,
                                         fixed_pt,
                                         world_raw,
-                                        hit_tol * 1.5,
+                                        tol,
                                     ) {
                                         target = t_pt;
                                         snapped_tangent = true;
@@ -7540,15 +7563,10 @@ impl CadApp {
                 let mut a_w = *start;
                 let mut end = world_cur;
                 let mut tangent_hit: Option<(Vec2, Vec2)> = None;
-                let tang_tol = 18.0 / self.cam.zoom.max(0.05);
-                if self.tool == Tool::Tangent || self.tangent_snap_active {
-                    if let Some((adj_start, t_end, c_center)) =
-                        geometry::snap_line_endpoint_tangent(&self.doc, *start, self.last_world_mouse, tang_tol)
-                    {
-                        a_w = adj_start;
-                        end = t_end;
-                        tangent_hit = Some((t_end, c_center));
-                    }
+                if let Some((adj_start, t_end, c_center)) = self.line_tangent(*start, self.last_world_mouse, shift) {
+                    a_w = adj_start;
+                    end = t_end;
+                    tangent_hit = Some((t_end, c_center));
                 }
                 if tangent_hit.is_none() {
                     if self.tool == Tool::Line {
@@ -8249,10 +8267,10 @@ impl CadApp {
                     };
                     let id_set: HashSet<u64> = ids.iter().copied().collect();
                     let mut tangent_hit: Option<(Vec2, Vec2)> = None;
-                    let tang_tol = 24.0 / self.cam.zoom.max(0.05);
-                    if !self.move_use_dist && (self.tool == Tool::Tangent || self.tangent_snap_active) {
-                        if let Some((adj_d, touch, c_center)) = geometry::snap_moved_elements_tangent(
+                    if let Some(tang_tol) = self.tangent_tolerance(true, shift).filter(|_| !self.move_use_dist) {
+                        if let Some((adj_d, touch, c_center)) = geometry::tangent_on_move(
                             &self.doc,
+                            &self.spatial.circles,
                             &id_set,
                             d,
                             tang_tol,
@@ -8304,10 +8322,9 @@ impl CadApp {
                 MoveMode::Endpoint => {
                     let mut target = world_cur;
                     let mut tangent_hit: Option<(Vec2, Vec2)> = None;
-                    let tang_tol = 18.0 / self.cam.zoom.max(0.05);
-                    if self.tool == Tool::Tangent || self.tangent_snap_active {
+                    if let Some(tang_tol) = self.tangent_tolerance(false, shift).filter(|_| !self.move_use_dist) {
                         if let Some((_, t_pt, c_center)) =
-                            geometry::snap_line_endpoint_tangent(&self.doc, *fixed_pt, self.last_world_mouse, tang_tol)
+                            geometry::tangent_on_circles(&self.spatial.circles, *fixed_pt, self.last_world_mouse, tang_tol)
                         {
                             target = t_pt;
                             tangent_hit = Some((t_pt, c_center));
@@ -15577,7 +15594,7 @@ impl eframe::App for CadApp {
                                             &mut self.smart_guides_enabled,
                                             RichText::new("Guías inteligentes").color(lbl_col),
                                         )
-                                        .on_hover_text("Activar/desactivar guías inteligentes rosas y detección de centros virtuales");
+                                        .on_hover_text("Guías rosas, centros virtuales y tangencias al dibujar o mover");
                                     });
                                 });
                             });
@@ -15705,6 +15722,10 @@ impl eframe::App for CadApp {
                                         ui.checkbox(&mut self.show_area_names, RichText::new("Mostrar nombres").color(lbl_col))
                                             .on_hover_text("Mostrar nombres automáticos de cada área (BASE, A1, A2, Solapa-sup-1...)");
                                     });
+                                    ui.checkbox(&mut self.show_corner_widgets, "Widget")
+                                        .on_hover_text("Mostrar los controles de radio y chaflán en las esquinas");
+                                    ui.add_enabled(self.smart_guides_enabled, egui::Checkbox::new(&mut self.smart_tangents, "Tangentes"))
+                                        .on_hover_text("Guías tangentes a círculos al dibujar líneas o mover elementos. Mayús da prioridad al modo ortogonal.");
                                 });
                             });
                         });
@@ -18179,6 +18200,13 @@ impl eframe::App for CadApp {
                             self.last_snap = base_snap;
                             self.last_smart_guides = SmartGuidesResult::default();
                         }
+                    }
+                }
+
+                if let Some(Draft::LineStart(start)) = self.draft {
+                    if let Some((_, point, _)) = self.line_tangent(start, self.last_world_mouse, shift) {
+                        self.last_snap = SnapResult { point, kind: Some(SnapKind::SmartGuide) };
+                        self.last_smart_guides = SmartGuidesResult::default();
                     }
                 }
 

@@ -421,6 +421,55 @@ fn split_glue_flaps_from_strip(
     (walls, glue)
 }
 
+/// Four interlocking flaps, left to right: recessed slot, diagonal,
+/// central tongue and opposite diagonal. Depth is measured from the crease.
+struct LockBottom {
+    crease: f64,
+    panels: Vec<(f64, f64, f64)>, // left, right, shoulder depth
+}
+
+fn lock_bottom(graph: &PlanarGraph, walls: &[usize]) -> Option<LockBottom> {
+    if walls.len() != 4 {
+        return None;
+    }
+    let crease = face_by_id(graph, walls[0])?.bbox_min.y;
+    let mut panels = Vec::new();
+    for (i, &id) in walls.iter().enumerate() {
+        let wall = face_by_id(graph, id)?;
+        let flap = graph.hinges.iter().find_map(|h| {
+            if !is_hinge_horizontal(h.p1, h.p2) || (h.p1.y - crease).abs() > 0.5 {
+                return None;
+            }
+            let other = if h.face_a == id { h.face_b } else if h.face_b == id { h.face_a } else { return None };
+            face_by_id(graph, other).filter(|f| f.centroid.y < crease)
+        })?;
+        let w = face_w(wall);
+        let mid = (wall.bbox_min.x + wall.bbox_max.x) * 0.5;
+        let mut depths = Vec::new();
+        for (&a, &b) in flap.polygon.iter().zip(flap.polygon.iter().cycle().skip(1)) {
+            let (top, low) = if a.y > b.y { (a,b) } else { (b,a) };
+            let depth = crease - low.y;
+            if depth < 2.0 || low.y <= flap.bbox_min.y + 0.5 {
+                continue;
+            }
+            if i == 0 {
+                if top.y - low.y < 0.05 && a.x.min(b.x) < mid && a.x.max(b.x) > mid {
+                    depths.push(depth);
+                }
+            } else if (top.y - crease).abs() < 1.0 && (top.x - low.x).abs() > w * 0.12
+                && (low.x - mid).abs() < w * 0.35 {
+                depths.push(depth);
+            }
+        }
+        let depth = *depths.first()?;
+        if i == 2 && (depths.len() < 2 || depths.iter().any(|d| (d - depth).abs() > 0.5)) {
+            return None;
+        }
+        panels.push((wall.bbox_min.x, wall.bbox_max.x, depth));
+    }
+    Some(LockBottom { crease, panels })
+}
+
 /// Analyzes `planar` (relative to its `BASE` face) and infers `Ancho`, `Largo`, `Alto`,
 /// structural topology, 3D fold frames, sleeve walls, glue flaps, and oblique hinge slopes.
 pub fn analyze_dieline(planar: &PlanarGraph) -> ParametricAnalysis {
@@ -492,6 +541,22 @@ pub fn analyze_dieline(planar: &PlanarGraph) -> ParametricAnalysis {
                 })
                 .unwrap()
         });
+    // On short cartons the lid can be the largest face. Locate the body
+    // through its horizontal crease and use panel A2 as the reference.
+    let base = std::iter::once(base).chain(planar.hinges.iter().filter_map(|h| {
+        if h.face_a == base.id {
+            face_by_id(planar, h.face_b)
+        } else if h.face_b == base.id {
+            face_by_id(planar, h.face_a)
+        } else {
+            None
+        }
+    })).find_map(|seed| {
+        let strip = collect_strip_along_axis(planar, seed, true);
+        let (walls, _) = split_glue_flaps_from_strip(planar, &strip, seed.id, true);
+        lock_bottom(planar, &walls)?;
+        face_by_id(planar, walls[1])
+    }).unwrap_or(base);
     let base_id = base.id;
     let bw = face_w(base);
     let bh = face_h(base);
@@ -639,7 +704,7 @@ pub fn analyze_dieline(planar: &PlanarGraph) -> ParametricAnalysis {
         false
     };
 
-    if is_four_sided_floor_base {
+    if is_four_sided_floor_base && lock_bottom(planar, &h_walls).is_none() {
         let (third_id, third_vert, height_mm) = pick_tray_height_face(&v_walls_info, &h_walls_info);
         let (width_mm, length_mm, dir_to_dim) = if bw >= bh {
             (bh, bw, [DimAxis::Length, DimAxis::Width, DimAxis::Height])
@@ -1085,6 +1150,7 @@ pub fn resize_document_parametric(
     };
 
     let planar = &source.planar;
+    let bottom = lock_bottom(planar, &analysis.sleeve_wall_ids);
     let mut x_bands: Vec<Band> = Vec::new();
     let mut y_bands: Vec<Band> = Vec::new();
 
@@ -1130,12 +1196,17 @@ pub fn resize_document_parametric(
             if let Some(&frame) = analysis.face_frames.get(&wid) {
                 if horizontal {
                     let ax = analysis.dir_to_dim[frame[0]];
-                    let span = face_w(wf);
+                    // A small corner relief can extend A1's bounding box into A2.
+                    // End its band at the actual fold to preserve the requested A2 span.
+                    let right = bottom.as_ref().map_or(wf.bbox_max.x, |b| {
+                        if wid == analysis.sleeve_wall_ids[0] { b.panels[1].0 } else { wf.bbox_max.x }
+                    });
+                    let span = right - wf.bbox_min.x;
                     let ref_v = orig_for(ax);
                     let target_span = (span + target_for(ax) - ref_v).max(2.0);
                     x_bands.push(Band {
                         min: wf.bbox_min.x,
-                        max: wf.bbox_max.x,
+                        max: right,
                         target_span,
                         priority: 3,
                     });
@@ -1408,8 +1479,22 @@ pub fn resize_document_parametric(
         .unwrap_or(Vec2::ZERO);
     let recenter = orig_center.sub(mapped_center);
 
+    let lock_depth = bottom.as_ref().map(|b| {
+        let (left, right, _) = b.panels[1];
+        (warp_x.map(right) - warp_x.map(left)) * 0.5
+    });
     let map_pt = |p: Vec2| -> Vec2 {
-        Vec2::new(warp_x.map(p.x) + recenter.x, warp_y.map(p.y) + recenter.y)
+        let mut y = warp_y.map(p.y);
+        if let (Some(b), Some(target)) = (&bottom, lock_depth) {
+            let d = b.crease - p.y;
+            if d > 0.0 {
+                if let Some(&(_, _, shoulder)) = b.panels.iter().find(|&&(l,r,_)| p.x >= l && p.x <= r) {
+                    // Keep the extension beyond the shoulder (tabs and radii) rigid.
+                    y = warp_y.map(b.crease) - target * (d / shoulder).min(1.0) - (d - shoulder).max(0.0);
+                }
+            }
+        }
+        Vec2::new(warp_x.map(p.x) + recenter.x, y + recenter.y)
     };
 
     // 4. Warp all document entities
@@ -1521,6 +1606,13 @@ pub fn resize_document_parametric(
                         let h = inc[0];
                         let wall_id = if h.face_a == flap.id { h.face_b } else { h.face_a };
                         if !strip_set.contains(&wall_id) {
+                            continue;
+                        }
+                        // Interlocking tabs must extend past half depth.
+                        if bottom.as_ref().is_some_and(|b| {
+                            (h.p1.y - warp_y.map(b.crease) - recenter.y).abs() < 0.5
+                                && flap.centroid.y < h.p1.y
+                        }) {
                             continue;
                         }
                         // Check if this flap was originally a FULL lid (~ orig_W or orig_L) vs a partial flap
@@ -1836,6 +1928,46 @@ mod tests {
             dieboard_group_id: None,
             had_dieboard: false,
             last_applied_revision: doc.revision,
+        }
+    }
+
+    #[test]
+    fn interlocking_bottom_tracks_second_panel_without_trimming_tabs() {
+        let mut doc = Document::new();
+        let mut edge = |a: (f64, f64), b: (f64, f64), kind| {
+            doc.add_segment(Vec2::new(a.0, a.1), Vec2::new(b.0, b.1), kind, None, None);
+        };
+        use StrokeKind::{Cut, Fold};
+        for i in 0..=4 {
+            let x = i as f64 * 80.0;
+            edge((x, 0.), (x, 150.), if i == 0 || i == 4 { Cut } else { Fold });
+            if i < 4 {
+                edge((x, 150.), (x + 80., 150.), Cut);
+                edge((x, 0.), (x + 80., 0.), Fold);
+            }
+        }
+        let profile = [
+            (0.,0.),(1.,-56.),(28.,-56.),(28.,-40.),(52.,-40.),(52.,-56.),(79.,-56.),(80.,0.),
+            (120.,-28.),(120.,-38.),(159.,-38.),(160.,0.),
+            (188.,-40.),(188.,-56.),(212.,-56.),(212.,-40.),(240.,0.),
+            (241.,-38.),(280.,-38.),(280.,-28.),(320.,0.),
+        ];
+        for pair in profile.windows(2) {
+            edge(pair[0], pair[1], Cut);
+        }
+        let src = make_source(&doc);
+        for (w, l) in [(97.,97.), (64.,122.), (105.,73.)] {
+            let out = resize_document_parametric(&src, w, l, 201.9).unwrap().doc;
+            let graph = build_planar_graph(&out, None);
+            assert_eq!(graph.faces.len(), 8);
+            let analysis = analyze_dieline(&graph);
+            let b = lock_bottom(&graph, &analysis.sleeve_wall_ids).unwrap();
+            let (left, right, _) = b.panels[1];
+            assert!((right - left - l).abs() < 1e-6);
+            for (_, _, d) in b.panels {
+                assert!((d - l * 0.5).abs() < 1e-6);
+            }
+            assert!((b.crease - graph.bbox.unwrap().0.y - l * 0.5 - 16.).abs() < 1e-6);
         }
     }
 

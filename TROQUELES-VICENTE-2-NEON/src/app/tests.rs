@@ -783,3 +783,32 @@ fn scale_s_shortcut_and_second_s_extends_and_shortens_along_trajectory() {
         s.p2.y
     );
 }
+
+#[test]
+fn corner_widgets_and_smart_tangents_are_independent() {
+    let mut app = CadApp::default();
+    app.tool = Tool::Line;
+    assert!(app.live_corners_active());
+    app.show_corner_widgets = false;
+    assert!(!app.live_corners_active());
+    app.doc = Document::new();
+    let center = Vec2::new(50.0, 50.0);
+    geometry::add_circle(&mut app.doc, center, 20.0, StrokeKind::Cut, None).unwrap();
+    let start = Vec2::new(0.0, 50.0);
+    let raw = Vec2::new(42.0, 68.0);
+    app.spatial.ensure_fresh(&app.doc);
+    assert!(app.line_tangent(start, raw, false).is_some());
+    app.cam.zoom = 2.0;
+    app.smart_guides_enabled = false;
+    assert!(app.line_tangent(start, raw, false).is_none());
+    app.smart_guides_enabled = true;
+    assert!(app.line_tangent(start, raw, true).is_none());
+    app.smart_tangents = false;
+    assert!(app.line_tangent(start, raw, false).is_none());
+    app.smart_tangents = true;
+    app.draft = Some(Draft::LineStart(start));
+    app.handle_canvas_click(raw, raw, 5.0, false, false);
+    let line = app.doc.segments.last().unwrap();
+    assert!(line.p1.dist(start) < 1e-6);
+    assert!(line.p2.sub(start).dot(line.p2.sub(center)).abs() < 1e-5);
+}
