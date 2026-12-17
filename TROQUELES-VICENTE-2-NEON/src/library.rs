@@ -11,19 +11,66 @@ use crate::model::{Document, Segment, StrokeKind, Vec2};
 
 include!(concat!(env!("OUT_DIR"), "/catalog.rs"));
 
-fn read_catalog(dir: &Path, key: &str) -> std::io::Result<String> {
+fn read_embedded_catalog(key: &str) -> Option<String> {
     use std::io::Read;
+    let (_, bytes) = CATALOG.iter().find(|(name, _)| *name == key)?;
+    let mut text = String::new();
+    flate2::read::ZlibDecoder::new(*bytes)
+        .read_to_string(&mut text)
+        .ok()?;
+    Some(text)
+}
+
+fn read_catalog(dir: &Path, key: &str) -> std::io::Result<String> {
     match fs::read_to_string(dir.join(key)) {
         Ok(text) => Ok(text),
-        Err(error) => {
-            let Some((_, bytes)) = CATALOG.iter().find(|(name, _)| *name == key) else {
-                return Err(error);
-            };
-            let mut text = String::new();
-            flate2::read::ZlibDecoder::new(*bytes).read_to_string(&mut text)?;
-            Ok(text)
+        Err(error) => read_embedded_catalog(key).ok_or(error),
+    }
+}
+
+pub fn load_embedded_favorites() -> HashSet<u64> {
+    if let Some(txt) = read_embedded_catalog("biblioteca_favoritos.json") {
+        if let Ok(ids) = serde_json::from_str::<Vec<u64>>(&txt) {
+            return ids.into_iter().collect();
         }
     }
+    HashSet::new()
+}
+
+/// 3-way set merge for favorites (`Preferidos`):
+/// preserves both additions and removals performed locally since `base` while incorporating remote changes.
+pub fn merge_favorites_3way(
+    base: Option<&HashSet<u64>>,
+    local: &HashSet<u64>,
+    remote: &HashSet<u64>,
+) -> HashSet<u64> {
+    match base {
+        Some(base_set) => {
+            let mut merged = remote.clone();
+            for &id in local {
+                if !base_set.contains(&id) {
+                    merged.insert(id);
+                }
+            }
+            for &id in base_set {
+                if !local.contains(&id) {
+                    merged.remove(&id);
+                }
+            }
+            merged
+        }
+        None => {
+            let mut merged = remote.clone();
+            merged.extend(local.iter().copied());
+            merged
+        }
+    }
+}
+
+pub fn serialize_favorites_json(favs: &HashSet<u64>) -> String {
+    let mut ids: Vec<u64> = favs.iter().copied().collect();
+    ids.sort_unstable();
+    serde_json::to_string(&ids).unwrap_or_else(|_| "[]".to_string())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +152,7 @@ pub const LIBRARY_SAVE_TARGETS: [(&str, &str); 9] = [
 pub enum LibrarySource {
     PacdoraShard(String),
     UserJson(PathBuf),
+    EmbeddedUserJson(String),
     AutomountSvg(String),
 }
 
@@ -170,6 +218,8 @@ pub struct CachedThumb {
 
 pub struct LibraryState {
     pub assets_dir: Option<PathBuf>,
+    pub user_models_dir: PathBuf,
+    pub favorites_path: PathBuf,
     pub entries: Vec<LibraryEntry>,
     pub shard_paths: HashMap<String, String>,
     pub shard_cache: HashMap<String, HashMap<u64, Document>>,
@@ -187,6 +237,8 @@ impl Default for LibraryState {
     fn default() -> Self {
         Self {
             assets_dir: None,
+            user_models_dir: PathBuf::from("assets/user-models"),
+            favorites_path: PathBuf::from("biblioteca_favoritos.json"),
             entries: Vec::new(),
             shard_paths: HashMap::new(),
             shard_cache: HashMap::new(),
@@ -208,29 +260,15 @@ impl LibraryState {
             return;
         }
         self.initialized = true;
-        self.favorites = load_favorites();
-        let assets = locate_legacy_assets_dir().unwrap_or_else(|| {
-            std::env::current_exe().map(|p| p.with_file_name("assets")).unwrap_or_else(|_| PathBuf::from("assets"))
-        });
+        let (assets, user_dir, fav_path) = resolve_library_storage_paths();
         self.assets_dir = Some(assets.clone());
+        self.user_models_dir = user_dir;
+        self.favorites_path = fav_path;
+        self.favorites = load_favorites_from_path(&self.favorites_path);
 
-        // 1. User models (assets/user-models/*.json)
-        let user_dir = assets.join("user-models");
-        if let Ok(rd) = fs::read_dir(&user_dir) {
-            let mut user_entries = Vec::new();
-            for entry in rd.flatten() {
-                let p = entry.path();
-                if p.extension().and_then(|e| e.to_str()).map(|s| s.eq_ignore_ascii_case("json"))
-                    == Some(true)
-                {
-                    if let Some(le) = parse_user_model_meta(&p) {
-                        user_entries.push(le);
-                    }
-                }
-            }
-            user_entries.sort_by(|a, b| b.num.cmp(&a.num));
-            self.entries.extend(user_entries);
-        }
+        // 1. User models (local disk user-models/*.json merged with embedded models in the .exe)
+        let user_entries = collect_user_model_entries(&self.user_models_dir);
+        self.entries.extend(user_entries);
 
         // 2. Automount trays (assets/automount-trays.js)
         if let Ok(text) = read_catalog(&assets, "automount-trays.js") {
@@ -246,13 +284,54 @@ impl LibraryState {
         }
     }
 
+    /// Reloads user models (`Mis modelos` / `Proyectos`) and optionally updates `Preferidos`
+    /// in place after a GitHub database synchronization without reloading the Pacdora catalog.
+    pub fn reload_user_database(&mut self, merged_favorites: Option<HashSet<u64>>) {
+        if let Some(favs) = merged_favorites {
+            self.favorites = favs;
+            save_favorites_to_path(&self.favorites_path, &self.favorites);
+        } else {
+            self.favorites = load_favorites_from_path(&self.favorites_path);
+        }
+
+        let old_user_nums: HashSet<u64> = self
+            .entries
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.source,
+                    LibrarySource::UserJson(_) | LibrarySource::EmbeddedUserJson(_)
+                )
+            })
+            .map(|e| e.num)
+            .collect();
+
+        self.entries.retain(|e| {
+            !matches!(
+                e.source,
+                LibrarySource::UserJson(_) | LibrarySource::EmbeddedUserJson(_)
+            )
+        });
+
+        let fresh_user = collect_user_model_entries(&self.user_models_dir);
+        for e in &fresh_user {
+            if !old_user_nums.contains(&e.num) {
+                self.thumb_cache.remove(&e.num);
+            }
+        }
+        // Keep user models at the front (same order as initial load)
+        let mut combined = fresh_user;
+        combined.append(&mut self.entries);
+        self.entries = combined;
+    }
+
     pub fn toggle_favorite(&mut self, num: u64) {
         if self.favorites.contains(&num) {
             self.favorites.remove(&num);
         } else {
             self.favorites.insert(num);
         }
-        save_favorites(&self.favorites);
+        save_favorites_to_path(&self.favorites_path, &self.favorites);
     }
 
     /// Counts entries matching `cat_slug` on the active board (used for badges on category cards).
@@ -289,12 +368,7 @@ impl LibraryState {
         if doc.segments.is_empty() && doc.bezier_paths.is_empty() {
             return Err("El lienzo está vacío; dibuja algo antes de añadirlo a la biblioteca.".into());
         }
-        let assets = self
-            .assets_dir
-            .clone()
-            .or_else(locate_legacy_assets_dir)
-            .unwrap_or_else(|| PathBuf::from("assets"));
-        let user_dir = assets.join("user-models");
+        let user_dir = self.user_models_dir.clone();
         fs::create_dir_all(&user_dir)
             .map_err(|e| format!("No se pudo crear carpeta de modelos: {e}"))?;
 
@@ -374,7 +448,6 @@ impl LibraryState {
             search_haystack: hay,
             source: LibrarySource::UserJson(out_path),
         };
-        self.assets_dir = Some(assets);
         self.entries.insert(0, entry);
         self.thumb_cache.remove(&num);
         self.active_category = category_slug.to_string();
@@ -423,6 +496,11 @@ impl LibraryState {
 
         match &entry.source {
             LibrarySource::UserJson(path) => load_user_model_doc(path),
+            LibrarySource::EmbeddedUserJson(key) => {
+                let text = read_embedded_catalog(key)
+                    .ok_or_else(|| format!("No se encontró el modelo integrado {key}."))?;
+                load_user_model_doc_from_str(&text)
+            }
             LibrarySource::AutomountSvg(svg_text) => io_cad::import_svg(svg_text),
             LibrarySource::PacdoraShard(shard_key) => {
                 self.ensure_shard_loaded(shard_key)?;
@@ -529,31 +607,225 @@ fn embedded_catalog_works_without_assets_folder() {
     println!("Bandejas integradas: {}", trays.len());
 }
 
-fn favorites_path() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            return dir.join("biblioteca_favoritos.json");
+#[test]
+fn embedded_user_models_and_favorites_work_without_disk_files() {
+    let empty_dir = std::env::temp_dir().join(format!(
+        "tv_empty_user_models_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&empty_dir);
+
+    let embedded_entries = collect_user_model_entries(&empty_dir);
+    assert!(
+        !embedded_entries.is_empty(),
+        "Debe haber modelos de usuario empaquetados en el ejecutable"
+    );
+    for entry in &embedded_entries {
+        assert!(
+            matches!(entry.source, LibrarySource::EmbeddedUserJson(_)),
+            "Sin carpeta en disco, cada modelo debe venir integrado: {}",
+            entry.name
+        );
+        if let LibrarySource::EmbeddedUserJson(ref key) = entry.source {
+            let text = read_embedded_catalog(key).expect("clave integrada válida");
+            let doc = load_user_model_doc_from_str(&text)
+                .unwrap_or_else(|e| panic!("Modelo integrado {} inválido: {e}", entry.name));
+            assert!(
+                !doc.segments.is_empty() || !doc.bezier_paths.is_empty(),
+                "Modelo integrado {} sin geometría",
+                entry.name
+            );
         }
     }
-    PathBuf::from("biblioteca_favoritos.json")
+
+    let missing_fav_path = empty_dir.join("biblioteca_favoritos.json");
+    let favs = load_favorites_from_path(&missing_fav_path);
+    assert!(
+        !favs.is_empty(),
+        "Sin archivo en disco, Preferidos debe cargarse desde la base integrada"
+    );
+    assert_eq!(favs, load_embedded_favorites());
 }
 
-fn load_favorites() -> HashSet<u64> {
-    let p = favorites_path();
-    if let Ok(txt) = fs::read_to_string(&p) {
+#[test]
+fn favorites_3way_merge_preserves_additions_and_removals() {
+    let base: HashSet<u64> = [10, 20].into_iter().collect();
+    // Locally removed 20 and added 30
+    let local: HashSet<u64> = [10, 30].into_iter().collect();
+    // Remotely kept 10 & 20 and added 40
+    let remote: HashSet<u64> = [10, 20, 40].into_iter().collect();
+
+    let merged = merge_favorites_3way(Some(&base), &local, &remote);
+    assert_eq!(merged, [10, 30, 40].into_iter().collect());
+
+    // Remote removal when local did not touch favorites
+    let local_unchanged = base.clone();
+    let remote_removed: HashSet<u64> = [10].into_iter().collect();
+    let merged2 = merge_favorites_3way(Some(&base), &local_unchanged, &remote_removed);
+    assert_eq!(merged2, [10].into_iter().collect());
+
+    // Without base, union preserves both local and remote
+    let merged_no_base = merge_favorites_3way(None, &local, &remote);
+    assert_eq!(merged_no_base, [10, 20, 30, 40].into_iter().collect());
+}
+
+#[test]
+fn reload_user_database_picks_up_disk_models_and_favorites() {
+    let tmp = std::env::temp_dir().join(format!(
+        "tv_reload_user_db_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let user_dir = tmp.join("user-models");
+    let fav_path = tmp.join("biblioteca_favoritos.json");
+    fs::create_dir_all(&user_dir).unwrap();
+
+    let mut lib = LibraryState::default();
+    lib.user_models_dir = user_dir.clone();
+    lib.favorites_path = fav_path.clone();
+    lib.reload_user_database(Some([999999u64].into_iter().collect()));
+    assert!(lib.favorites.contains(&999999));
+
+    let sample_model = serde_json::json!({
+        "num": 999999u64,
+        "name": "Modelo Sync Test",
+        "boardCode": "C1",
+        "flatWidth": 200.0,
+        "flatHeight": 100.0,
+        "categories": ["user-models"],
+        "geometry": {
+            "cutSegments": [{"x1": 0.0, "y1": 0.0, "x2": 200.0, "y2": 0.0}],
+            "foldSegments": []
+        }
+    });
+    fs::write(user_dir.join("999999.json"), sample_model.to_string()).unwrap();
+
+    lib.reload_user_database(None);
+    assert!(
+        lib.entries.iter().any(|e| e.num == 999999 && e.name == "Modelo Sync Test"),
+        "reload_user_database debe cargar modelos recién sincronizados en disco"
+    );
+    let idx = lib.entries.iter().position(|e| e.num == 999999).unwrap();
+    let doc = lib.load_document(idx).unwrap();
+    assert_eq!(doc.segments.len(), 1);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+fn appdata_library_dir() -> PathBuf {
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        PathBuf::from(appdata)
+            .join("TroquelesVicente")
+            .join("biblioteca")
+    } else if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
+        PathBuf::from(home)
+            .join(".troqueles_vicente")
+            .join("biblioteca")
+    } else {
+        PathBuf::from("biblioteca_local")
+    }
+}
+
+pub fn sync_meta_path() -> PathBuf {
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        PathBuf::from(appdata)
+            .join("TroquelesVicente")
+            .join("library_sync_meta.json")
+    } else if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
+        PathBuf::from(home)
+            .join(".troqueles_vicente")
+            .join("library_sync_meta.json")
+    } else {
+        PathBuf::from("library_sync_meta.json")
+    }
+}
+
+/// Resolves `(assets_dir, user_models_dir, favorites_path)`:
+/// - Inside a repository / folder that ships `assets/`, stores editable user models in `assets/user-models`
+///   and favorites in `<project_root>/biblioteca_favoritos.json` so `git push` always includes them.
+/// - For a standalone copied `.exe` without `assets/`, stores editable/synced database files in
+///   `%APPDATA%\TroquelesVicente\biblioteca` (unless `<exe_dir>/biblioteca_favoritos.json` already exists).
+fn resolve_library_storage_paths() -> (PathBuf, PathBuf, PathBuf) {
+    if let Some(assets) = locate_legacy_assets_dir() {
+        let user_dir = assets.join("user-models");
+        let fav_path = assets
+            .parent()
+            .map(|p| p.join("biblioteca_favoritos.json"))
+            .unwrap_or_else(|| PathBuf::from("biblioteca_favoritos.json"));
+        return (assets, user_dir, fav_path);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            if dir.join("biblioteca_favoritos.json").is_file()
+                || dir.join("assets").join("user-models").is_dir()
+            {
+                let assets = dir.join("assets");
+                return (
+                    assets.clone(),
+                    assets.join("user-models"),
+                    dir.join("biblioteca_favoritos.json"),
+                );
+            }
+        }
+    }
+    let base = appdata_library_dir();
+    (
+        base.clone(),
+        base.join("user-models"),
+        base.join("biblioteca_favoritos.json"),
+    )
+}
+
+fn collect_user_model_entries(user_dir: &Path) -> Vec<LibraryEntry> {
+    let mut by_num: HashMap<u64, LibraryEntry> = HashMap::new();
+
+    if let Ok(rd) = fs::read_dir(user_dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.eq_ignore_ascii_case("json"))
+                == Some(true)
+            {
+                if let Some(le) = parse_user_model_meta(&p) {
+                    by_num.insert(le.num, le);
+                }
+            }
+        }
+    }
+
+    for &key in EMBEDDED_USER_MODEL_KEYS {
+        if let Some(text) = read_embedded_catalog(key) {
+            if let Some(le) =
+                parse_user_model_meta_from_str(&text, LibrarySource::EmbeddedUserJson(key.to_string()))
+            {
+                by_num.entry(le.num).or_insert(le);
+            }
+        }
+    }
+
+    let mut user_entries: Vec<LibraryEntry> = by_num.into_values().collect();
+    user_entries.sort_by(|a, b| b.num.cmp(&a.num));
+    user_entries
+}
+
+fn load_favorites_from_path(path: &Path) -> HashSet<u64> {
+    if let Ok(txt) = fs::read_to_string(path) {
         if let Ok(ids) = serde_json::from_str::<Vec<u64>>(&txt) {
             return ids.into_iter().collect();
         }
     }
-    HashSet::new()
+    load_embedded_favorites()
 }
 
-fn save_favorites(favs: &HashSet<u64>) {
-    let mut ids: Vec<u64> = favs.iter().copied().collect();
-    ids.sort_unstable();
-    if let Ok(json) = serde_json::to_string(&ids) {
-        let _ = fs::write(favorites_path(), json);
+pub fn save_favorites_to_path(path: &Path, favs: &HashSet<u64>) {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(parent);
+        }
     }
+    let json = serialize_favorites_json(favs);
+    let _ = fs::write(path, json);
 }
 
 fn normalize_search(s: &str) -> String {
@@ -610,7 +882,11 @@ fn translate_model_name(raw_name: &str, fefco_code: &str, is_user_or_bundled: bo
 
 fn parse_user_model_meta(path: &Path) -> Option<LibraryEntry> {
     let text = fs::read_to_string(path).ok()?;
-    let v: Value = serde_json::from_str(&text).ok()?;
+    parse_user_model_meta_from_str(&text, LibrarySource::UserJson(path.to_path_buf()))
+}
+
+fn parse_user_model_meta_from_str(text: &str, source: LibrarySource) -> Option<LibraryEntry> {
+    let v: Value = serde_json::from_str(text).ok()?;
     let num = v.get("num")?.as_u64()?;
     let name = v.get("name")?.as_str()?.trim().to_string();
     let board_code = BoardCode::from_str(v.get("boardCode").and_then(|b| b.as_str()).unwrap_or("C1"));
@@ -648,13 +924,17 @@ fn parse_user_model_meta(path: &Path) -> Option<LibraryEntry> {
         is_user_or_bundled: true,
         categories,
         search_haystack: hay,
-        source: LibrarySource::UserJson(path.to_path_buf()),
+        source,
     })
 }
 
 fn load_user_model_doc(path: &Path) -> Result<Document, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("Error leyendo modelo: {e}"))?;
-    let v: Value = serde_json::from_str(&text).map_err(|e| format!("JSON inválido: {e}"))?;
+    load_user_model_doc_from_str(&text)
+}
+
+fn load_user_model_doc_from_str(text: &str) -> Result<Document, String> {
+    let v: Value = serde_json::from_str(text).map_err(|e| format!("JSON inválido: {e}"))?;
     if let Some(snap_val) = v.get("document") {
         if let Ok(snap) = serde_json::from_value::<crate::model::DocumentSnapshot>(snap_val.clone()) {
             let mut doc = Document::new();

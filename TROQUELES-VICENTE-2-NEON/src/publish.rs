@@ -1,10 +1,16 @@
 //! Portable `.blend` generation (via local Blender) and GitHub Web Viewer publishing
 //! to `https://github.com/davidingles/TROQUELES-WEB` (`cajas_threejs-01/modelos/<clave>.glb`).
 
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::library;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -16,6 +22,8 @@ pub const GITHUB_OWNER: &str = "davidingles";
 pub const GITHUB_REPO: &str = "TROQUELES-WEB";
 pub const GITHUB_BRANCH: &str = "main";
 pub const GITHUB_MODELS_DIR: &str = "cajas_threejs-01/modelos";
+pub const GITHUB_USER_MODELS_DIR: &str = "TROQUELES-VICENTE-2-NEON/assets/user-models";
+pub const GITHUB_FAVORITES_PATH: &str = "TROQUELES-VICENTE-2-NEON/biblioteca_favoritos.json";
 pub const GITHUB_CLONE_URL: &str = "https://github.com/davidingles/TROQUELES-WEB.git";
 pub const VIEWER_BASE_URL: &str = "https://davidingles.github.io/TROQUELES-WEB/";
 
@@ -644,6 +652,978 @@ pub fn open_url_in_browser(url: &str) -> Result<(), String> {
     }
 }
 
+// ============================================================================
+// SINCRONIZACIÓN DE BASE DE DATOS DE BIBLIOTECA (MIS MODELOS + PREFERIDOS)
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibrarySyncMode {
+    /// Download remote user models & favorites from GitHub and 3-way merge locally.
+    PullOnly,
+    /// Pull + 3-way merge, then push any new/modified local user models & favorites to GitHub.
+    PushAndMerge,
+}
+
+#[derive(Debug, Clone)]
+pub struct LibrarySyncResult {
+    pub mode: LibrarySyncMode,
+    pub pulled_models: usize,
+    pub pushed_models: usize,
+    pub favorites_updated_local: bool,
+    pub favorites_pushed: bool,
+    pub merged_favorites: HashSet<u64>,
+    pub has_pending_local_push: bool,
+    pub method: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct LibrarySyncMeta {
+    last_synced_favorites: Option<Vec<u64>>,
+    #[serde(default)]
+    remote_model_shas: HashMap<String, String>,
+}
+
+fn load_sync_meta(path: &Path) -> LibrarySyncMeta {
+    if let Ok(raw) = fs::read_to_string(path) {
+        if let Ok(meta) = serde_json::from_str::<LibrarySyncMeta>(&raw) {
+            return meta;
+        }
+    }
+    LibrarySyncMeta::default()
+}
+
+fn save_sync_meta(path: &Path, meta: &LibrarySyncMeta) {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(parent);
+        }
+    }
+    if let Ok(json) = serde_json::to_string_pretty(meta) {
+        let _ = fs::write(path, json);
+    }
+}
+
+fn is_safe_model_filename(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name.ends_with(".json")
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains("..")
+}
+
+fn is_valid_user_model_json(bytes: &[u8]) -> bool {
+    let Ok(v) = serde_json::from_slice::<Value>(bytes) else {
+        return false;
+    };
+    v.get("num").and_then(|x| x.as_u64()).is_some()
+        && v.get("name").and_then(|x| x.as_str()).is_some()
+}
+
+fn parse_favorites_bytes(bytes: &[u8]) -> Result<HashSet<u64>, String> {
+    let ids: Vec<u64> = serde_json::from_slice(bytes)
+        .map_err(|e| format!("biblioteca_favoritos.json inválido: {e}"))?;
+    Ok(ids.into_iter().collect())
+}
+
+fn write_file_atomic(dest: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("No se pudo crear carpeta {}: {e}", parent.display()))?;
+    }
+    let tmp = dest.with_extension("json.tmp");
+    fs::write(&tmp, bytes)
+        .map_err(|e| format!("No se pudo escribir archivo temporal {}: {e}", tmp.display()))?;
+    if dest.exists() {
+        let _ = fs::remove_file(dest);
+    }
+    fs::rename(&tmp, dest).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("No se pudo actualizar {}: {e}", dest.display())
+    })
+}
+
+fn decode_github_content_b64(encoded: &str) -> Result<Vec<u8>, String> {
+    use base64::Engine;
+    let cleaned: String = encoded.chars().filter(|c| !c.is_whitespace()).collect();
+    base64::engine::general_purpose::STANDARD
+        .decode(cleaned.as_bytes())
+        .map_err(|e| format!("Base64 inválido desde GitHub API: {e}"))
+}
+
+fn effective_base_favorites(meta: &LibrarySyncMeta) -> HashSet<u64> {
+    match &meta.last_synced_favorites {
+        Some(ids) => ids.iter().copied().collect(),
+        None => library::load_embedded_favorites(),
+    }
+}
+
+fn curl_github_get(url: &str, token: Option<&str>) -> Result<(u16, Vec<u8>), String> {
+    let mut cmd = hidden_cmd("curl.exe");
+    cmd.args([
+        "-sSL",
+        "--connect-timeout",
+        "8",
+        "--max-time",
+        "30",
+        "-w",
+        "\nHTTP_STATUS:%{http_code}",
+        "-H",
+        "Accept: application/vnd.github+json",
+        "-H",
+        "X-GitHub-Api-Version: 2022-11-28",
+        "-H",
+        "User-Agent: TroquelesVicente2",
+    ]);
+    if let Some(tok) = token {
+        if !tok.is_empty() {
+            cmd.args(["-H", &format!("Authorization: Bearer {tok}")]);
+        }
+    }
+    cmd.arg(url);
+    let out = cmd
+        .output()
+        .map_err(|e| format!("No se pudo ejecutar curl.exe: {e}"))?;
+    if !out.status.success() && out.stdout.is_empty() {
+        return Err(format!(
+            "Error de red: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let marker = b"\nHTTP_STATUS:";
+    let Some(pos) = out
+        .stdout
+        .windows(marker.len())
+        .rposition(|w| w == marker)
+    else {
+        return Err("Respuesta HTTP incompleta de GitHub.".into());
+    };
+    let body = out.stdout[..pos].to_vec();
+    let code_str = String::from_utf8_lossy(&out.stdout[pos + marker.len()..]);
+    let code = code_str.trim().parse::<u16>().unwrap_or(0);
+    Ok((code, body))
+}
+
+fn curl_github_put_file(
+    repo_rel_path: &str,
+    bytes: &[u8],
+    existing_sha: Option<&str>,
+    commit_message: &str,
+    token: &str,
+) -> Result<String, String> {
+    let api_url = format!(
+        "https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/contents/{repo_rel_path}"
+    );
+    let tmp_dir = temp_work_dir("tv_lib_put")?;
+    let payload_path = tmp_dir.join("payload.json");
+    let mut body = serde_json::json!({
+        "message": commit_message,
+        "branch": GITHUB_BRANCH,
+        "content": base64_encode(bytes),
+    });
+    if let Some(sha) = existing_sha {
+        body["sha"] = Value::String(sha.to_string());
+    }
+    fs::write(&payload_path, body.to_string())
+        .map_err(|e| format!("Error preparando subida de biblioteca: {e}"))?;
+
+    let put_out = hidden_cmd("curl.exe")
+        .args([
+            "-sS",
+            "--connect-timeout",
+            "8",
+            "--max-time",
+            "45",
+            "-X",
+            "PUT",
+            "-w",
+            "\nHTTP_STATUS:%{http_code}",
+            "-H",
+            &format!("Authorization: Bearer {token}"),
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-H",
+            "X-GitHub-Api-Version: 2022-11-28",
+            "-H",
+            "User-Agent: TroquelesVicente2",
+            "-H",
+            "Content-Type: application/json",
+            "--data-binary",
+            &format!("@{}", payload_path.display()),
+            &api_url,
+        ])
+        .output();
+    let _ = fs::remove_dir_all(&tmp_dir);
+
+    let out = put_out.map_err(|e| format!("Error de red con curl.exe: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let http_code = stdout
+        .rsplit("HTTP_STATUS:")
+        .next()
+        .map(|s| s.trim())
+        .unwrap_or("");
+    if http_code == "200" || http_code == "201" {
+        let body_json = stdout.split("\nHTTP_STATUS:").next().unwrap_or("");
+        let new_sha = serde_json::from_str::<Value>(body_json)
+            .ok()
+            .and_then(|v| {
+                v.get("content")
+                    .and_then(|c| c.get("sha"))
+                    .and_then(|s| s.as_str())
+                    .map(|s| s.to_string())
+            })
+            .unwrap_or_default();
+        Ok(new_sha)
+    } else if http_code == "401" || http_code == "403" {
+        Err("El token de GitHub no es válido o no tiene permiso 'Contents: Read and write' sobre TROQUELES-WEB.".into())
+    } else {
+        let detail: String = stdout
+            .split("\nHTTP_STATUS:")
+            .next()
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(220)
+            .collect();
+        Err(format!("GitHub API devolvió HTTP {http_code} al subir {repo_rel_path}: {detail}"))
+    }
+}
+
+struct RemoteModelInfo {
+    name: String,
+    sha: String,
+    size: u64,
+    download_url: String,
+}
+
+fn fetch_remote_models_list_curl(token: Option<&str>) -> Result<Vec<RemoteModelInfo>, String> {
+    let url = format!(
+        "https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/contents/{GITHUB_USER_MODELS_DIR}?ref={GITHUB_BRANCH}"
+    );
+    let (code, body) = curl_github_get(&url, token)?;
+    if code == 404 {
+        return Ok(Vec::new());
+    }
+    if code != 200 {
+        return Err(format!("GitHub API devolvió HTTP {code} al listar modelos."));
+    }
+    let arr: Vec<Value> = serde_json::from_slice(&body)
+        .map_err(|e| format!("Respuesta inválida al listar modelos en GitHub: {e}"))?;
+    let mut out = Vec::new();
+    for item in arr {
+        if item.get("type").and_then(|t| t.as_str()) != Some("file") {
+            continue;
+        }
+        let Some(name) = item.get("name").and_then(|n| n.as_str()) else {
+            continue;
+        };
+        if !is_safe_model_filename(name) {
+            continue;
+        }
+        let sha = item
+            .get("sha")
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string();
+        let size = item.get("size").and_then(|s| s.as_u64()).unwrap_or(0);
+        let download_url = item
+            .get("download_url")
+            .and_then(|u| u.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| {
+                format!(
+                    "https://raw.githubusercontent.com/{GITHUB_OWNER}/{GITHUB_REPO}/{GITHUB_BRANCH}/{GITHUB_USER_MODELS_DIR}/{name}"
+                )
+            });
+        out.push(RemoteModelInfo {
+            name: name.to_string(),
+            sha,
+            size,
+            download_url,
+        });
+    }
+    Ok(out)
+}
+
+fn fetch_remote_favorites_curl(
+    token: Option<&str>,
+) -> Result<(Option<String>, HashSet<u64>), String> {
+    let url = format!(
+        "https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/contents/{GITHUB_FAVORITES_PATH}?ref={GITHUB_BRANCH}"
+    );
+    let (code, body) = curl_github_get(&url, token)?;
+    if code == 404 {
+        return Ok((None, HashSet::new()));
+    }
+    if code != 200 {
+        return Err(format!("GitHub API devolvió HTTP {code} al leer preferidos."));
+    }
+    let v: Value = serde_json::from_slice(&body)
+        .map_err(|e| format!("JSON inválido al leer preferidos desde GitHub: {e}"))?;
+    let sha = v
+        .get("sha")
+        .and_then(|s| s.as_str())
+        .map(|s| s.to_string());
+    let encoded = v
+        .get("content")
+        .and_then(|c| c.as_str())
+        .ok_or_else(|| "GitHub no devolvió contenido para biblioteca_favoritos.json.".to_string())?;
+    let raw = decode_github_content_b64(encoded)?;
+    let favs = parse_favorites_bytes(&raw)?;
+    Ok((sha, favs))
+}
+
+fn sync_library_via_curl_api(
+    mode: LibrarySyncMode,
+    user_models_dir: &Path,
+    favorites_path: &Path,
+    local_favorites: &HashSet<u64>,
+    meta_path: &Path,
+    token: Option<&str>,
+) -> Result<LibrarySyncResult, String> {
+    if mode == LibrarySyncMode::PushAndMerge && token.is_none() {
+        return Err("Sin token de GitHub para subida por API.".into());
+    }
+
+    let mut meta = load_sync_meta(meta_path);
+    let base_favs = effective_base_favorites(&meta);
+
+    let remote_models = fetch_remote_models_list_curl(token)?;
+    let (remote_favs_sha, remote_favs) = fetch_remote_favorites_curl(token)?;
+
+    fs::create_dir_all(user_models_dir)
+        .map_err(|e| format!("No se pudo crear carpeta de modelos: {e}"))?;
+
+    // 1. Pull new or updated remote models
+    let mut pulled_models = 0usize;
+    let mut remote_map: HashMap<String, (String, u64)> = HashMap::new();
+    for info in &remote_models {
+        remote_map.insert(info.name.clone(), (info.sha.clone(), info.size));
+        let local_path = user_models_dir.join(&info.name);
+        let local_len = fs::metadata(&local_path).ok().map(|m| m.len());
+        let prev_sha = meta.remote_model_shas.get(&info.name).map(|s| s.as_str());
+        let needs_download = match local_len {
+            None => true,
+            Some(len) => prev_sha != Some(info.sha.as_str()) && len != info.size,
+        };
+        if needs_download {
+            let (dl_code, dl_bytes) = curl_github_get(&info.download_url, token)?;
+            if dl_code == 200 && is_valid_user_model_json(&dl_bytes) {
+                write_file_atomic(&local_path, &dl_bytes)?;
+                pulled_models += 1;
+            }
+        }
+        meta.remote_model_shas
+            .insert(info.name.clone(), info.sha.clone());
+    }
+
+    // 2. 3-way merge favorites
+    let merged_favs = library::merge_favorites_3way(Some(&base_favs), local_favorites, &remote_favs);
+    let favorites_updated_local = merged_favs != *local_favorites;
+    if favorites_updated_local {
+        library::save_favorites_to_path(favorites_path, &merged_favs);
+    }
+
+    // 3. Detect local models that are missing or differ from remote
+    let mut pending_models: Vec<(String, Vec<u8>, Option<String>)> = Vec::new();
+    if let Ok(rd) = fs::read_dir(user_models_dir) {
+        let mut names: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        names.sort();
+        for p in names {
+            let Some(fname) = p.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !is_safe_model_filename(fname) {
+                continue;
+            }
+            let Ok(bytes) = fs::read(&p) else {
+                continue;
+            };
+            if !is_valid_user_model_json(&bytes) {
+                continue;
+            }
+            match remote_map.get(fname) {
+                None => pending_models.push((fname.to_string(), bytes, None)),
+                Some((sha, rsize)) if *rsize != bytes.len() as u64 => {
+                    pending_models.push((fname.to_string(), bytes, Some(sha.clone())));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let favs_need_push = merged_favs != remote_favs;
+    let mut pushed_models = 0usize;
+    let mut favorites_pushed = false;
+
+    if mode == LibrarySyncMode::PushAndMerge {
+        let tok = token.unwrap();
+        for (fname, bytes, sha) in &pending_models {
+            let rel = format!("{GITHUB_USER_MODELS_DIR}/{fname}");
+            let msg = format!("Sincronizar modelo de biblioteca {fname}");
+            let new_sha = curl_github_put_file(&rel, bytes, sha.as_deref(), &msg, tok)?;
+            if !new_sha.is_empty() {
+                meta.remote_model_shas.insert(fname.clone(), new_sha);
+            }
+            pushed_models += 1;
+        }
+        if favs_need_push {
+            let fav_json = library::serialize_favorites_json(&merged_favs);
+            let _ = curl_github_put_file(
+                GITHUB_FAVORITES_PATH,
+                fav_json.as_bytes(),
+                remote_favs_sha.as_deref(),
+                "Sincronizar preferidos de biblioteca",
+                tok,
+            )?;
+            favorites_pushed = true;
+        }
+    }
+
+    let has_pending_local_push =
+        mode == LibrarySyncMode::PullOnly && (!pending_models.is_empty() || favs_need_push);
+
+    let mut synced_ids: Vec<u64> = if has_pending_local_push {
+        remote_favs.iter().copied().collect()
+    } else {
+        merged_favs.iter().copied().collect()
+    };
+    synced_ids.sort_unstable();
+    meta.last_synced_favorites = Some(synced_ids);
+    save_sync_meta(meta_path, &meta);
+
+    Ok(LibrarySyncResult {
+        mode,
+        pulled_models,
+        pushed_models,
+        favorites_updated_local,
+        favorites_pushed,
+        merged_favorites: merged_favs,
+        has_pending_local_push,
+        method: if token.is_some() {
+            "GitHub API (Token)".into()
+        } else {
+            "GitHub API".into()
+        },
+    })
+}
+
+fn sync_library_via_gh_cli(
+    mode: LibrarySyncMode,
+    user_models_dir: &Path,
+    favorites_path: &Path,
+    local_favorites: &HashSet<u64>,
+    meta_path: &Path,
+) -> Result<LibrarySyncResult, String> {
+    let gh_path = find_gh_executable().ok_or_else(|| "GitHub CLI (gh) no instalado".to_string())?;
+    let mut meta = load_sync_meta(meta_path);
+    let base_favs = effective_base_favorites(&meta);
+
+    let list_ep = format!(
+        "repos/{GITHUB_OWNER}/{GITHUB_REPO}/contents/{GITHUB_USER_MODELS_DIR}?ref={GITHUB_BRANCH}"
+    );
+    let list_out = hidden_cmd(&gh_path)
+        .args(["api", &list_ep])
+        .output()
+        .map_err(|e| format!("No se pudo ejecutar gh: {e}"))?;
+    let mut remote_models: Vec<RemoteModelInfo> = Vec::new();
+    if list_out.status.success() {
+        if let Ok(arr) = serde_json::from_slice::<Vec<Value>>(&list_out.stdout) {
+            for item in arr {
+                if item.get("type").and_then(|t| t.as_str()) != Some("file") {
+                    continue;
+                }
+                let Some(name) = item.get("name").and_then(|n| n.as_str()) else {
+                    continue;
+                };
+                if !is_safe_model_filename(name) {
+                    continue;
+                }
+                remote_models.push(RemoteModelInfo {
+                    name: name.to_string(),
+                    sha: item
+                        .get("sha")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    size: item.get("size").and_then(|s| s.as_u64()).unwrap_or(0),
+                    download_url: item
+                        .get("download_url")
+                        .and_then(|u| u.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                });
+            }
+        }
+    } else {
+        let err = String::from_utf8_lossy(&list_out.stderr);
+        if !err.contains("404") {
+            return Err(format!("gh api falló: {}", err.trim()));
+        }
+    }
+
+    let fav_ep = format!(
+        "repos/{GITHUB_OWNER}/{GITHUB_REPO}/contents/{GITHUB_FAVORITES_PATH}?ref={GITHUB_BRANCH}"
+    );
+    let fav_out = hidden_cmd(&gh_path)
+        .args(["api", &fav_ep])
+        .output()
+        .map_err(|e| format!("No se pudo ejecutar gh: {e}"))?;
+    let (remote_favs_sha, remote_favs) = if fav_out.status.success() {
+        let v: Value = serde_json::from_slice(&fav_out.stdout)
+            .map_err(|e| format!("JSON inválido de gh api: {e}"))?;
+        let sha = v
+            .get("sha")
+            .and_then(|s| s.as_str())
+            .map(|s| s.to_string());
+        let encoded = v.get("content").and_then(|c| c.as_str()).unwrap_or("");
+        let raw = decode_github_content_b64(encoded)?;
+        (sha, parse_favorites_bytes(&raw)?)
+    } else {
+        (None, HashSet::new())
+    };
+
+    fs::create_dir_all(user_models_dir)
+        .map_err(|e| format!("No se pudo crear carpeta de modelos: {e}"))?;
+
+    let mut pulled_models = 0usize;
+    let mut remote_map: HashMap<String, (String, u64)> = HashMap::new();
+    for info in &remote_models {
+        remote_map.insert(info.name.clone(), (info.sha.clone(), info.size));
+        let local_path = user_models_dir.join(&info.name);
+        let local_len = fs::metadata(&local_path).ok().map(|m| m.len());
+        let prev_sha = meta.remote_model_shas.get(&info.name).map(|s| s.as_str());
+        let needs_download = match local_len {
+            None => true,
+            Some(len) => prev_sha != Some(info.sha.as_str()) && len != info.size,
+        };
+        if needs_download {
+            let file_ep = format!(
+                "repos/{GITHUB_OWNER}/{GITHUB_REPO}/contents/{GITHUB_USER_MODELS_DIR}/{}?ref={GITHUB_BRANCH}",
+                info.name
+            );
+            let f_out = hidden_cmd(&gh_path)
+                .args(["api", &file_ep, "-H", "Accept: application/vnd.github.raw"])
+                .output();
+            if let Ok(o) = f_out {
+                if o.status.success() && is_valid_user_model_json(&o.stdout) {
+                    write_file_atomic(&local_path, &o.stdout)?;
+                    pulled_models += 1;
+                }
+            }
+        }
+        meta.remote_model_shas
+            .insert(info.name.clone(), info.sha.clone());
+    }
+
+    let merged_favs = library::merge_favorites_3way(Some(&base_favs), local_favorites, &remote_favs);
+    let favorites_updated_local = merged_favs != *local_favorites;
+    if favorites_updated_local {
+        library::save_favorites_to_path(favorites_path, &merged_favs);
+    }
+
+    let mut pending_models: Vec<(String, Vec<u8>, Option<String>)> = Vec::new();
+    if let Ok(rd) = fs::read_dir(user_models_dir) {
+        let mut names: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        names.sort();
+        for p in names {
+            let Some(fname) = p.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !is_safe_model_filename(fname) {
+                continue;
+            }
+            let Ok(bytes) = fs::read(&p) else {
+                continue;
+            };
+            if !is_valid_user_model_json(&bytes) {
+                continue;
+            }
+            match remote_map.get(fname) {
+                None => pending_models.push((fname.to_string(), bytes, None)),
+                Some((sha, rsize)) if *rsize != bytes.len() as u64 => {
+                    pending_models.push((fname.to_string(), bytes, Some(sha.clone())));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let favs_need_push = merged_favs != remote_favs;
+    let mut pushed_models = 0usize;
+    let mut favorites_pushed = false;
+
+    if mode == LibrarySyncMode::PushAndMerge {
+        let gh_put = |rel_path: &str, bytes: &[u8], sha: Option<&str>, msg: &str| -> Result<(), String> {
+            let tmp_dir = temp_work_dir("tv_gh_lib")?;
+            let payload_path = tmp_dir.join("payload.json");
+            let mut body = serde_json::json!({
+                "message": msg,
+                "branch": GITHUB_BRANCH,
+                "content": base64_encode(bytes),
+            });
+            if let Some(s) = sha {
+                body["sha"] = Value::String(s.to_string());
+            }
+            fs::write(&payload_path, body.to_string())
+                .map_err(|e| format!("Error creando payload JSON: {e}"))?;
+            let ep = format!("repos/{GITHUB_OWNER}/{GITHUB_REPO}/contents/{rel_path}");
+            let put = hidden_cmd(&gh_path)
+                .args(["api", "-X", "PUT", &ep, "--input"])
+                .arg(&payload_path)
+                .output();
+            let _ = fs::remove_dir_all(&tmp_dir);
+            let out = put.map_err(|e| format!("Error ejecutando gh api: {e}"))?;
+            if out.status.success() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "gh api falló al subir {rel_path}: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ))
+            }
+        };
+
+        for (fname, bytes, sha) in &pending_models {
+            let rel = format!("{GITHUB_USER_MODELS_DIR}/{fname}");
+            gh_put(&rel, bytes, sha.as_deref(), &format!("Sincronizar modelo de biblioteca {fname}"))?;
+            pushed_models += 1;
+        }
+        if favs_need_push {
+            let fav_json = library::serialize_favorites_json(&merged_favs);
+            gh_put(
+                GITHUB_FAVORITES_PATH,
+                fav_json.as_bytes(),
+                remote_favs_sha.as_deref(),
+                "Sincronizar preferidos de biblioteca",
+            )?;
+            favorites_pushed = true;
+        }
+    }
+
+    let has_pending_local_push =
+        mode == LibrarySyncMode::PullOnly && (!pending_models.is_empty() || favs_need_push);
+
+    let mut synced_ids: Vec<u64> = if has_pending_local_push {
+        remote_favs.iter().copied().collect()
+    } else {
+        merged_favs.iter().copied().collect()
+    };
+    synced_ids.sort_unstable();
+    meta.last_synced_favorites = Some(synced_ids);
+    save_sync_meta(meta_path, &meta);
+
+    Ok(LibrarySyncResult {
+        mode,
+        pulled_models,
+        pushed_models,
+        favorites_updated_local,
+        favorites_pushed,
+        merged_favorites: merged_favs,
+        has_pending_local_push,
+        method: "GitHub CLI (gh)".into(),
+    })
+}
+
+fn sync_library_via_cached_git(
+    mode: LibrarySyncMode,
+    user_models_dir: &Path,
+    favorites_path: &Path,
+    local_favorites: &HashSet<u64>,
+    meta_path: &Path,
+) -> Result<LibrarySyncResult, String> {
+    let cache_dir = if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        PathBuf::from(local_app)
+            .join("TroquelesVicente")
+            .join(GITHUB_REPO)
+    } else {
+        std::env::temp_dir().join("TroquelesVicente").join(GITHUB_REPO)
+    };
+
+    if !cache_dir.join(".git").is_dir() {
+        if let Some(parent) = cache_dir.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("No se pudo crear carpeta de caché git: {e}"))?;
+        }
+        let clone_out = hidden_cmd("git")
+            .args([
+                "clone",
+                "--depth",
+                "1",
+                "--branch",
+                GITHUB_BRANCH,
+                GITHUB_CLONE_URL,
+            ])
+            .arg(&cache_dir)
+            .output()
+            .map_err(|e| format!("git no está instalado o no se pudo ejecutar: {e}"))?;
+        if !clone_out.status.success() {
+            return Err(format!(
+                "No se pudo clonar {GITHUB_CLONE_URL}: {}",
+                String::from_utf8_lossy(&clone_out.stderr).trim()
+            ));
+        }
+    }
+
+    run_git(&cache_dir, &["fetch", "origin", GITHUB_BRANCH])?;
+    run_git(&cache_dir, &["checkout", GITHUB_BRANCH])?;
+    run_git(
+        &cache_dir,
+        &["reset", "--hard", &format!("origin/{GITHUB_BRANCH}")],
+    )?;
+    let _ = run_git(&cache_dir, &["clean", "-fd"]);
+
+    let mut meta = load_sync_meta(meta_path);
+    let base_favs = effective_base_favorites(&meta);
+
+    let repo_models_dir = cache_dir.join(GITHUB_USER_MODELS_DIR);
+    let repo_favs_path = cache_dir.join(GITHUB_FAVORITES_PATH);
+    fs::create_dir_all(user_models_dir)
+        .map_err(|e| format!("No se pudo crear carpeta de modelos: {e}"))?;
+    fs::create_dir_all(&repo_models_dir)
+        .map_err(|e| format!("No se pudo crear carpeta remota de modelos: {e}"))?;
+
+    // 1. Pull remote models missing locally
+    let mut pulled_models = 0usize;
+    if let Ok(rd) = fs::read_dir(&repo_models_dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            let Some(fname) = p.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !is_safe_model_filename(fname) {
+                continue;
+            }
+            let local_dest = user_models_dir.join(fname);
+            if !local_dest.is_file() {
+                if let Ok(bytes) = fs::read(&p) {
+                    if is_valid_user_model_json(&bytes) {
+                        write_file_atomic(&local_dest, &bytes)?;
+                        pulled_models += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. 3-way merge favorites
+    let remote_favs = fs::read(&repo_favs_path)
+        .ok()
+        .and_then(|b| parse_favorites_bytes(&b).ok())
+        .unwrap_or_default();
+    let merged_favs = library::merge_favorites_3way(Some(&base_favs), local_favorites, &remote_favs);
+    let favorites_updated_local = merged_favs != *local_favorites;
+    if favorites_updated_local {
+        library::save_favorites_to_path(favorites_path, &merged_favs);
+    }
+
+    // 3. Stage local user models & merged favorites into cache repo if changed
+    let mut changed_models = 0usize;
+    if let Ok(rd) = fs::read_dir(user_models_dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            let Some(fname) = p.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !is_safe_model_filename(fname) {
+                continue;
+            }
+            let Ok(local_bytes) = fs::read(&p) else {
+                continue;
+            };
+            if !is_valid_user_model_json(&local_bytes) {
+                continue;
+            }
+            let repo_dest = repo_models_dir.join(fname);
+            let same = fs::read(&repo_dest).ok().as_deref() == Some(local_bytes.as_slice());
+            if !same {
+                if mode == LibrarySyncMode::PushAndMerge {
+                    fs::write(&repo_dest, &local_bytes)
+                        .map_err(|e| format!("Error copiando modelo a caché git: {e}"))?;
+                }
+                changed_models += 1;
+            }
+        }
+    }
+
+    let favs_need_push = merged_favs != remote_favs;
+    let mut pushed_models = 0usize;
+    let mut favorites_pushed = false;
+
+    if mode == LibrarySyncMode::PushAndMerge && (changed_models > 0 || favs_need_push) {
+        if favs_need_push {
+            let fav_json = library::serialize_favorites_json(&merged_favs);
+            fs::write(&repo_favs_path, fav_json)
+                .map_err(|e| format!("Error guardando preferidos en caché git: {e}"))?;
+        }
+        let status = run_git(
+            &cache_dir,
+            &[
+                "status",
+                "--porcelain",
+                "--",
+                GITHUB_USER_MODELS_DIR,
+                GITHUB_FAVORITES_PATH,
+            ],
+        )?;
+        if !status.trim().is_empty() {
+            run_git(
+                &cache_dir,
+                &[
+                    "add",
+                    "--",
+                    GITHUB_USER_MODELS_DIR,
+                    GITHUB_FAVORITES_PATH,
+                ],
+            )?;
+            let has_name = run_git(&cache_dir, &["config", "user.name"])
+                .map(|s| !s.is_empty())
+                .unwrap_or(false);
+            if !has_name {
+                let _ = run_git(&cache_dir, &["config", "user.name", "Troqueles Vicente"]);
+                let _ = run_git(
+                    &cache_dir,
+                    &["config", "user.email", "troqueles-vicente@local"],
+                );
+            }
+            run_git(
+                &cache_dir,
+                &[
+                    "commit",
+                    "-m",
+                    "Sincronizar biblioteca: Mis modelos y Preferidos",
+                ],
+            )?;
+            run_git(&cache_dir, &["push", "origin", GITHUB_BRANCH])?;
+            pushed_models = changed_models;
+            favorites_pushed = favs_need_push;
+        }
+    }
+
+    let has_pending_local_push =
+        mode == LibrarySyncMode::PullOnly && (changed_models > 0 || favs_need_push);
+
+    let mut synced_ids: Vec<u64> = if has_pending_local_push {
+        remote_favs.iter().copied().collect()
+    } else {
+        merged_favs.iter().copied().collect()
+    };
+    synced_ids.sort_unstable();
+    meta.last_synced_favorites = Some(synced_ids);
+    save_sync_meta(meta_path, &meta);
+
+    Ok(LibrarySyncResult {
+        mode,
+        pulled_models,
+        pushed_models,
+        favorites_updated_local,
+        favorites_pushed,
+        merged_favorites: merged_favs,
+        has_pending_local_push,
+        method: "Git (origin/main)".into(),
+    })
+}
+
+/// Synchronizes the shared Biblioteca database (`Mis modelos` + `Preferidos`) with
+/// `https://github.com/davidingles/TROQUELES-WEB` (`main`).
+///
+/// - `PullOnly`: fast GitHub API read (works on any Windows PC without Git or token),
+///   falling back to `gh` CLI and cached `git` clone.
+/// - `PushAndMerge`: tries Token API -> `gh` CLI -> cached `git` clone (same portable order as 3D publishing).
+pub fn sync_library_database(
+    mode: LibrarySyncMode,
+    user_models_dir: &Path,
+    favorites_path: &Path,
+    local_favorites: &HashSet<u64>,
+    token_override: Option<&str>,
+) -> Result<LibrarySyncResult, String> {
+    let meta_path = library::sync_meta_path();
+    let effective_token = token_override
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(load_github_token);
+
+    let mut errors: Vec<String> = Vec::new();
+
+    match mode {
+        LibrarySyncMode::PullOnly => {
+            match sync_library_via_curl_api(
+                mode,
+                user_models_dir,
+                favorites_path,
+                local_favorites,
+                &meta_path,
+                effective_token.as_deref(),
+            ) {
+                Ok(res) => return Ok(res),
+                Err(e) => errors.push(format!("API: {e}")),
+            }
+            match sync_library_via_gh_cli(
+                mode,
+                user_models_dir,
+                favorites_path,
+                local_favorites,
+                &meta_path,
+            ) {
+                Ok(res) => return Ok(res),
+                Err(e) => errors.push(format!("gh CLI: {e}")),
+            }
+            match sync_library_via_cached_git(
+                mode,
+                user_models_dir,
+                favorites_path,
+                local_favorites,
+                &meta_path,
+            ) {
+                Ok(res) => return Ok(res),
+                Err(e) => errors.push(format!("Git: {e}")),
+            }
+        }
+        LibrarySyncMode::PushAndMerge => {
+            if let Some(ref tok) = effective_token {
+                match sync_library_via_curl_api(
+                    mode,
+                    user_models_dir,
+                    favorites_path,
+                    local_favorites,
+                    &meta_path,
+                    Some(tok.as_str()),
+                ) {
+                    Ok(res) => return Ok(res),
+                    Err(e) => errors.push(format!("Token API: {e}")),
+                }
+            }
+            match sync_library_via_gh_cli(
+                mode,
+                user_models_dir,
+                favorites_path,
+                local_favorites,
+                &meta_path,
+            ) {
+                Ok(res) => return Ok(res),
+                Err(e) => errors.push(format!("gh CLI: {e}")),
+            }
+            match sync_library_via_cached_git(
+                mode,
+                user_models_dir,
+                favorites_path,
+                local_favorites,
+                &meta_path,
+            ) {
+                Ok(res) => return Ok(res),
+                Err(e) => errors.push(format!("Git: {e}")),
+            }
+        }
+    }
+
+    Err(format!(
+        "No se pudo sincronizar la biblioteca con GitHub (TROQUELES-WEB).\n\
+         En equipos sin Git autenticado, configura un Token de GitHub en 'Configurar acceso GitHub' (Subir 3D al Visor Web).\n\
+         Detalles: {}",
+        errors.join(" | ")
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -677,6 +1657,28 @@ mod tests {
         assert_eq!(base64_encode(b"foo"), "Zm9v");
         assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
         assert_eq!(base64_encode(b"glTF"), "Z2xURg==");
+    }
+
+    #[test]
+    fn test_library_sync_validation_helpers() {
+        assert!(is_safe_model_filename("1797359012234.json"));
+        assert!(!is_safe_model_filename("../evil.json"));
+        assert!(!is_safe_model_filename("sub/123.json"));
+        assert!(!is_safe_model_filename("notes.txt"));
+
+        assert!(is_valid_user_model_json(
+            br#"{"num": 123, "name": "Caja", "geometry": {}}"#
+        ));
+        assert!(!is_valid_user_model_json(b"<html>502 Bad Gateway</html>"));
+        assert!(!is_valid_user_model_json(br#"{"only": "partial"}"#));
+
+        let favs = parse_favorites_bytes(b"[1797359012234, 1795464023968639]").unwrap();
+        assert!(favs.contains(&1797359012234));
+        assert!(favs.contains(&1795464023968639));
+        assert!(parse_favorites_bytes(b"not-json").is_err());
+
+        let decoded = decode_github_content_b64("WzE3OTdd\n").unwrap();
+        assert_eq!(decoded, b"[1797]");
     }
 
     #[test]

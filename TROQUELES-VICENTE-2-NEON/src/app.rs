@@ -20,7 +20,7 @@ use crate::parts::{self, AppliedPartOp, PartKind, PartsState};
 use crate::photo_3d::{PhotoArtworkRef, PhotoRenderParams, PhotoRenderer3D};
 use crate::planar::PlanarGraph;
 use crate::project::{self, Project, Workspace};
-use crate::publish::{self, PublishResult};
+use crate::publish::{self, LibrarySyncMode, LibrarySyncResult, PublishResult};
 use crate::renderer_2d::{self, draw_dashed_line, ArtworkOverlay, DimsMode, RULER_SIZE};
 use crate::spatial::{SmartGuidesResult, SnapKind, SnapResult, SpatialIndex};
 use crate::templates::{
@@ -956,6 +956,14 @@ pub struct CadApp {
     pub lib_add_open: bool,
     pub lib_add_name: String,
     pub lib_add_category: String,
+    pub lib_sync_startup_done: bool,
+    pub lib_sync_dirty: bool,
+    pub lib_sync_manual: bool,
+    pub lib_sync_push_after: Option<Instant>,
+    pub lib_sync_last_ok: Option<String>,
+    pub lib_sync_error: Option<String>,
+    lib_sync_rx: Option<mpsc::Receiver<Result<LibrarySyncResult, String>>>,
+    lib_sync_in_flight_mode: Option<LibrarySyncMode>,
     pub clipboard: Option<CadClipboard>,
     pub last_paste: Option<LastPasteState>,
     pub pending_os_clipboard_sync: bool,
@@ -1217,6 +1225,14 @@ impl Default for CadApp {
             lib_add_open: false,
             lib_add_name: String::new(),
             lib_add_category: "proyectos".to_string(),
+            lib_sync_startup_done: false,
+            lib_sync_dirty: false,
+            lib_sync_manual: false,
+            lib_sync_push_after: None,
+            lib_sync_last_ok: None,
+            lib_sync_error: None,
+            lib_sync_rx: None,
+            lib_sync_in_flight_mode: None,
             clipboard: None,
             last_paste: None,
             pending_os_clipboard_sync: false,
@@ -11830,6 +11846,58 @@ public class MapiHelper {{\n\
         });
     }
 
+    fn schedule_library_auto_push(&mut self) {
+        self.lib_sync_dirty = true;
+        self.lib_sync_push_after = Some(Instant::now() + std::time::Duration::from_millis(1500));
+    }
+
+    fn start_library_sync(&mut self, mode: LibrarySyncMode, manual: bool) {
+        self.library.ensure_loaded();
+        if self.lib_sync_rx.is_some() {
+            if mode == LibrarySyncMode::PushAndMerge {
+                self.lib_sync_dirty = true;
+                self.lib_sync_push_after = Some(Instant::now());
+            }
+            return;
+        }
+        let user_models_dir = self.library.user_models_dir.clone();
+        let favorites_path = self.library.favorites_path.clone();
+        let local_favorites = self.library.favorites.clone();
+        let token_override = if !self.publish_token_input.trim().is_empty() {
+            Some(self.publish_token_input.trim().to_string())
+        } else {
+            None
+        };
+        if mode == LibrarySyncMode::PushAndMerge {
+            self.lib_sync_push_after = None;
+        }
+        self.lib_sync_error = None;
+        self.lib_sync_manual = manual;
+        self.lib_sync_in_flight_mode = Some(mode);
+        if manual {
+            self.status = match mode {
+                LibrarySyncMode::PullOnly => {
+                    "Descargando Mis modelos y Preferidos desde GitHub...".into()
+                }
+                LibrarySyncMode::PushAndMerge => {
+                    "Sincronizando y subiendo Mis modelos y Preferidos a GitHub...".into()
+                }
+            };
+        }
+        let (tx, rx) = mpsc::channel();
+        self.lib_sync_rx = Some(rx);
+        std::thread::spawn(move || {
+            let res = publish::sync_library_database(
+                mode,
+                &user_models_dir,
+                &favorites_path,
+                &local_favorites,
+                token_override.as_deref(),
+            );
+            let _ = tx.send(res);
+        });
+    }
+
     fn build_photo_artwork_ref(artwork: Option<&ArtworkOverlay>) -> Option<PhotoArtworkRef<'_>> {
         use std::hash::{Hash, Hasher};
         let a = artwork?;
@@ -14017,6 +14085,91 @@ impl eframe::App for CadApp {
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.publish_rx = None;
+                }
+            }
+        }
+
+        // Poll background Biblioteca database sync job (Mis modelos + Preferidos <-> TROQUELES-WEB)
+        if let Some(ref rx) = self.lib_sync_rx {
+            match rx.try_recv() {
+                Ok(Ok(res)) => {
+                    let was_manual = self.lib_sync_manual;
+                    self.lib_sync_rx = None;
+                    self.lib_sync_in_flight_mode = None;
+                    self.lib_sync_error = None;
+                    self.lib_sync_manual = false;
+
+                    // Keep any local edits made while the sync was in flight
+                    if self.lib_sync_push_after.is_none() {
+                        self.library
+                            .reload_user_database(Some(res.merged_favorites.clone()));
+                        if res.mode == LibrarySyncMode::PushAndMerge {
+                            self.lib_sync_dirty = false;
+                        } else if res.has_pending_local_push {
+                            self.lib_sync_dirty = true;
+                        }
+                    } else {
+                        self.library.reload_user_database(None);
+                    }
+
+                    let mut parts: Vec<String> = Vec::new();
+                    if res.pulled_models > 0 {
+                        parts.push(format!("+{} modelo(s) descargado(s)", res.pulled_models));
+                    }
+                    if res.pushed_models > 0 {
+                        parts.push(format!("+{} modelo(s) subido(s)", res.pushed_models));
+                    }
+                    if res.favorites_updated_local {
+                        parts.push("preferidos actualizados".into());
+                    }
+                    if res.favorites_pushed {
+                        parts.push("preferidos subidos".into());
+                    }
+                    let summary = if parts.is_empty() {
+                        format!("Sincronizada ({})", res.method)
+                    } else {
+                        format!("{} ({})", parts.join(" · "), res.method)
+                    };
+                    self.lib_sync_last_ok = Some(summary.clone());
+                    if was_manual || !parts.is_empty() {
+                        self.status = format!("Biblioteca GitHub: {summary}.");
+                    }
+                }
+                Ok(Err(err)) => {
+                    let was_manual = self.lib_sync_manual;
+                    self.lib_sync_rx = None;
+                    self.lib_sync_in_flight_mode = None;
+                    self.lib_sync_manual = false;
+                    self.lib_sync_error = Some(err.clone());
+                    if was_manual {
+                        self.status =
+                            "No se pudo sincronizar la biblioteca con GitHub (pasa el ratón por 'Sin sincronizar' para ver detalles)."
+                                .into();
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.lib_sync_rx = None;
+                    self.lib_sync_in_flight_mode = None;
+                }
+            }
+        }
+
+        // Trigger debounced auto-push after local edits to Mis modelos / Preferidos
+        if self.lib_sync_rx.is_none() {
+            if let Some(when) = self.lib_sync_push_after {
+                let now = Instant::now();
+                if now >= when {
+                    self.lib_sync_push_after = None;
+                    #[cfg(not(test))]
+                    self.start_library_sync(LibrarySyncMode::PushAndMerge, false);
+                } else {
+                    ctx.request_repaint_after(
+                        when.saturating_duration_since(now)
+                            .min(std::time::Duration::from_millis(250)),
+                    );
                 }
             }
         }
@@ -21329,6 +21482,11 @@ impl CadApp {
 
     fn show_left_vertical_dock(&mut self, ctx: &egui::Context) {
         self.library.ensure_loaded();
+        #[cfg(not(test))]
+        if !self.lib_sync_startup_done {
+            self.lib_sync_startup_done = true;
+            self.start_library_sync(LibrarySyncMode::PullOnly, false);
+        }
 
         let light = self.light_mode;
         let panel_bg = if light {
@@ -21405,6 +21563,7 @@ impl CadApp {
 
         if let Some(num) = toggle_fav_num {
             self.library.toggle_favorite(num);
+            self.schedule_library_auto_push();
         }
         if let Some(idx) = clicked_lib_idx {
             self.load_library_entry(idx);
@@ -21612,7 +21771,11 @@ impl CadApp {
                                 Ok(_) => {
                                     self.lib_add_name.clear();
                                     self.lib_add_open = false;
-                                    self.status = format!("Diseño «{}» añadido a la biblioteca ({sel_label}).", name.trim());
+                                    self.schedule_library_auto_push();
+                                    self.status = format!(
+                                        "Diseño «{}» añadido a la biblioteca ({sel_label}) · sincronizando con GitHub...",
+                                        name.trim()
+                                    );
                                 }
                                 Err(e) => {
                                     self.status = e;
@@ -21624,6 +21787,135 @@ impl CadApp {
                         }
                     });
                 });
+        }
+
+        ui.add_space(5.0);
+
+        // 2b. Sync bar: shared GitHub database for Mis modelos + Preferidos
+        {
+            let syncing = self.lib_sync_rx.is_some();
+            let mut want_pull = false;
+            let mut want_push = false;
+            let mut want_open_token_cfg = false;
+
+            egui::Frame::NONE
+                .fill(chip_bg)
+                .stroke(Stroke::new(1.0_f32, card_border))
+                .corner_radius(6.0)
+                .inner_margin(egui::Margin::symmetric(6, 4))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if syncing {
+                            ui.add(egui::Spinner::new().size(12.0));
+                            let lbl = match self.lib_sync_in_flight_mode {
+                                Some(LibrarySyncMode::PushAndMerge) => "Subiendo BD...",
+                                _ => "Sincronizando...",
+                            };
+                            ui.label(RichText::new(lbl).size(10.2).color(active_cyan));
+                        } else if let Some(ref err) = self.lib_sync_error {
+                            let resp = ui
+                                .add(
+                                    egui::Label::new(
+                                        RichText::new("● Sin sincronizar")
+                                            .size(10.2)
+                                            .color(Color32::from_rgb(0xf8, 0x71, 0x71)),
+                                    )
+                                    .sense(egui::Sense::click()),
+                                )
+                                .on_hover_text(format!(
+                                    "{err}\n\nClic para configurar el token de GitHub si este equipo no tiene Git autenticado."
+                                ));
+                            if resp.clicked() {
+                                want_open_token_cfg = true;
+                            }
+                        } else if self.lib_sync_dirty {
+                            ui.label(
+                                RichText::new("● Pendiente subir")
+                                    .size(10.2)
+                                    .color(Color32::from_rgb(0xfb, 0xbf, 0x24)),
+                            )
+                            .on_hover_text(
+                                "Hay cambios locales en Mis modelos o Preferidos pendientes de subir a GitHub.",
+                            );
+                        } else {
+                            let tip = self
+                                .lib_sync_last_ok
+                                .as_deref()
+                                .unwrap_or("Base de datos sincronizada con GitHub (TROQUELES-WEB)");
+                            ui.label(
+                                RichText::new("● BD GitHub")
+                                    .size(10.2)
+                                    .color(Color32::from_rgb(0x34, 0xd3, 0x99)),
+                            )
+                            .on_hover_text(tip);
+                        }
+
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            let push_highlight = self.lib_sync_dirty && !syncing;
+                            let push_fill = if push_highlight {
+                                Color32::from_rgb(0x02, 0x84, 0xc7)
+                            } else {
+                                card_bg
+                            };
+                            let push_fg = if push_highlight {
+                                Color32::WHITE
+                            } else {
+                                title_col
+                            };
+                            let push_btn = egui::Button::new(
+                                RichText::new("↑ Subir").size(10.0).strong().color(push_fg),
+                            )
+                            .fill(push_fill)
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                if push_highlight {
+                                    Color32::from_rgb(0x38, 0xbd, 0xf8)
+                                } else {
+                                    card_border
+                                },
+                            ))
+                            .corner_radius(5.0)
+                            .min_size(EguiVec2::new(54.0, 20.0));
+                            if ui
+                                .add_enabled(!syncing, push_btn)
+                                .on_hover_text(
+                                    "Sincronizar y subir Mis modelos y Preferidos al repositorio GitHub (TROQUELES-WEB)",
+                                )
+                                .clicked()
+                            {
+                                want_push = true;
+                            }
+
+                            let pull_btn = egui::Button::new(
+                                RichText::new("↓ Traer").size(10.0).strong().color(title_col),
+                            )
+                            .fill(card_bg)
+                            .stroke(Stroke::new(1.0_f32, card_border))
+                            .corner_radius(5.0)
+                            .min_size(EguiVec2::new(54.0, 20.0));
+                            if ui
+                                .add_enabled(!syncing, pull_btn)
+                                .on_hover_text(
+                                    "Descargar los últimos Mis modelos y Preferidos desde GitHub (TROQUELES-WEB)",
+                                )
+                                .clicked()
+                            {
+                                want_pull = true;
+                            }
+                        });
+                    });
+                });
+
+            if want_pull {
+                self.start_library_sync(LibrarySyncMode::PullOnly, true);
+            } else if want_push {
+                self.start_library_sync(LibrarySyncMode::PushAndMerge, true);
+            } else if want_open_token_cfg {
+                self.publish_token_expanded = true;
+                self.open_publish_modal();
+            }
         }
 
         ui.add_space(6.0);
