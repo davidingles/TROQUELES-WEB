@@ -276,6 +276,7 @@ impl CadApp {
                 self.live_corner_drag = None;
                 self.active_spline_drag = None;
                 if kind == Kind::Die {
+                    self.doc.carton = None;
                     self.doc.segments.clear();
                     self.doc.guides.clear();
                     self.doc.bezier_paths.clear();

@@ -298,6 +298,8 @@ pub enum DimsMode {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DocumentSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) carton: Option<crate::carton::Carton>,
     // Solo se guarda en pasos que también cambian las cotas automáticas.
     #[serde(skip)]
     auto_dims: Option<DimsMode>,
@@ -313,6 +315,8 @@ pub struct DocumentSnapshot {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Document {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) carton: Option<crate::carton::Carton>,
     pub segments: Vec<Segment>,
     pub guides: Vec<Guide>,
     pub bezier_paths: Vec<BezierPath>,
@@ -338,6 +342,7 @@ impl Default for Document {
 impl Document {
     pub fn new() -> Self {
         Self {
+            carton: None,
             segments: Vec::new(),
             guides: Vec::new(),
             bezier_paths: Vec::new(),
@@ -360,6 +365,7 @@ impl Document {
 
     pub fn snapshot(&self) -> DocumentSnapshot {
         DocumentSnapshot {
+            carton: self.carton,
             auto_dims: None,
             segments: self.segments.clone(),
             guides: self.guides.clone(),
@@ -445,6 +451,7 @@ impl Document {
     // drawing every time an undo/redo step moves between the two stacks.
     fn swap_snapshot(&mut self, mut snap: DocumentSnapshot) -> DocumentSnapshot {
         use std::mem::swap;
+        swap(&mut self.carton, &mut snap.carton);
         swap(&mut self.segments, &mut snap.segments);
         swap(&mut self.guides, &mut snap.guides);
         swap(&mut self.bezier_paths, &mut snap.bezier_paths);

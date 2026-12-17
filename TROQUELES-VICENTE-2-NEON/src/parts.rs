@@ -38,6 +38,10 @@ impl PartKind {
         matches!(self, Self::NarrowFlaps | Self::Setbacks)
     }
 
+    pub const CARTON: &'static [Self] = &[
+        Self::Original, Self::ThumbNotch, Self::TabLock, Self::TearStrip, Self::Windows, Self::Chamfer,
+    ];
+
     pub const ALL: [PartKind; 9] = [
         PartKind::Original,
         PartKind::ThumbNotch,

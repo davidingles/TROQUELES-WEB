@@ -21266,7 +21266,16 @@ impl eframe::App for CadApp {
         self.show_ai_windows(ctx);
         self.show_fase4_modals(ctx);
         if let Some(doc) = self.carton.show(ctx) {
-            if self.load_template_doc(doc, "Estuche personalizado") {
+            if self.carton.editing() {
+                if self.require_layer(LayerKind::Die) && self.carton.apply(&mut self.doc) {
+                    self.parts.reset_all();
+                    self.selected.clear();
+                    self.spatial.ensure_fresh(&self.doc);
+                    self.planar.ensure_updated_with_auto_base(&self.doc, self.preferred_base_pt, false);
+                    self.pending_fit = true;
+                    self.status = "Cierres del estuche actualizados.".into();
+                }
+            } else if self.load_template_doc(doc, "Estuche personalizado") {
                 self.carton.open = false;
                 self.clean_project = None;
             }
@@ -21441,6 +21450,7 @@ impl CadApp {
                 if !self.doc.segments.is_empty() {
                     self.doc.push_undo();
                 }
+                self.doc.carton = new_doc.carton;
                 self.doc.segments = new_doc.segments;
                 self.doc.guides = new_doc.guides;
                 self.doc.bezier_paths = new_doc.bezier_paths;
@@ -22265,7 +22275,15 @@ impl CadApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let card_w = ui.available_width();
-                for &kind in PartKind::cards(&self.planar) {
+                let carton = self.carton.part_cards(ui, &self.doc)
+                    || self.doc.carton.is_some()
+                    || self.library.active_model_num.is_some_and(|num| {
+                        self.library.entries.iter().any(|entry| {
+                            entry.num == num && entry.categories.iter().any(|c| c == "folding-box-dielines")
+                        })
+                    });
+                let cards = if carton { PartKind::CARTON } else { PartKind::cards(&self.planar) };
+                for &kind in cards {
                     let is_active = self.parts.active_kind == kind;
                     let desired = EguiVec2::new(card_w, 80.0);
                     let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
@@ -22298,7 +22316,7 @@ impl CadApp {
                     p.text(
                         title_pos,
                         Align2::LEFT_CENTER,
-                        kind.title(),
+                        if carton && kind == PartKind::ThumbNotch { "Uñero" } else { kind.title() },
                         FontId::proportional(11.5),
                         title_col,
                     );

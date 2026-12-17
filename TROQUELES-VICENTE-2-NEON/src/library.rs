@@ -938,6 +938,7 @@ fn load_user_model_doc_from_str(text: &str) -> Result<Document, String> {
     if let Some(snap_val) = v.get("document") {
         if let Ok(snap) = serde_json::from_value::<crate::model::DocumentSnapshot>(snap_val.clone()) {
             let mut doc = Document::new();
+            doc.carton = snap.carton;
             doc.segments = snap.segments;
             doc.guides = snap.guides;
             doc.bezier_paths = snap.bezier_paths;

@@ -1,11 +1,13 @@
+mod layout;
 use crate::model::{
     Document,
     StrokeKind::{Cut, Fold},
     Vec2,
 };
 use egui::{self, pos2, vec2, Color32, Rect, Ui};
+use layout::Layout;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 enum End {
     Tuck,
     Seal,
@@ -14,8 +16,15 @@ enum End {
     Auto,
 }
 
-#[derive(Clone, Copy)]
-struct Carton {
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct Carton {
+    imported_top: bool,
+    imported_base: bool,
+    ear: usize,
+    top_drop: f64,
+    bottom_drop: f64,
+    latch: bool,
     faces: [f64; 4],
     height: f64,
     top: End,
@@ -39,6 +48,12 @@ struct Carton {
 impl Default for Carton {
     fn default() -> Self {
         Self {
+            imported_top: false,
+            imported_base: false,
+            ear: 0,
+            top_drop: 0.,
+            bottom_drop: 0.,
+            latch: false,
             faces: [120., 60., 120., 60.],
             height: 160.,
             top: End::Tuck,
@@ -150,6 +165,51 @@ impl Panel<'_> {
         }
     }
 
+    // Profile from the lid towards the free corner. Only one cut is drawn
+    // along a shared side when the ear sits flush against the lid.
+    fn ear(&mut self, i: usize, central: bool, c: &Carton, h: f64) {
+        let w = self.width;
+        let mirror = (i == 3) != central;
+        let shared = c.gap == 0. && (central || i == 1);
+        let gap = c.gap.min(w * 0.25);
+        let mut path = vec![];
+        if !shared {
+            path.push((0., 0.));
+            if gap > 0. {
+                path.push((gap, 0.));
+            }
+        }
+        path.push((gap, h));
+        let profile: &[(f64, f64)] = match c.ear {
+            0 => &[
+                (0.66, 1.),
+                (0.71, 0.985),
+                (0.75, 0.94),
+                (0.88, 0.34),
+                (0.98, 0.20),
+            ],
+            1 => &[(0.78, 1.)],
+            2 => &[(0.97, 1.)],
+            3 => &[
+                (0.54, 1.),
+                (0.64, 0.97),
+                (0.72, 0.90),
+                (0.78, 0.79),
+                (0.94, 0.21),
+            ],
+            4 => &[(0.70, 1.), (0.97, 0.73)],
+            _ => &[(0.74, 1.), (0.74, 0.48), (0.96, 0.48)],
+        };
+        path.extend(profile.iter().map(|(x, y)| (x * w, y * h)));
+        path.push((w, 0.));
+        if mirror {
+            for p in &mut path {
+                p.0 = w - p.0;
+            }
+        }
+        self.cut(&path);
+    }
+
     fn closure(&mut self, i: usize, end: End, central: bool, c: &Carton) {
         let w = self.width;
         let l = c.faces[0].min(c.faces[2]);
@@ -159,25 +219,45 @@ impl Panel<'_> {
             self.cut(&[(0., 0.), (w, 0.)]);
             return;
         }
-        self.fold(0., 0., w, 0.);
+        if end == End::Tuck && !main {
+            let gap = c.gap.min(w * 0.25);
+            if (i == 3) != central {
+                self.fold(0., 0., w - gap, 0.);
+            } else {
+                self.fold(gap, 0., w, 0.);
+            }
+        } else {
+            self.fold(0., 0., w, 0.);
+        }
         match end {
             End::Open => unreachable!(),
             End::Tuck if main => {
-                self.cut(&[(0., 0.), (0., d)]);
-                self.fold(0., d, w, d);
-                self.tongue(0., w, d, c.tongue, c.round);
-                self.cut(&[(w, d), (w, 0.)]);
-            }
-            End::Tuck => {
-                let h = (d * 0.7).min(l * 0.47);
-                let mut path = [(0., 0.), (c.gap, h), (w * 0.78, h), (w, 0.)];
-                if (i == 3) != central {
-                    for p in &mut path {
-                        p.0 = w - p.0;
+                let drop = c.drop_for(self.sign);
+                let shared = if c.gap == 0. {
+                    (d * 0.7).min(l * 0.47) - drop
+                } else {
+                    0.
+                };
+                // Split the edge at the tip of a flush ear for the planar graph.
+                for (x, adjacent) in [(0., central), (w, true)] {
+                    if shared > 0. && adjacent {
+                        self.cut(&[(x, 0.), (x, shared), (x, d)]);
+                    } else {
+                        self.cut(&[(x, 0.), (x, d)]);
                     }
                 }
-                self.cut(&path);
+                if c.latch && self.sign > 0. {
+                    let a = (w * 0.1).min(9.);
+                    let depth = (d * 0.06).min(2.);
+                    self.cut(&[(0., d), (a, d), (a, d - depth)]);
+                    self.fold(a, d, w - a, d);
+                    self.cut(&[(w, d), (w - a, d), (w - a, d - depth)]);
+                } else {
+                    self.fold(0., d, w, d);
+                }
+                self.tongue(0., w, d, c.tongue, c.round);
             }
+            End::Tuck => self.ear(i, central, c, (d * 0.7).min(l * 0.47)),
             End::Seal => {
                 let h = if main {
                     d * 0.65
@@ -213,9 +293,28 @@ impl Panel<'_> {
 }
 
 impl Carton {
+    fn drop_for(&self, sign: f64) -> f64 {
+        let raw = if sign > 0. {
+            if self.top == End::Tuck {
+                self.top_drop
+            } else {
+                0.
+            }
+        } else if matches!(self.base, End::Snap | End::Tuck) {
+            self.bottom_drop
+        } else {
+            0.
+        };
+        let limit = self.faces.iter().copied().fold(self.height, f64::min) * 0.20;
+        raw.clamp(0., limit)
+    }
+
     fn document(&self) -> Document {
         let mut doc = Document::new();
         let h = self.height;
+        doc.carton = Some(*self);
+        let bot = self.drop_for(-1.);
+        let top = h - self.drop_for(1.);
         let g = self.glue;
         let b = self.bevel;
         let s = self.inset;
@@ -234,11 +333,22 @@ impl Carton {
         let mut x = 0.;
         for (i, width) in self.faces.into_iter().enumerate() {
             if i > 0 {
-                doc.add_segment(Vec2::new(x, 0.), Vec2::new(x, h), Fold, None, None);
+                doc.add_segment(Vec2::new(x, bot), Vec2::new(x, top), Fold, None, None);
+                if bot > 0. {
+                    doc.add_segment(Vec2::new(x, 0.), Vec2::new(x, bot), Cut, None, None);
+                }
+                if top < h {
+                    doc.add_segment(Vec2::new(x, top), Vec2::new(x, h), Cut, None, None);
+                }
             }
             for (y, sign, end, central) in [
-                (h, 1., self.top, self.central),
-                (0., -1., self.base, self.base_central),
+                (if i % 2 == 1 { top } else { h }, 1., self.top, self.central),
+                (
+                    if i % 2 == 1 { bot } else { 0. },
+                    -1.,
+                    self.base,
+                    self.base_central,
+                ),
             ] {
                 Panel {
                     doc: &mut doc,
@@ -250,7 +360,7 @@ impl Carton {
             }
             x += width;
         }
-        doc.add_segment(Vec2::new(x, 0.), Vec2::new(x, h), Cut, None, None);
+        doc.add_segment(Vec2::new(x, bot), Vec2::new(x, top), Cut, None, None);
         doc
     }
 }
@@ -269,7 +379,7 @@ fn preview(ui: &Ui, rect: Rect, c: Carton, dimensions: bool) {
         bounds.extend_with(xy(seg.p2));
     }
     let area = rect.shrink2(if dimensions {
-        vec2(54., 28.)
+        vec2(80., 32.)
     } else {
         vec2(6., 5.)
     });
@@ -292,21 +402,21 @@ fn preview(ui: &Ui, rect: Rect, c: Carton, dimensions: bool) {
             let mut at = screen(Vec2::new(x + w / 2., c.height));
             at.y = area.center().y - bounds.height() * scale * 0.5 - 14.;
             let half = w as f32 * scale * 0.5;
-            if half > 37. {
+            if half > 46. {
                 for sign in [-1., 1.] {
                     painter.arrow(
-                        at + vec2(sign * 29., 0.),
-                        vec2(sign * (half - 30.), 0.),
+                        at + vec2(sign * 37., 0.),
+                        vec2(sign * (half - 38.), 0.),
                         (1., GREEN),
                     );
                 }
             }
-            if at.x - last > 50. {
+            if at.x - last > 63. {
                 painter.text(
                     at,
                     egui::Align2::CENTER_CENTER,
                     format!("{w:.1}"),
-                    egui::FontId::monospace(13.),
+                    egui::FontId::monospace(17.),
                     GREEN,
                 );
                 last = at.x;
@@ -317,7 +427,7 @@ fn preview(ui: &Ui, rect: Rect, c: Carton, dimensions: bool) {
             screen(Vec2::new(x, c.height / 2.)) + vec2(6., 0.),
             egui::Align2::LEFT_CENTER,
             format!("{:.1}", c.height),
-            egui::FontId::monospace(13.),
+            egui::FontId::monospace(17.),
             GREEN,
         );
     }
@@ -352,22 +462,255 @@ fn choice(ui: &mut Ui, w: f32, label: &str, c: Carton, selected: bool) -> bool {
     response.clicked()
 }
 
-fn mm(ui: &mut Ui, label: &str, v: &mut f64, min: f64, max: f64) -> bool {
-    ui.label(label);
-    ui.add(
-        egui::DragValue::new(v)
-            .speed(0.1)
-            .range(min..=max)
-            .fixed_decimals(2)
-            .custom_parser(|s| {
-                s.trim()
+#[derive(Default)]
+struct Fields {
+    active_step: Option<usize>,
+    ids: Vec<egui::Id>,
+    text: std::collections::HashMap<egui::Id, String>,
+    select: Option<egui::Id>,
+    first: bool,
+    invalid: bool,
+}
+
+impl Fields {
+    fn begin(&mut self, ui: &Ui, step: usize) {
+        self.first = self.active_step != Some(step);
+        if self.first {
+            self.select = None;
+            self.active_step = Some(step);
+            self.text.clear();
+        } else if let Some(i) = self
+            .ids
+            .iter()
+            .position(|id| ui.memory(|m| m.has_focus(*id)))
+        {
+            let backwards = ui.input(|i| i.modifiers.shift);
+            if ui.input_mut(|i| {
+                i.consume_key(
+                    if backwards {
+                        egui::Modifiers::SHIFT
+                    } else {
+                        egui::Modifiers::NONE
+                    },
+                    egui::Key::Tab,
+                )
+            }) {
+                let n = self.ids.len();
+                let next = self.ids[(i + if backwards { n - 1 } else { 1 }) % n];
+                self.select = Some(next);
+            }
+        }
+        self.ids.clear();
+        self.invalid = false;
+    }
+
+    fn mm(&mut self, ui: &mut Ui, label: &str, value: &mut f64, min: f64, max: f64) -> bool {
+        let id = ui.make_persistent_id(("carton_mm", self.active_step, label));
+        self.ids.push(id);
+        let before = *value;
+        let editing = ui.memory(|m| m.has_focus(id));
+        let buffer = self
+            .text
+            .entry(id)
+            .or_insert_with(|| format!("{before:.2}"));
+        if !editing {
+            *buffer = format!("{before:.2}");
+        }
+        let focus = self.first || self.select == Some(id);
+        if focus {
+            self.first = false;
+            self.select = None;
+        }
+        ui.vertical(|ui| {
+            ui.set_width(136.);
+            ui.label(egui::RichText::new(label).size(13.).strong());
+            let mut out = egui::TextEdit::singleline(buffer)
+                .id(id)
+                .lock_focus(true)
+                .font(egui::FontId::monospace(23.))
+                .desired_width(116.)
+                .margin(egui::Margin::symmetric(8, 6))
+                .show(ui);
+            if focus {
+                out.response.request_focus();
+            }
+            if focus || out.response.clicked() || out.response.gained_focus() {
+                out.state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        egui::text::CCursor::new(buffer.chars().count()),
+                    )));
+                out.state.store(ui.ctx(), id);
+            }
+            if out.response.changed() || out.response.has_focus() || out.response.lost_focus() {
+                if let Some(n) = buffer
+                    .trim()
                     .replace(',', ".")
                     .parse::<f64>()
                     .ok()
-                    .filter(|v| v.is_finite())
-            }),
-    )
-    .changed()
+                    .filter(|n| n.is_finite() && (min..=max).contains(n))
+                {
+                    *value = n;
+                } else {
+                    self.invalid = true;
+                    ui.colored_label(RED, format!("{min} – {max:.2} mm"));
+                }
+            }
+        });
+        *value != before
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Relief {
+    Top,
+    Side,
+    Base,
+}
+
+fn separation(ui: &mut Ui, fields: &mut Fields, kind: Relief, amount: &mut f64, max: f64) {
+    let label = match kind {
+        Relief::Top => "Retranqueo superior",
+        Relief::Side => "Holgura lateral",
+        Relief::Base => "Retranqueo inferior",
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.add_sized(
+            [144., 54.],
+            egui::Label::new(egui::RichText::new(label).strong()),
+        );
+        for (split, title) in [(false, "Alineada"), (true, "Con separación")] {
+            let (r, response) = ui.allocate_exact_size(vec2(190., 54.), egui::Sense::click());
+            if response.clicked() {
+                if !split {
+                    *amount = 0.;
+                } else if *amount == 0. {
+                    *amount = max.min(1.);
+                }
+            }
+            let active = split == (*amount > 0.);
+            let p = ui.painter();
+            p.rect_filled(
+                r,
+                7.,
+                if active {
+                    Color32::from_rgb(12, 53, 56)
+                } else {
+                    BG
+                },
+            );
+            let accent = if active {
+                GREEN
+            } else if response.hovered() {
+                BLUE
+            } else {
+                Color32::from_rgb(63, 82, 103)
+            };
+            p.rect_stroke(
+                r,
+                7.,
+                (if active { 2. } else { 1. }, accent),
+                egui::StrokeKind::Inside,
+            );
+            let dir = if kind == Relief::Base { -1. } else { 1. };
+            let pt = |x: f32, y: f32| r.left_center() + vec2(38. + x, dir * (y + 6.));
+            let dy = if split && kind != Relief::Side {
+                8.
+            } else {
+                0.
+            };
+            let dx = if split && kind == Relief::Side {
+                9.
+            } else {
+                0.
+            };
+            p.line_segment([pt(-28., 0.), pt(0., 0.)], (2., RED));
+            p.line_segment([pt(dx, dy), pt(28., dy)], (2., RED));
+            p.line_segment([pt(0., dy), pt(0., -23.)], (1.6, BLUE));
+            p.line_segment([pt(0., dy), pt(0., 14.)], (1.5, RED));
+            if dx > 0. {
+                p.line_segment([pt(0., 0.), pt(dx, 0.)], (1.6, BLUE));
+                p.line_segment([pt(dx, 0.), pt(dx, -16.)], (1.6, BLUE));
+            }
+            p.line_segment([pt(dx, -16.), pt(25., -16.)], (1.6, BLUE));
+            p.text(
+                r.left_center() + vec2(78., 0.),
+                egui::Align2::LEFT_CENTER,
+                title,
+                egui::FontId::proportional(13.),
+                if active { GREEN } else { Color32::WHITE },
+            );
+        }
+        if *amount > 0. {
+            ui.push_id(label, |ui| {
+                fields.mm(ui, "Distancia (mm)", amount, 0.3, max);
+            });
+        }
+    });
+}
+
+fn ear_card(ui: &mut Ui, width: f32, c: &mut Carton, index: usize) {
+    let (r, response) = ui.allocate_exact_size(vec2(width, 86.), egui::Sense::click());
+    if response.clicked() {
+        c.ear = index;
+    }
+    let active = c.ear == index;
+    let color = if active {
+        GREEN
+    } else if response.hovered() {
+        BLUE
+    } else {
+        Color32::from_rgb(63, 82, 103)
+    };
+    let p = ui.painter();
+    p.rect_filled(
+        r,
+        8.,
+        if active {
+            Color32::from_rgb(12, 53, 56)
+        } else {
+            BG
+        },
+    );
+    p.rect_stroke(
+        r,
+        8.,
+        (if active { 2. } else { 1. }, color),
+        egui::StrokeKind::Inside,
+    );
+    let mut doc = Document::new();
+    Panel {
+        doc: &mut doc,
+        width: 58.,
+        origin: Vec2::ZERO,
+        sign: 1.,
+    }
+    .ear(
+        3,
+        false,
+        &Carton {
+            ear: index,
+            gap: 1.,
+            ..*c
+        },
+        48.,
+    );
+    let at = |v: Vec2| r.center() + vec2(v.x as f32 - 29., 14. - v.y as f32);
+    for seg in doc.segments {
+        p.line_segment(
+            [at(seg.p1), at(seg.p2)],
+            (1.7, if active { GREEN } else { BLUE }),
+        );
+    }
+    p.line_segment([at(Vec2::ZERO), at(Vec2::new(58., 0.))], (1.5, RED));
+    p.text(
+        r.center_bottom() - vec2(0., 13.),
+        egui::Align2::CENTER_CENTER,
+        format!("Estilo {}", index + 1),
+        egui::FontId::proportional(14.),
+        if active { GREEN } else { Color32::WHITE },
+    );
 }
 
 #[derive(Default)]
@@ -375,13 +718,17 @@ pub struct Wizard {
     pub open: bool,
     step: usize,
     carton: Carton,
+    fields: Fields,
+    editing: Option<Layout>,
+    error: Option<String>,
 }
-const STEPS: [&str; 7] = [
+const STEPS: [&str; 8] = [
     "Medidas",
     "Caras",
     "Tapa",
     "Posición",
     "Fondo",
+    "Orejas",
     "Detalles",
     "Pegado",
 ];
@@ -390,9 +737,75 @@ impl Wizard {
     pub fn start(&mut self) {
         self.open = true;
         self.step = 0;
+        self.fields = Fields::default();
+        if self.editing.take().is_some() {
+            self.carton = Carton::default();
+        }
+        self.carton.imported_top = false;
+        self.carton.imported_base = false;
+        self.error = None;
     }
+
+    pub fn editing(&self) -> bool {
+        self.editing.is_some()
+    }
+
+    pub fn apply(&mut self, doc: &mut Document) -> bool {
+        let Some(layout) = self.editing else {
+            return false;
+        };
+        match layout.apply(doc, self.carton) {
+            Ok(()) => {
+                self.open = false;
+                true
+            }
+            Err(message) => {
+                self.error = Some(message);
+                false
+            }
+        }
+    }
+
+    pub fn part_cards(&mut self, ui: &mut Ui, doc: &Document) -> bool {
+        let Some(layout) = Layout::detect(doc) else {
+            return false;
+        };
+        let c = layout.params;
+        let width = ui.available_width();
+        for (step, label) in [
+            (2, "Tapa y pestillo"),
+            (4, "Tipos de fondo"),
+            (5, "Orejas y retranqueos"),
+        ] {
+            if step == 5 && c.top != End::Tuck && c.base != End::Tuck {
+                continue;
+            }
+            let mut sample = c;
+            sample.height = sample.faces[1].min(sample.faces[3]) * 0.7;
+            if step == 4 || (step == 5 && c.top != End::Tuck) {
+                sample.top = End::Open;
+            } else {
+                sample.base = End::Open;
+            }
+            if choice(ui, width, label, sample, false) {
+                self.start();
+                self.carton = c;
+                self.editing = Some(layout);
+                self.step = step;
+            }
+            ui.add_space(6.);
+        }
+        true
+    }
+
     fn controls(&mut self, ui: &mut Ui) {
+        self.fields.begin(ui, self.step);
         let c = &mut self.carton;
+        let max_gap = (c.faces[1].min(c.faces[3]) * 0.25).min(5.);
+        c.gap = c.gap.min(max_gap);
+        let max_drop = c.faces.iter().copied().fold(c.height, f64::min) * 0.20;
+        c.top_drop = c.top_drop.min(max_drop);
+        c.bottom_drop = c.bottom_drop.min(max_drop);
         let sample = Carton {
             height: 55.,
             top: End::Open,
@@ -404,13 +817,13 @@ impl Wizard {
             0 => {
                 ui.strong("Dimensiones internas en mm");
                 ui.horizontal_wrapped(|ui| {
-                    if mm(ui, "Largo", &mut c.faces[0], 10., 5000.) {
+                    if self.fields.mm(ui, "Largo", &mut c.faces[0], 10., 5000.) {
                         c.faces[2] = c.faces[0];
                     }
-                    if mm(ui, "Ancho", &mut c.faces[1], 10., 5000.) {
+                    if self.fields.mm(ui, "Ancho", &mut c.faces[1], 10., 5000.) {
                         c.faces[3] = c.faces[1];
                     }
-                    if mm(ui, "Alto", &mut c.height, 10., 5000.) {
+                    if self.fields.mm(ui, "Alto", &mut c.height, 10., 5000.) {
                         c.inset = c.inset.min(c.height * 0.2);
                         c.bevel = c.bevel.min(c.height * 0.25);
                     }
@@ -424,7 +837,7 @@ impl Wizard {
                         .into_iter()
                         .zip(&mut c.faces)
                     {
-                        mm(ui, label, w, 10., 5000.);
+                        self.fields.mm(ui, label, w, 10., 5000.);
                     }
                 });
                 if ui.button("Igualar caras opuestas").clicked() {
@@ -473,8 +886,15 @@ impl Wizard {
                         }
                     }
                 });
+                if top && c.top == End::Tuck {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong("Cierre");
+                        ui.selectable_value(&mut c.latch, false, "Lengüeta simple");
+                        ui.selectable_value(&mut c.latch, true, "Pestillo de seguridad");
+                    });
+                }
                 if !top && c.base == End::Tuck {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label("Solapa inferior");
                         ui.selectable_value(&mut c.base_central, false, "Izquierda · cara 1");
                         ui.selectable_value(&mut c.base_central, true, "Central · cara 3");
@@ -504,11 +924,35 @@ impl Wizard {
                 });
             }
             5 => {
+                ui.strong("Perfil de las orejas");
+                let cols = if width < 530. { 3 } else { 6 };
+                let card_w = ((width + ui.spacing().item_spacing.x) / cols as f32
+                    - ui.spacing().item_spacing.x)
+                    .floor();
+                ui.horizontal_wrapped(|ui| {
+                    for i in 0..6 {
+                        ear_card(ui, card_w, c, i);
+                    }
+                });
+                if c.top == End::Tuck {
+                    separation(ui, &mut self.fields, Relief::Top, &mut c.top_drop, max_drop);
+                }
+                separation(ui, &mut self.fields, Relief::Side, &mut c.gap, max_gap);
+            }
+            6 => {
+                if matches!(c.base, End::Snap | End::Tuck) {
+                    separation(
+                        ui,
+                        &mut self.fields,
+                        Relief::Base,
+                        &mut c.bottom_drop,
+                        max_drop,
+                    );
+                }
                 if c.top == End::Tuck || c.base == End::Tuck {
                     ui.horizontal_wrapped(|ui| {
-                        mm(ui, "Lengüeta (mm)", &mut c.tongue, 2., 150.);
-                        ui.checkbox(&mut c.round, "Con radio");
-                        mm(ui, "Separación lateral (mm)", &mut c.gap, 0.2, 5.);
+                        self.fields.mm(ui, "Lengüeta (mm)", &mut c.tongue, 2., 150.);
+                        ui.toggle_value(&mut c.round, "Con radio");
                     });
                 }
                 if c.base == End::Snap {
@@ -530,11 +974,11 @@ impl Wizard {
                         }
                     });
                     ui.horizontal_wrapped(|ui| {
-                        ui.checkbox(&mut c.reinforced, "Reforzado");
-                        ui.checkbox(&mut c.round_lock, "Con radio");
-                        ui.checkbox(&mut c.angled, "Ventana angular");
-                        ui.checkbox(&mut c.short, "Solapas cortas");
-                        ui.checkbox(&mut c.straight, "Gancho recto");
+                        ui.toggle_value(&mut c.reinforced, "Reforzado");
+                        ui.toggle_value(&mut c.round_lock, "Con radio");
+                        ui.toggle_value(&mut c.angled, "Ventana angular");
+                        ui.toggle_value(&mut c.short, "Solapas cortas");
+                        ui.toggle_value(&mut c.straight, "Gancho recto");
                     });
                 } else if c.base == End::Auto {
                     ui.label("Fondo automático con dos alas para encolar y hendidos a 45°.");
@@ -543,12 +987,14 @@ impl Wizard {
             _ => {
                 ui.strong("Pestaña de pegado lateral en mm");
                 ui.horizontal_wrapped(|ui| {
-                    mm(ui, "Ancho", &mut c.glue, 2., 100.);
-                    mm(ui, "Separación", &mut c.inset, 0., c.height * 0.2);
+                    self.fields.mm(ui, "Ancho", &mut c.glue, 2., 100.);
+                    self.fields
+                        .mm(ui, "Separación", &mut c.inset, 0., c.height * 0.2);
                     if c.inset < 0.05 {
                         c.inset = 0.;
                     }
-                    mm(ui, "Chaflán", &mut c.bevel, 0., c.height * 0.25);
+                    self.fields
+                        .mm(ui, "Chaflán", &mut c.bevel, 0., c.height * 0.25);
                 });
                 if c.faces[0] != c.faces[2] || c.faces[1] != c.faces[3] {
                     ui.label("Caras opuestas distintas. Comprueba el encaje antes de cortar.");
@@ -561,9 +1007,13 @@ impl Wizard {
     }
 
     fn visible(&self, i: usize) -> bool {
+        if self.editing.is_some() && !(2..=6).contains(&i) {
+            return false;
+        }
         match i {
             3 => self.carton.top == End::Tuck,
-            5 => {
+            5 => self.carton.top == End::Tuck || self.carton.base == End::Tuck,
+            6 => {
                 self.carton.top == End::Tuck
                     || matches!(self.carton.base, End::Tuck | End::Snap | End::Auto)
             }
@@ -577,36 +1027,83 @@ impl Wizard {
         }
         let size = ctx.screen_rect().size();
         let mut result = None;
-        let response = egui::Modal::new("carton_wizard".into()).show(ctx, |ui| {
-            ui.set_width((size.x - 60.).clamp(340., 840.));
-            ui.heading("Crear estuche");
+        let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter))
+            && self
+                .fields
+                .ids
+                .iter()
+                .any(|id| ctx.memory(|m| m.has_focus(*id)));
+        let modal = egui::Modal::new("carton_wizard".into());
+        let response = modal.show(ctx, |ui| {
+            ui.set_width((size.x - 64.).clamp(340., 926.));
+            ui.spacing_mut().item_spacing = vec2(10., 8.);
+            ui.spacing_mut().button_padding = vec2(10., 6.);
+            ui.visuals_mut().selection.bg_fill = Color32::from_rgb(12, 110, 142);
+            ui.horizontal_wrapped(|ui| {
+                let (icon, _) = ui.allocate_exact_size(vec2(36., 34.), egui::Sense::hover());
+                crate::icons::draw_category_icon(
+                    ui.painter(),
+                    icon,
+                    crate::templates::CatalogCategory::Estuches,
+                    BLUE,
+                );
+                ui.heading(
+                    egui::RichText::new(if self.editing.is_some() {
+                        "Editar estuche"
+                    } else {
+                        "Crear estuche"
+                    })
+                    .size(23.)
+                    .strong(),
+                );
+                ui.weak("mm   ·   Tab para cambiar de campo   ·   Enter para confirmar");
+            });
             ui.horizontal_wrapped(|ui| {
                 for (i, name) in STEPS.iter().enumerate() {
-                    if self.visible(i) && ui.selectable_label(i == self.step, *name).clicked() {
+                    if self.visible(i)
+                        && ui
+                            .selectable_label(
+                                i == self.step,
+                                egui::RichText::new(*name).size(14.).strong(),
+                            )
+                            .clicked()
+                    {
                         self.step = i;
                     }
                 }
             });
-            ui.separator();
+            let steps: Vec<_> = (0..STEPS.len()).filter(|&i| self.visible(i)).collect();
+            let done = steps.iter().filter(|&&i| i <= self.step).count();
+            ui.add(
+                egui::ProgressBar::new(done as f32 / steps.len() as f32)
+                    .fill(GREEN)
+                    .desired_height(3.),
+            );
             egui::ScrollArea::vertical()
-                .max_height((size.y - 190.).max(150.))
+                .max_height((size.y - 236.).max(150.))
                 .show(ui, |ui| {
                     self.controls(ui);
                     ui.add_space(8.);
                     let mut model = self.carton;
-                    if self.step < 2 {
+                    if self.step < 2 && self.editing.is_none() {
                         model.top = End::Open;
                     }
-                    if self.step < 4 {
+                    if self.step < 4 && self.editing.is_none() {
                         model.base = End::Open;
                     }
                     let (r, _) = ui.allocate_exact_size(
-                        vec2(ui.available_width(), (size.y - 410.).clamp(158., 370.)),
+                        vec2(ui.available_width(), (size.y - 495.).clamp(158., 370.)),
                         egui::Sense::hover(),
                     );
                     ui.painter().rect_filled(r, 7., BG);
                     preview(ui, r, model, true);
                 });
+            if self.editing.is_some() && (self.carton.imported_top || self.carton.imported_base) {
+                ui.label("Vista aproximada. Se sustituirá el cierre importado que modifiques.");
+            }
+            if let Some(error) = &self.error {
+                ui.colored_label(RED, error);
+            }
             ui.separator();
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(BLUE, "━ Corte");
@@ -614,30 +1111,37 @@ impl Wizard {
                 if ui.button("Cancelar").clicked() {
                     self.open = false;
                 }
+                let prev = (0..self.step).rev().find(|&i| self.visible(i));
+                let next = (self.step + 1..STEPS.len()).find(|&i| self.visible(i));
                 if ui
-                    .add_enabled(self.step > 0, egui::Button::new("Atrás"))
+                    .add_enabled(prev.is_some(), egui::Button::new("Atrás"))
                     .clicked()
                 {
-                    self.step = (0..self.step).rev().find(|&i| self.visible(i)).unwrap_or(0);
-                }
-                let last = self.step == STEPS.len() - 1;
-                if ui
-                    .button(
-                        egui::RichText::new(if last {
-                            "Crear estuche"
-                        } else {
-                            "Siguiente →"
-                        })
-                        .strong(),
-                    )
-                    .clicked()
-                {
-                    if last {
-                        result = Some(self.carton.document());
+                    self.step = prev.unwrap();
+                } else {
+                    let edit = self.editing.is_some();
+                    let primary = if edit {
+                        "Aplicar cambios"
+                    } else if next.is_none() {
+                        "Crear estuche"
                     } else {
-                        self.step = (self.step + 1..STEPS.len())
-                            .find(|&i| self.visible(i))
-                            .unwrap();
+                        "Siguiente →"
+                    };
+                    let confirm = ui
+                        .add_enabled(
+                            !self.fields.invalid,
+                            egui::Button::new(
+                                egui::RichText::new(primary).size(15.).strong().color(BG),
+                            )
+                            .fill(GREEN),
+                        )
+                        .clicked();
+                    if !self.fields.invalid && (confirm || enter) {
+                        if edit || next.is_none() {
+                            result = Some(self.carton.document());
+                        } else if let Some(step) = next {
+                            self.step = step;
+                        }
                     }
                 }
             });
@@ -729,6 +1233,144 @@ mod tests {
             assert_eq!(hinge.p1.x, if central { 340. } else { 0. });
             assert_eq!(hinge.p2.x, if central { 511.5 } else { 170. });
         }
+    }
+
+    #[test]
+    fn ear_styles_setbacks_and_shared_cut() {
+        for central in [true, false] {
+            for gap in [0., 1.5] {
+                for drop in [0., 1.5] {
+                    let mut paths = Vec::new();
+                    for ear in 0..6 {
+                        let c = Carton {
+                            ear,
+                            central,
+                            gap,
+                            top_drop: drop,
+                            bottom_drop: drop,
+                            ..Default::default()
+                        };
+                        let doc = c.document();
+                        assert!(doc.segments.iter().any(|s| s.kind == Fold
+                            && s.p1
+                                == Vec2::new(
+                                    if central { 120. } else { 120. + gap },
+                                    160. - drop
+                                )
+                            && s.p2
+                                == Vec2::new(
+                                    if central { 180. - gap } else { 180. },
+                                    160. - drop
+                                )));
+                        assert!(doc.segments.iter().any(|s| s.kind == Fold
+                            && s.p1 == Vec2::new(120., drop)
+                            && s.p2 == Vec2::new(180., drop)));
+                        let mut graph = PlanarGraph::default();
+                        graph.ensure_updated(&doc, None);
+                        assert_eq!(graph.solid_face_count(), 13, "{central} {gap} {drop} {ear}");
+                        assert_eq!(graph.hinges.len(), 12);
+                        assert!(!paths.contains(&doc.segments));
+                        paths.push(doc.segments);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn change_closure_preserves_manual_work_and_history() {
+        let c = Carton {
+            faces: [170., 170., 170., 170.],
+            latch: true,
+            ..Default::default()
+        };
+        let mut doc = c.document();
+        doc.add_segment(Vec2::new(10., 10.), Vec2::new(25., 10.), Cut, None, None);
+        let last = doc.segments.last().unwrap().clone();
+        let original = doc.snapshot();
+        let next = Carton {
+            base: End::Auto,
+            top_drop: 2.,
+            ear: 5,
+            ..c
+        };
+        Layout::detect(&doc).unwrap().apply(&mut doc, next).unwrap();
+        assert!(doc.segments.contains(&last));
+        for seg in next.document().segments {
+            assert!(doc
+                .segments
+                .iter()
+                .any(|e| e.kind == seg.kind && e.p1 == seg.p1 && e.p2 == seg.p2));
+        }
+        assert_eq!(doc.segments.len(), next.document().segments.len() + 1);
+        assert!(doc.undo());
+        assert_eq!(original, doc.snapshot());
+        assert!(doc.redo());
+        let saved = serde_json::to_string(&doc).unwrap();
+        let reopened: Document = serde_json::from_str(&saved).unwrap();
+        assert_eq!(Layout::detect(&reopened).unwrap().params, next);
+    }
+
+    #[test]
+    fn legacy_tuck_is_not_a_tray_or_b1() {
+        use crate::parts::PartKind;
+        use crate::templates::*;
+        assert!(!PartKind::CARTON.contains(&PartKind::Handle));
+        assert!(!PartKind::CARTON.contains(&PartKind::SideLocks));
+        assert!(Layout::detect(&generate_tray(&TrayParams::default())).is_none());
+        assert!(Layout::detect(&generate_b1_sin_retranqueos(50., 110., 180.)).is_none());
+        let mut doc = generate_tuck_box(&TuckBoxParams::default());
+        let layout = Layout::detect(&doc).unwrap();
+        layout
+            .apply(
+                &mut doc,
+                Carton {
+                    base: End::Auto,
+                    ..layout.params
+                },
+            )
+            .unwrap();
+        let mut graph = PlanarGraph::default();
+        graph.ensure_updated(&doc, None);
+        assert_eq!(graph.solid_face_count(), 15);
+    }
+
+    #[test]
+    fn tab_selects_whole_number_and_enter_confirms() {
+        use egui::{Event, Key};
+        let ctx = egui::Context::default();
+        let mut wizard = Wizard::default();
+        wizard.start();
+        let key = |key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        for events in [
+            vec![],
+            vec![],
+            vec![Event::Text("171,5".into())],
+            vec![key(Key::Tab)],
+            vec![Event::Text("68".into())],
+            vec![key(Key::Tab)],
+            vec![Event::Text("215".into())],
+            vec![key(Key::Enter)],
+        ] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    wizard.show(ctx);
+                },
+            );
+        }
+        assert_eq!(wizard.carton.faces, [171.5, 68., 171.5, 68.]);
+        assert_eq!(wizard.carton.height, 215.);
+        assert_eq!(wizard.step, 1);
     }
 
     #[test]
