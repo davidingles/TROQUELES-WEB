@@ -1431,3 +1431,97 @@ pub fn draw_texture_card_icon(painter: &Painter, rect: Rect, col: Color32) {
     let m1 = Pos2::new(frame.max.x - 2.0, frame.center().y - 2.0);
     painter.line_segment([m0, m1], Stroke::new(2.6_f32, Color32::from_rgb(0xf5, 0x9e, 0x0b)));
 }
+
+/// Dimension sub-tool icon: Point-to-point (diagonal free measurement between two points).
+pub fn draw_dim_p2p_icon(painter: &Painter, rect: Rect, col: Color32) {
+    let c = rect.center();
+    let r = (rect.width().min(rect.height()) * 0.40).max(5.0);
+    let s = Stroke::new(1.5_f32, col);
+    let thin = Stroke::new(1.1_f32, col);
+    let a = Pos2::new(c.x - r * 0.85, c.y + r * 0.80);
+    let b = Pos2::new(c.x + r * 0.85, c.y - r * 0.80);
+    painter.line_segment([a, b], s);
+    // Small perpendicular extension ticks
+    let t = r * 0.30;
+    painter.line_segment([Pos2::new(a.x - t, a.y - t), Pos2::new(a.x + t, a.y + t)], thin);
+    painter.line_segment([Pos2::new(b.x - t, b.y - t), Pos2::new(b.x + t, b.y + t)], thin);
+    painter.circle_filled(a, 2.1, col);
+    painter.circle_filled(b, 2.1, col);
+}
+
+/// Dimension sub-tool icon: Horizontal X axis measurement.
+pub fn draw_dim_x_icon(painter: &Painter, rect: Rect, col: Color32) {
+    let c = rect.center();
+    let r = (rect.width().min(rect.height()) * 0.42).max(5.0);
+    let s = Stroke::new(1.5_f32, col);
+    let thin = Stroke::new(1.2_f32, col);
+    let y = c.y + r * 0.58;
+    let x0 = c.x - r * 0.92;
+    let x1 = c.x + r * 0.92;
+    painter.line_segment([Pos2::new(x0, y), Pos2::new(x1, y)], s);
+    // Left and right arrowheads
+    let ah = r * 0.30;
+    painter.line_segment([Pos2::new(x0, y), Pos2::new(x0 + ah, y - ah * 0.75)], thin);
+    painter.line_segment([Pos2::new(x0, y), Pos2::new(x0 + ah, y + ah * 0.75)], thin);
+    painter.line_segment([Pos2::new(x1, y), Pos2::new(x1 - ah, y - ah * 0.75)], thin);
+    painter.line_segment([Pos2::new(x1, y), Pos2::new(x1 - ah, y + ah * 0.75)], thin);
+    // Bold "X" above
+    let font = egui::FontId::proportional((r * 1.25).clamp(9.0, 12.0));
+    painter.text(
+        Pos2::new(c.x, c.y - r * 0.28),
+        egui::Align2::CENTER_CENTER,
+        "X",
+        font,
+        col,
+    );
+}
+
+/// Dimension sub-tool icon: Vertical Y axis measurement.
+pub fn draw_dim_y_icon(painter: &Painter, rect: Rect, col: Color32) {
+    let c = rect.center();
+    let r = (rect.width().min(rect.height()) * 0.42).max(5.0);
+    let s = Stroke::new(1.5_f32, col);
+    let thin = Stroke::new(1.2_f32, col);
+    let x = c.x - r * 0.52;
+    let y0 = c.y - r * 0.92;
+    let y1 = c.y + r * 0.92;
+    painter.line_segment([Pos2::new(x, y0), Pos2::new(x, y1)], s);
+    // Top and bottom arrowheads
+    let ah = r * 0.30;
+    painter.line_segment([Pos2::new(x, y0), Pos2::new(x - ah * 0.75, y0 + ah)], thin);
+    painter.line_segment([Pos2::new(x, y0), Pos2::new(x + ah * 0.75, y0 + ah)], thin);
+    painter.line_segment([Pos2::new(x, y1), Pos2::new(x - ah * 0.75, y1 - ah)], thin);
+    painter.line_segment([Pos2::new(x, y1), Pos2::new(x + ah * 0.75, y1 - ah)], thin);
+    // Bold "Y" to the right
+    let font = egui::FontId::proportional((r * 1.25).clamp(9.0, 12.0));
+    painter.text(
+        Pos2::new(c.x + r * 0.36, c.y),
+        egui::Align2::CENTER_CENTER,
+        "Y",
+        font,
+        col,
+    );
+}
+
+/// Dimension sub-tool icon: Multi-cotas (chain line crossing multiple parallel segments).
+pub fn draw_dim_multi_icon(painter: &Painter, rect: Rect, col: Color32) {
+    let c = rect.center();
+    let r = (rect.width().min(rect.height()) * 0.42).max(5.0);
+    let s = Stroke::new(1.5_f32, col);
+    let thin = Stroke::new(1.15_f32, col);
+    // Three parallel vertical lines
+    for dx in [-r * 0.80, 0.0, r * 0.80] {
+        painter.line_segment(
+            [Pos2::new(c.x + dx, c.y - r * 0.82), Pos2::new(c.x + dx, c.y + r * 0.82)],
+            thin,
+        );
+    }
+    // Horizontal scan/dimension line crossing all three with intersection dots
+    painter.line_segment(
+        [Pos2::new(c.x - r * 0.95, c.y), Pos2::new(c.x + r * 0.95, c.y)],
+        s,
+    );
+    for dx in [-r * 0.80, 0.0, r * 0.80] {
+        painter.circle_filled(Pos2::new(c.x + dx, c.y), 1.9, col);
+    }
+}

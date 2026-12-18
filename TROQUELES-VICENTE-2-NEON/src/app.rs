@@ -4080,12 +4080,12 @@ impl CadApp {
                     (DimMode::PointToPoint, DimAxisLock::Y) => {
                         self.dim_axis_lock = DimAxisLock::Free;
                         self.dim_mode = DimMode::OrthoVectors;
-                        self.status = "Acotar: Ortogonal vector-vector. Pulsa M para pasar a Línea paralelas.".into();
+                        self.status = "Acotar: Ortogonal vector-vector. Pulsa M para pasar a Multi-cotas.".into();
                     }
                     (DimMode::OrthoVectors, _) => {
                         self.dim_axis_lock = DimAxisLock::Free;
                         self.dim_mode = DimMode::ChainLine;
-                        self.status = "Acotar: Línea paralelas. Pulsa M para pasar a Radio.".into();
+                        self.status = "Acotar: Multi-cotas. Traza una línea H o V para acotar todas las paralelas que cruce.".into();
                     }
                     (DimMode::ChainLine, _) => {
                         self.dim_axis_lock = DimAxisLock::Free;
@@ -4213,12 +4213,16 @@ impl CadApp {
                     "Zoom 3D acercado a la zona del puntero (Z).".into()
                 };
             } else if let Some(rect) = self.last_canvas_rect {
-                let target = self.last_screen_mouse.unwrap_or_else(|| rect.center());
+                let target = ctx
+                    .input(|i| i.pointer.hover_pos())
+                    .filter(|p| rect.contains(*p))
+                    .or(self.last_screen_mouse)
+                    .unwrap_or_else(|| rect.center());
                 let factor = if shift { 1.0 / 2.15 } else { 2.15 };
-                self.cam.zoom_at(rect, target, factor);
+                self.cam.zoom_and_center_at(rect, target, factor);
                 let span_mm = ((rect.width() as f64) / self.cam.zoom.max(0.05)).round();
                 self.status = format!(
-                    "Zoom {:.0}% (~{span_mm:.0} mm visibles · Z: acercar · Shift+Z: alejar).",
+                    "Zoom {:.0}% centrado en el puntero (~{span_mm:.0} mm visibles · Z: acercar · Shift+Z: alejar).",
                     (self.cam.zoom / 2.2) * 100.0
                 );
             }
@@ -5098,7 +5102,7 @@ impl CadApp {
                         _ if self.deselect_mode => "DESELECCIONAR · Clic o cuadro para quitar · Espacio para volver a añadir · P para centrar la vista en el puntero",
                         Tool::Select => "Seleccionar (V) · Clic o cuadro para añadir · Espacio para deseleccionar · Clic en vértice seleccionado para moverlo · P para centrar la vista · Enter para desplazar X Y · D: borrar",
                         Tool::Scale => "Escalar (S): clic para escalar por factor · S×2 cerca de una línea: estirar/acortar en su trayectoria (imán a guía inteligente / línea / vértice · Ctrl+clic: posición libre).",
-                        Tool::Dimension => "M: cambiar modo (Punto a punto → X → Y → Ortogonal → Paralelas → Radio → Diámetro → Ángulo) · Shift+N: mover número.",
+                        Tool::Dimension => "M: cambiar modo (Punto a punto → X → Y → Ortogonal → Multi-cotas → Radio → Diámetro → Ángulo) · Shift+N: mover número.",
                         Tool::Text => "Texto (A): clic en el lienzo para añadir texto (Enter: confirmar · Esc: cancelar) · Clic en un texto existente para editarlo · Opciones abajo: color, tamaño y cambiar todos.",
                         Tool::Stamp => "Estampas: la estampa seleccionada va pegada al puntero · Clic izquierdo: colocar en el diseño · Pulsa 'Añadir' abajo para guardar el diseño actual del lienzo como estampa.",
                         Tool::Align => "Centrado: selecciona 2+ elementos (clic o cuadro de selección) y elige abajo Alinear (Izquierda, Centro H/V, Derecha, Arriba, Abajo) o Repartir equidistante (3+ elementos).",
@@ -6190,7 +6194,7 @@ impl CadApp {
                         }
                     } else {
                         self.draft = Some(Draft::DimChainStart(world_snap));
-                        self.status = "Acotar (M×3): inicio fijado. Traza una línea larga H o V cruzando las líneas paralelas.".into();
+                        self.status = "Multi-cotas: inicio fijado. Mueve el ratón en H o V cruzando las líneas paralelas y haz clic.".into();
                     }
                 }
                 DimMode::Radius | DimMode::Diameter => {
@@ -15076,7 +15080,7 @@ impl eframe::App for CadApp {
                     Tool::ErasePartial, Tool::Align, Tool::Zoom,
                 ];
 
-                let grid = toolbar::ToolGrid::new(ui.available_width(), all_tools.len() + 2);
+                let grid = toolbar::ToolGrid::new(ui.available_width(), all_tools.len() + 6);
                 grid.show(ui, |ui| {
                     ui.spacing_mut().item_spacing = EguiVec2::new(3.0, 4.0);
                     let (tools, _) = ui.allocate_exact_size(grid.size(), egui::Sense::hover());
@@ -15173,6 +15177,89 @@ impl eframe::App for CadApp {
                                     }
                                 } else {
                                     self.set_tool(t);
+                                }
+                            }
+                            if t == Tool::Dimension {
+                                let dim_accent = Tool::Dimension.accent();
+                                let dim_disp = if light { darken_for_light(dim_accent) } else { dim_accent };
+                                let subtools: [(&str, DimMode, DimAxisLock, fn(&egui::Painter, Rect, Color32)); 4] = [
+                                    (
+                                        "Acotar: Punto a punto",
+                                        DimMode::PointToPoint,
+                                        DimAxisLock::Free,
+                                        icons::draw_dim_p2p_icon,
+                                    ),
+                                    (
+                                        "Acotar: Eje X (horizontal)",
+                                        DimMode::PointToPoint,
+                                        DimAxisLock::X,
+                                        icons::draw_dim_x_icon,
+                                    ),
+                                    (
+                                        "Acotar: Eje Y (vertical)",
+                                        DimMode::PointToPoint,
+                                        DimAxisLock::Y,
+                                        icons::draw_dim_y_icon,
+                                    ),
+                                    (
+                                        "Acotar: Multi-cotas (línea H o V que acota todas las paralelas que cruza)",
+                                        DimMode::ChainLine,
+                                        DimAxisLock::Free,
+                                        icons::draw_dim_multi_icon,
+                                    ),
+                                ];
+                                for (hint, mode, axis, draw_ico) in subtools {
+                                    let sub_active = self.tool == Tool::Dimension
+                                        && self.dim_mode == mode
+                                        && (mode != DimMode::PointToPoint || self.dim_axis_lock == axis);
+                                    let (s_rect, s_resp) = next_button();
+                                    let s_resp = s_resp.on_hover_text(hint);
+                                    let s_hov = s_resp.hovered();
+                                    let s_bg = if sub_active {
+                                        if light {
+                                            Color32::from_rgb(0x02, 0x84, 0xc7)
+                                        } else {
+                                            Color32::from_rgba_unmultiplied(
+                                                dim_accent.r(),
+                                                dim_accent.g(),
+                                                dim_accent.b(),
+                                                56,
+                                            )
+                                        }
+                                    } else if s_hov {
+                                        btn_hover
+                                    } else {
+                                        btn_bg
+                                    };
+                                    let s_border = if sub_active {
+                                        Stroke::new(
+                                            1.6_f32,
+                                            if light { Color32::from_rgb(0x03, 0x69, 0xa1) } else { dim_accent },
+                                        )
+                                    } else if s_hov {
+                                        Stroke::new(1.0_f32, dim_disp)
+                                    } else {
+                                        Stroke::new(1.0_f32, btn_border)
+                                    };
+                                    let sp = ui.painter();
+                                    sp.rect_filled(s_rect, 6.0, s_bg);
+                                    sp.rect_stroke(s_rect, 6.0, s_border, egui::StrokeKind::Inside);
+                                    let s_fg = if sub_active { Color32::WHITE } else { dim_disp };
+                                    let s_ico_rect = Rect::from_center_size(s_rect.center(), EguiVec2::splat(20.0));
+                                    draw_ico(sp, s_ico_rect, s_fg);
+                                    if s_resp.clicked() {
+                                        self.set_tool(Tool::Dimension);
+                                        self.dim_mode = mode;
+                                        self.dim_axis_lock = axis;
+                                        self.draft = None;
+                                        self.status = match (mode, axis) {
+                                            (DimMode::PointToPoint, DimAxisLock::Free) => "Acotar: Punto a punto.".into(),
+                                            (DimMode::PointToPoint, DimAxisLock::X) => "Acotar: bloqueado en X (horizontal).".into(),
+                                            (DimMode::PointToPoint, DimAxisLock::Y) => "Acotar: bloqueado en Y (vertical).".into(),
+                                            (DimMode::ChainLine, _) => "Multi-cotas: haz clic y traza una línea H o V cruzando las líneas paralelas.".into(),
+                                            _ => self.status.clone(),
+                                        };
+                                    }
                                 }
                             }
                         }
@@ -16040,13 +16127,14 @@ impl eframe::App for CadApp {
                             }
                             if opt_mode_btn(
                                 ui,
-                                "Línea paralelas",
+                                "Multi-cotas",
                                 self.dim_mode == DimMode::ChainLine,
-                                Color32::from_rgb(0x93, 0x33, 0xea),
+                                Color32::from_rgb(0x16, 0xa3, 0x4a),
                             ) {
                                 self.dim_mode = DimMode::ChainLine;
                                 self.dim_axis_lock = DimAxisLock::Free;
                                 self.draft = None;
+                                self.status = "Multi-cotas: haz clic y traza una línea H o V cruzando las líneas paralelas.".into();
                             }
                             if opt_mode_btn(
                                 ui,

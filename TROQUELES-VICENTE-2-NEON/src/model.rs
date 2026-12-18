@@ -571,4 +571,32 @@ impl Camera2D {
         self.center.x += before.x - after.x;
         self.center.y += before.y - after.y;
     }
+
+    pub fn zoom_and_center_at(&mut self, rect: egui::Rect, screen_pos: egui::Pos2, factor: f64) {
+        let world = self.screen_to_world(rect, screen_pos);
+        self.zoom = (self.zoom * factor).clamp(0.05, 300.0);
+        self.center = world;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zoom_and_center_at_centers_pointer_world_point() {
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let mut cam = Camera2D {
+            center: Vec2::new(100.0, 50.0),
+            zoom: 2.0,
+        };
+        let pointer = egui::pos2(600.0, 150.0);
+        let expected_world = cam.screen_to_world(rect, pointer);
+        cam.zoom_and_center_at(rect, pointer, 2.15);
+        assert!((cam.zoom - 4.3).abs() < 1e-9);
+        assert!(cam.center.dist(expected_world) < 1e-9);
+        let centered_screen = cam.world_to_screen(rect, expected_world);
+        assert!((centered_screen.x - rect.center().x).abs() < 1e-3);
+        assert!((centered_screen.y - rect.center().y).abs() < 1e-3);
+    }
 }
