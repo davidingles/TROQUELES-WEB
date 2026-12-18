@@ -71,7 +71,7 @@ impl Default for Carton {
             straight: false,
             glue: 15.,
             bevel: 4.,
-            inset: 0.,
+            inset: 2.,
         }
     }
 }
@@ -259,7 +259,13 @@ impl Panel<'_> {
                 (0.78, 0.79),
                 (0.94, 0.21),
             ],
-            4 => &[(0.70, 1.), (0.97, 0.73)],
+            4 => &[
+                (0.786, 1.),
+                (0.802, 0.990),
+                (0.816, 0.954),
+                (0.946, 0.239),
+                (1., 0.177),
+            ],
             _ => &[(0.74, 1.), (0.74, 0.48), (0.96, 0.48)],
         };
         path.extend(profile.iter().map(|(x, y)| (x * w, y * h)));
@@ -387,11 +393,10 @@ impl Carton {
             width: 0.,
         };
         if s > 0. {
-            body.cut(&[(0., 0.), (0., s)]);
             body.cut(&[(0., h - s), (0., h)]);
         }
-        body.fold(0., s, 0., h - s);
-        body.cut(&[(0., s), (-g, s + b), (-g, h - s - b), (0., h - s)]);
+        body.fold(0., 0., 0., h - s);
+        body.cut(&[(0., 0.), (-g, b), (-g, h - s - b), (0., h - s)]);
         let mut x = 0.;
         for (i, width) in self.faces.into_iter().enumerate() {
             if i > 0 {
@@ -1280,7 +1285,11 @@ mod tests {
                 ..Default::default()
             };
             let doc = c.document();
-            for x in [0., 170., 340., 511.5, 681.5] {
+            assert!(doc
+                .segments
+                .iter()
+                .any(|s| s.p1 == Vec2::new(0., 0.) && s.p2 == Vec2::new(0., c.height - c.inset)));
+            for x in [170., 340., 511.5, 681.5] {
                 assert!(doc
                     .segments
                     .iter()
