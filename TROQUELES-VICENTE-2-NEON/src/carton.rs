@@ -115,45 +115,107 @@ impl Panel<'_> {
         self.cut(&path);
     }
 
+    fn push_arc(
+        path: &mut Vec<(f64, f64)>,
+        cx: f64,
+        cy: f64,
+        r: f64,
+        start: f64,
+        end: f64,
+        steps: usize,
+    ) {
+        for i in 0..=steps {
+            let t = start + (end - start) * (i as f64 / steps as f64);
+            let pt = (cx + r * t.cos(), cy + r * t.sin());
+            if path
+                .last()
+                .map_or(true, |&(px, py)| (px - pt.0).hypot(py - pt.1) > 1e-6)
+            {
+                path.push(pt);
+            }
+        }
+    }
+
     fn snap(&mut self, i: usize, d: f64, l: f64, c: &Carton) {
+        use std::f64::consts::{FRAC_PI_2, PI};
         let w = self.width;
         let mid = d * 0.5;
-        let reach = mid + d * if c.reinforced { 0.37 } else { 0.24 };
-        let tab = l * if c.second_style { 0.36 } else { 0.48 };
+        let reach = mid + d * if c.reinforced { 0.37 } else { 0.258 };
+        let tab = l * if c.second_style { 0.36 } else { 0.485 };
         match i {
             0 => {
-                let x = (w - tab) * 0.5;
-                self.cut(&[(0., 0.), (x, mid)]);
-                self.tongue(x, w - x, mid, reach - mid, c.round_lock);
-                self.cut(&[(w - x, mid), (w, 0.)]);
+                let x = ((w - tab) * 0.5).max(1.5).min(w * 0.45);
+                let r = if c.round_lock {
+                    3.0_f64.min((reach - mid) * 0.45).min((w - 2. * x) * 0.25)
+                } else {
+                    0.
+                };
+                let mut path = vec![(0., 0.), (x, mid)];
+                if r > 0.05 {
+                    Self::push_arc(&mut path, x + r, reach - r, r, PI, FRAC_PI_2, 6);
+                    Self::push_arc(&mut path, w - x - r, reach - r, r, FRAC_PI_2, 0., 6);
+                } else {
+                    path.push((x, reach));
+                    path.push((w - x, reach));
+                }
+                path.push((w - x, mid));
+                path.push((w, 0.));
+                self.cut(&path);
             }
             2 => {
-                let x = (w - tab) * 0.5 - 1.;
-                let s = if c.angled { x * 0.3 } else { 0. };
-                self.cut(&[
-                    (0., 0.),
-                    (1., reach),
-                    (x - s, reach),
-                    (x, mid),
-                    (w - x, mid),
-                    (w - x + s, reach),
-                    (w - 1., reach),
-                    (w, 0.),
-                ]);
+                let relief = 1.5_f64.min(w * 0.05).min(reach * 0.15);
+                let notch = (tab + 1.5).min((w - 2. * relief - 2.).max(1.));
+                let x = ((w - notch) * 0.5).max(relief + 1.);
+                let r = if c.round_lock && !c.angled {
+                    3.0_f64
+                        .min((reach - mid) * 0.45)
+                        .min((x - relief) * 0.45)
+                } else {
+                    0.
+                };
+                let mut path = Vec::new();
+                Self::push_arc(&mut path, 0., relief, relief, -FRAC_PI_2, 0., 5);
+                path.push((relief, reach));
+                if r > 0.05 {
+                    Self::push_arc(&mut path, x - r, reach - r, r, FRAC_PI_2, 0., 6);
+                    path.push((x, mid));
+                    path.push((w - x, mid));
+                    Self::push_arc(&mut path, w - x + r, reach - r, r, PI, FRAC_PI_2, 6);
+                } else {
+                    let s = if c.angled { (x - relief) * 0.3 } else { 0. };
+                    path.push((x - s, reach));
+                    path.push((x, mid));
+                    path.push((w - x, mid));
+                    path.push((w - x + s, reach));
+                }
+                path.push((w - relief, reach));
+                Self::push_arc(&mut path, w, relief, relief, PI, 3. * FRAC_PI_2, 5);
+                self.cut(&path);
             }
             _ => {
-                let h = (l * 0.49).min(reach) * if c.short { 0.8 } else { 1. };
-                let neck = if c.second_style { 0.44 } else { 0.55 };
-                let mut path = vec![
-                    (0., 0.),
-                    (1., h),
-                    (w * 0.68, h),
-                    (w * 0.72, h * 0.89),
-                    (w * neck, h * 0.58),
-                ];
+                let h = (l * 0.5 - 1.).max(l * 0.45).min(reach) * if c.short { 0.8 } else { 1. };
+                let relief = 1.5_f64.min(w * 0.05).min(h * 0.15);
+                let foot_x = (w * if c.second_style { 0.42 } else { 0.491 })
+                    .max(relief + 2.)
+                    .min(w - 2.);
+                let r = if c.round_lock {
+                    3.0_f64.min((foot_x - relief) * 0.35).min(h * 0.25)
+                } else {
+                    0.
+                };
+                let mut step_y = ((w - foot_x) * 0.5).min((h - r - 1.5).max(h * 0.3));
                 if c.straight {
-                    path.push((w * neck, h * 0.22));
+                    step_y *= 0.65;
                 }
+                let mut path = Vec::new();
+                Self::push_arc(&mut path, 0., relief, relief, -FRAC_PI_2, 0., 5);
+                path.push((relief, h));
+                if r > 0.05 {
+                    Self::push_arc(&mut path, foot_x - r, h - r, r, FRAC_PI_2, 0., 6);
+                } else {
+                    path.push((foot_x, h));
+                }
+                path.push((foot_x, step_y));
                 path.push((w, 0.));
                 if i == 3 {
                     for p in &mut path {
@@ -864,7 +926,6 @@ impl Wizard {
                         (End::Snap, "Semiautomático"),
                         (End::Auto, "Automático"),
                         (End::Seal, "Sellado"),
-                        (End::Open, "Sin fondo"),
                     ][..]
                 };
                 let n = options.len() as f32;
@@ -1371,6 +1432,38 @@ mod tests {
         assert_eq!(wizard.carton.faces, [171.5, 68., 171.5, 68.]);
         assert_eq!(wizard.carton.height, 215.);
         assert_eq!(wizard.step, 1);
+    }
+
+    #[test]
+    fn snap_bottom_matches_stepped_side_flap_profile() {
+        let c = Carton {
+            faces: [97., 97., 97., 97.],
+            height: 201.5,
+            base: End::Snap,
+            ..Default::default()
+        };
+        let doc = c.document();
+        let mut graph = PlanarGraph::default();
+        graph.ensure_updated(&doc, None);
+        assert_eq!(graph.solid_face_count(), 13);
+        assert_eq!(graph.hinges.len(), 12);
+        // Panel 1 (x in 97..194) has a flat bottom at y = -47.5 and a vertical step before the diagonal to (194, 0).
+        assert!(doc.segments.iter().any(|s| s.kind == Cut
+            && (s.p1.y - (-47.5)).abs() < 0.01
+            && (s.p2.y - (-47.5)).abs() < 0.01
+            && s.p1.x >= 97.
+            && s.p2.x <= 194.));
+        assert!(doc.segments.iter().any(|s| s.kind == Cut
+            && (s.p1.x - s.p2.x).abs() < 0.01
+            && s.p1.x > 140.
+            && s.p1.x < 150.
+            && (s.p1.y - s.p2.y).abs() > 15.));
+        // Panel 2 (x in 194..291) has a centered notch at y = -48.5.
+        assert!(doc.segments.iter().any(|s| s.kind == Cut
+            && (s.p1.y - (-48.5)).abs() < 0.01
+            && (s.p2.y - (-48.5)).abs() < 0.01
+            && s.p1.x > 210.
+            && s.p2.x < 275.));
     }
 
     #[test]
