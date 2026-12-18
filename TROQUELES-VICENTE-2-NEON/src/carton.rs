@@ -336,24 +336,38 @@ impl Panel<'_> {
             }
             End::Snap => self.snap(i, d, l, c),
             End::Auto => {
-                // Opposite major flaps each have a 45° glue wing. Split the
-                // outline exactly at the diagonal so the CAD can fold it.
-                let h = (d * 0.5).min(l * 0.5);
+                // Opposite major flaps each have a 45° glue wing with a right V-notch.
+                // Split the outline exactly at both endpoints of the 45° diagonal fold.
+                let mid = (d * 0.5).min(l * 0.5);
                 if main == (l >= d) {
-                    let lock = h * 0.24;
-                    let x = (w - h) * 0.5;
+                    let ext = (mid * 0.55).min((w - mid) * 0.45);
+                    let reach = mid + ext;
+                    let relief = 1.5_f64.min(w * 0.04).min(mid * 0.1);
+                    let notch = (mid * 0.18).min(8.5).max(relief + 1.0);
+                    let step = (ext * 0.24).min(6.0);
+                    let x_fold = w - mid;
+                    let x_left_end = (x_fold - (ext - step)).max(relief + 1.0);
+                    let x_wing_end = (x_fold + ext).min(w - relief - 1.0);
+                    let x_notch = w - notch;
+                    let y_notch = notch;
+                    let y_right_notch = y_notch + (w - relief - x_notch);
                     self.cut(&[
                         (0., 0.),
-                        (lock, h + lock),
-                        (x, h + lock),
-                        (x + lock, h),
-                        (w - h, h),
-                        (w - 1., h),
+                        (relief, relief),
+                        (relief, reach),
+                        (x_left_end, reach),
+                        (x_fold, mid + step),
+                        (x_fold, mid),
+                        (x_wing_end, reach),
+                        (w - relief, reach),
+                        (w - relief, y_right_notch),
+                        (x_notch, y_notch),
                         (w, 0.),
                     ]);
-                    self.fold(w, 0., w - h, h);
+                    self.fold(x_fold, mid, x_notch, y_notch);
                 } else {
-                    self.cut(&[(0., 0.), (1., h), (w - h * 0.65, h), (w, 0.)]);
+                    let left_in = (w * 0.10).min((w - mid - 2.0).max(1.5)).max(1.5);
+                    self.cut(&[(0., 0.), (left_in, mid), (w - mid, mid), (w, 0.)]);
                 }
             }
         }
