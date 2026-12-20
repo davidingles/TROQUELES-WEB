@@ -812,3 +812,75 @@ fn corner_widgets_and_smart_tangents_are_independent() {
     assert!(line.p1.dist(start) < 1e-6);
     assert!(line.p2.sub(start).dot(line.p2.sub(center)).abs() < 1e-5);
 }
+
+#[test]
+fn select_empty_marquee_clears_selection_and_stroke_color_hits_from_any_distance() {
+    let mut app = CadApp::default();
+    app.doc = Document::new();
+    let s1 = app
+        .doc
+        .add_segment(Vec2::new(0.0, 0.0), Vec2::new(100.0, 0.0), StrokeKind::Cut, None, None)
+        .unwrap();
+    app.spatial.ensure_fresh(&app.doc);
+
+    // 1. Select marquee in empty space clears previous selection
+    app.tool = Tool::Select;
+    app.selected.insert(s1);
+    app.select_in_box(Vec2::new(500.0, 500.0), Vec2::new(600.0, 600.0), false);
+    assert!(app.selected.is_empty(), "empty marquee should deselect all");
+
+    // 2. StrokeColor click far away (500 mm away) still paints nearest vector
+    app.tool = Tool::StrokeColor;
+    app.stroke_color_toggle_mode = false;
+    let fold_rgb = StrokeKind::Fold.default_rgb();
+    app.set_active_color(fold_rgb, false);
+    let far = Vec2::new(50.0, 500.0);
+    app.handle_canvas_click(far, far, 5.0, false, false);
+    assert_eq!(app.doc.segments[0].kind, StrokeKind::Fold);
+
+    // Paint it yellow from even farther away
+    let yellow = [0xfa, 0xcc, 0x15];
+    app.set_active_color(yellow, false);
+    let very_far = Vec2::new(50.0, -900.0);
+    app.handle_canvas_click(very_far, very_far, 5.0, false, false);
+    assert_eq!(app.doc.segments[0].effective_rgb(), yellow);
+}
+
+#[test]
+fn cambiar_piezas_face_targeted_cards_prompt_for_area_first() {
+    let mut app = CadApp::default();
+    app.doc = templates::generate_b1_sin_retranqueos(200.0, 300.0, 150.0);
+    app.spatial.ensure_fresh(&app.doc);
+    app.planar.ensure_updated_with_auto_base(&app.doc, None, true);
+
+    for kind in [
+        PartKind::ThumbNotch,
+        PartKind::TabLock,
+        PartKind::Handle,
+        PartKind::TearStrip,
+        PartKind::SideLocks,
+        PartKind::Windows,
+        PartKind::Chamfer,
+    ] {
+        app.select_part_card(kind);
+        assert!(
+            app.parts.picking_face,
+            "{kind:?} must enter picking_face mode"
+        );
+        assert_eq!(
+            app.parts.pending_kind,
+            Some(kind),
+            "{kind:?} must store pending_kind until user clicks a face"
+        );
+        assert!(
+            app.parts.draft_op.is_none(),
+            "{kind:?} must not apply before user clicks a face"
+        );
+    }
+
+    // Global B1 adjustments still apply immediately without asking for a single face
+    app.select_part_card(PartKind::NarrowFlaps);
+    assert!(!app.parts.picking_face);
+    assert_eq!(app.parts.pending_kind, None);
+    assert!(app.parts.draft_op.is_some());
+}

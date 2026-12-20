@@ -38,6 +38,21 @@ impl PartKind {
         matches!(self, Self::NarrowFlaps | Self::Setbacks)
     }
 
+    /// Returns `true` for every part variation that applies to a specific face/area
+    /// and therefore prompts the user to click the target area after selecting the card.
+    pub fn requires_face_pick(self) -> bool {
+        matches!(
+            self,
+            Self::ThumbNotch
+                | Self::TabLock
+                | Self::Handle
+                | Self::TearStrip
+                | Self::SideLocks
+                | Self::Windows
+                | Self::Chamfer
+        )
+    }
+
     pub const CARTON: &'static [Self] = &[
         Self::Original, Self::ThumbNotch, Self::TabLock, Self::TearStrip, Self::Windows, Self::Chamfer,
     ];
@@ -225,6 +240,7 @@ pub struct PartsState {
     pub selected_face_centroids: Vec<Vec2>,
     pub pre_draft_planar: Option<PlanarGraph>,
     pub picking_face: bool,
+    pub pending_kind: Option<PartKind>,
     pub hover_kind: Option<PartKind>,
     pub last_params: HashMap<PartKind, PartParams>,
     pub status_msg: Option<String>,
@@ -243,6 +259,7 @@ impl Default for PartsState {
             selected_face_centroids: Vec::new(),
             pre_draft_planar: None,
             picking_face: false,
+            pending_kind: None,
             hover_kind: None,
             last_params: HashMap::new(),
             status_msg: None,
@@ -263,6 +280,7 @@ impl PartsState {
         self.selected_face_centroids.clear();
         self.pre_draft_planar = None;
         self.picking_face = false;
+        self.pending_kind = None;
         self.hover_kind = None;
         self.status_msg = None;
         self.error_msg = None;

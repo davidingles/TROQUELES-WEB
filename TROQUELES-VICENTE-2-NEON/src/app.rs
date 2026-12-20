@@ -5337,6 +5337,21 @@ impl CadApp {
         }
     }
 
+    fn clear_all_selection(&mut self) {
+        self.selected.clear();
+        self.last_anchor = None;
+        self.select_same_color = false;
+        self.deselect_mode = false;
+        self.selected_live_corners.clear();
+        self.live_corner_drag = None;
+        self.live_corner_input.clear();
+        self.parts.selected_face_centroids.clear();
+        self.parts.selected_face_centroid = None;
+        self.parts.picking_face = false;
+        self.parts.pending_kind = None;
+        self.status = "Selección limpiada.".into();
+    }
+
     fn select_in_box(&mut self, min: Vec2, max: Vec2, ctrl: bool) {
         let mut ids = self.spatial.segments_in_box(&self.doc, min, max);
         if self.tool != Tool::Transform {
@@ -5348,6 +5363,10 @@ impl CadApp {
                 (geometry::segment_intersects_box(a, b, min, max) || inside(mid)).then_some(d.id)
             }));
             ids.extend(self.doc.texts.iter().filter(|t| inside(t.pos)).map(|t| t.id));
+        }
+        if self.tool == Tool::Select && ids.is_empty() && !ctrl && !self.deselect_mode {
+            self.clear_all_selection();
+            return;
         }
         self.update_selection(ids, ctrl);
         self.status = format!("{} elemento(s) seleccionado(s).", self.selected.len());
@@ -6852,7 +6871,7 @@ impl CadApp {
                     }
                     self.selected.remove(&tid);
                     self.status = "Color aplicado al texto.".into();
-                } else if let Some(id) = self.spatial.nearest_segment(&self.doc, world_raw, hit_tol * 2.5) {
+                } else if let Some(id) = self.spatial.nearest_segment(&self.doc, world_raw, f64::INFINITY) {
                     let target_ids: Vec<u64> = if shift {
                         geometry::select_connected_chain(&self.doc, id, 0.5)
                     } else if !ctrl {
@@ -7352,7 +7371,6 @@ impl CadApp {
         }
         match self.tool {
             Tool::StrokeColor if self.draft.is_none() => {
-                let hit_tol = (10.0 / self.cam.zoom.max(0.05)) * 2.5;
                 let raw_pt = self.last_world_mouse;
                 let mut best: Option<(f64, u64)> = None;
                 for seg in &self.doc.segments {
@@ -7366,7 +7384,7 @@ impl CadApp {
                     .clamp(0.0, 1.0);
                     let proj = Vec2::new(seg.p1.x + ab.x * t, seg.p1.y + ab.y * t);
                     let d = raw_pt.dist(proj);
-                    if d <= hit_tol && best.map_or(true, |(bd, _)| d < bd) {
+                    if best.map_or(true, |(bd, _)| d < bd) {
                         best = Some((d, seg.id));
                     }
                 }
@@ -14344,6 +14362,7 @@ impl eframe::App for CadApp {
         }
         if self.parts.picking_face && ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.parts.picking_face = false;
+            self.parts.pending_kind = None;
             self.status = "Selección de área para piezas cancelada.".into();
         }
 
@@ -16111,6 +16130,9 @@ impl eframe::App for CadApp {
                             }
                             if opt_action_btn(ui, "Seleccionar todo", Color32::from_rgb(0x4f, 0x46, 0xe5)) {
                                 self.select_all();
+                            }
+                            if opt_action_btn(ui, "Deseleccionar", Color32::from_rgb(0x64, 0x74, 0x8b)) {
+                                self.clear_all_selection();
                             }
                             if opt_action_btn(ui, "Seleccionar cotas", Color32::from_rgb(0x16, 0xa3, 0x4a)) {
                                 self.select_all_dimensions();
@@ -17995,54 +18017,23 @@ impl eframe::App for CadApp {
                             }
                         }
                         Tool::StrokeColor => {
-                            let cut_rgb = StrokeKind::Cut.default_rgb();
-                            let fold_rgb = StrokeKind::Fold.default_rgb();
-                            if opt_mode_btn(
-                                ui,
-                                "Corte (Azul)",
-                                !self.stroke_color_toggle_mode && self.active_rgb == cut_rgb,
-                                Color32::from_rgb(cut_rgb[0], cut_rgb[1], cut_rgb[2]),
-                            ) {
-                                self.stroke_color_toggle_mode = false;
-                                self.set_active_color(cut_rgb, false);
-                                self.status = "Trazo/Color: Corte (Azul) activo. Haz clic o arrastra un cuadro sobre los trazos.".into();
-                            }
-                            if opt_mode_btn(
-                                ui,
-                                "Hendido (Rojo)",
-                                !self.stroke_color_toggle_mode && self.active_rgb == fold_rgb,
-                                Color32::from_rgb(fold_rgb[0], fold_rgb[1], fold_rgb[2]),
-                            ) {
-                                self.stroke_color_toggle_mode = false;
-                                self.set_active_color(fold_rgb, false);
-                                self.status = "Trazo/Color: Hendido (Rojo) activo. Haz clic o arrastra un cuadro sobre los trazos.".into();
-                            }
-                            if opt_mode_btn(
-                                ui,
-                                "Alternar Corte ↔ Hendido",
-                                self.stroke_color_toggle_mode,
-                                Color32::from_rgb(0x93, 0x33, 0xea),
-                            ) {
-                                self.stroke_color_toggle_mode = !self.stroke_color_toggle_mode;
-                                self.status = if self.stroke_color_toggle_mode {
-                                    "Trazo/Color: modo Alternar Corte ↔ Hendido activado.".into()
-                                } else {
-                                    "Trazo/Color: modo color directo activado.".into()
-                                };
-                            }
-                            ui.separator();
-                            for (rgb, tip) in PALETTE {
-                                if rgb == cut_rgb || rgb == fold_rgb {
-                                    continue;
-                                }
+                            let ordered_colors = [
+                                (StrokeKind::Cut.default_rgb(), "Azul (Corte)"),
+                                (StrokeKind::Fold.default_rgb(), "Rojo (Hendido)"),
+                                ([0xfa, 0xcc, 0x15], "Amarillo"),
+                                ([0x22, 0xc5, 0x5e], "Verde"),
+                                ([0xff, 0xff, 0xff], "Blanco"),
+                                ([0xa8, 0x55, 0xf7], "Morado"),
+                            ];
+                            for (rgb, tip) in ordered_colors {
                                 let col = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
                                 let active = !self.stroke_color_toggle_mode && self.active_rgb == rgb;
-                                let (rect, resp) = ui.allocate_exact_size(EguiVec2::splat(24.0), egui::Sense::click());
-                                ui.painter().circle_filled(rect.center(), 9.5, col);
+                                let (rect, resp) = ui.allocate_exact_size(EguiVec2::splat(26.0), egui::Sense::click());
+                                ui.painter().circle_filled(rect.center(), 10.0, col);
                                 if active {
                                     ui.painter().circle_stroke(
                                         rect.center(),
-                                        11.0,
+                                        12.0,
                                         Stroke::new(
                                             2.0_f32,
                                             if light { Color32::from_rgb(0x0f, 0x17, 0x2a) } else { Color32::WHITE },
@@ -18052,8 +18043,24 @@ impl eframe::App for CadApp {
                                 if resp.on_hover_text(tip).clicked() {
                                     self.stroke_color_toggle_mode = false;
                                     self.set_active_color(rgb, false);
-                                    self.status = format!("Trazo/Color: {tip} activo. Haz clic o arrastra un cuadro sobre los trazos.");
+                                    self.status = format!(
+                                        "Trazo/Color: {tip} activo. Haz clic en el lienzo para pintar el vector más cercano."
+                                    );
                                 }
+                            }
+                            ui.separator();
+                            if opt_mode_btn(
+                                ui,
+                                "Alternar Corte ↔ Hendido",
+                                self.stroke_color_toggle_mode,
+                                Color32::from_rgb(0x93, 0x33, 0xea),
+                            ) {
+                                self.stroke_color_toggle_mode = !self.stroke_color_toggle_mode;
+                                self.status = if self.stroke_color_toggle_mode {
+                                    "Trazo/Color: modo Alternar Corte ↔ Hendido activado. Haz clic en el lienzo.".into()
+                                } else {
+                                    "Trazo/Color: modo color directo activado.".into()
+                                };
                             }
                             if !self.selected.is_empty() {
                                 ui.separator();
@@ -18720,6 +18727,7 @@ impl eframe::App for CadApp {
                         self.status = "Modo de selección 3D desactivado.".into();
                     } else if self.parts.picking_face {
                         self.parts.picking_face = false;
+                        self.parts.pending_kind = None;
                         self.status = "Selección de área para piezas cancelada.".into();
                     } else if self.draft.is_some() {
                         match self.draft.take() {
@@ -20215,32 +20223,39 @@ impl eframe::App for CadApp {
                                 if let Some(face) = self.planar.faces.iter().find(|f| f.id == fid) {
                                     let c = face.centroid;
                                     let lbl = face.label.clone();
-                                    // Multi-select toggle: click to add/remove areas
-                                    if let Some(pos) = self
-                                        .parts
-                                        .selected_face_centroids
-                                        .iter()
-                                        .position(|existing| existing.dist(c) <= 1.0)
-                                    {
-                                        self.parts.selected_face_centroids.remove(pos);
+                                    if let Some(pending) = self.parts.pending_kind.take() {
+                                        self.parts.selected_face_centroids = vec![c];
+                                        self.parts.selected_face_centroid = Some(c);
+                                        self.parts.picking_face = false;
+                                        self.apply_part_card_now(pending);
                                     } else {
-                                        self.parts.selected_face_centroids.push(c);
+                                        // Multi-select toggle: click to add/remove areas
+                                        if let Some(pos) = self
+                                            .parts
+                                            .selected_face_centroids
+                                            .iter()
+                                            .position(|existing| existing.dist(c) <= 1.0)
+                                        {
+                                            self.parts.selected_face_centroids.remove(pos);
+                                        } else {
+                                            self.parts.selected_face_centroids.push(c);
+                                        }
+                                        self.parts.selected_face_centroid =
+                                            self.parts.selected_face_centroids.last().copied();
+                                        if let Some(draft) = self.parts.draft_op.as_mut() {
+                                            draft.target_face_centroid = self.parts.selected_face_centroid;
+                                            draft.target_face_centroids = self.parts.selected_face_centroids.clone();
+                                            self.apply_parts_rebuild();
+                                        }
+                                        let n = self.parts.selected_face_centroids.len();
+                                        self.status = if n == 0 {
+                                            "Sin áreas seleccionadas. Haz clic en una o varias áreas.".into()
+                                        } else {
+                                            format!(
+                                                "{n} área(s) seleccionada(s) (última: «{lbl}»). Sigue clicando para añadir más o elige una pieza en «Cambiar piezas»."
+                                            )
+                                        };
                                     }
-                                    self.parts.selected_face_centroid =
-                                        self.parts.selected_face_centroids.last().copied();
-                                    if let Some(draft) = self.parts.draft_op.as_mut() {
-                                        draft.target_face_centroid = self.parts.selected_face_centroid;
-                                        draft.target_face_centroids = self.parts.selected_face_centroids.clone();
-                                        self.apply_parts_rebuild();
-                                    }
-                                    let n = self.parts.selected_face_centroids.len();
-                                    self.status = if n == 0 {
-                                        "Sin áreas seleccionadas. Haz clic en una o varias áreas.".into()
-                                    } else {
-                                        format!(
-                                            "{n} área(s) seleccionada(s) (última: «{lbl}»). Sigue clicando para añadir más o elige una pieza en «Cambiar piezas»."
-                                        )
-                                    };
                                 }
                             } else {
                                 self.status = "Haz clic dentro de una cara cerrada para seleccionarla.".into();
@@ -20490,6 +20505,33 @@ impl eframe::App for CadApp {
                         &hover_faces,
                         picking_hover,
                     );
+                    if let Some(pending) = self.parts.pending_kind {
+                        let msg = format!(
+                            "Haz clic en el área donde aplicar «{}» · Esc / Clic der. para cancelar",
+                            pending.title()
+                        );
+                        let font = FontId::proportional(14.5);
+                        let galley = painter.layout_no_wrap(msg, font, Color32::WHITE);
+                        let pad = EguiVec2::new(14.0, 7.0);
+                        let sz = galley.size() + pad * 2.0;
+                        let center = Pos2::new(
+                            (canvas_rect.min.x + RULER_SIZE + canvas_rect.max.x) * 0.5,
+                            canvas_rect.min.y + RULER_SIZE + 26.0,
+                        );
+                        let pill = Rect::from_center_size(center, sz);
+                        painter.rect_filled(
+                            pill,
+                            8.0,
+                            Color32::from_rgba_unmultiplied(0x02, 0x84, 0xc7, 236),
+                        );
+                        painter.rect_stroke(
+                            pill,
+                            8.0,
+                            Stroke::new(1.4_f32, Color32::from_rgb(0x7d, 0xd3, 0xfc)),
+                            egui::StrokeKind::Inside,
+                        );
+                        painter.galley(pill.min + pad, galley, Color32::WHITE);
+                    }
                 }
                 if matches!(self.tool, Tool::Line | Tool::Pen) && !self.doc.bezier_paths.is_empty() {
                     self.draw_persistent_spline_handles(&painter, canvas_rect, hovered_spline_handle);
@@ -21583,6 +21625,8 @@ impl CadApp {
         }
 
         if kind == PartKind::Original {
+            self.parts.pending_kind = None;
+            self.parts.picking_face = false;
             if let Some(base) = self.parts.base_doc.take() {
                 self.doc.push_undo();
                 self.doc.segments = base.segments;
@@ -21609,6 +21653,32 @@ impl CadApp {
             return;
         }
 
+        if kind.requires_face_pick() {
+            self.parts.active_kind = kind;
+            self.parts.pending_kind = Some(kind);
+            self.parts.selected_face_centroids.clear();
+            self.parts.selected_face_centroid = None;
+            self.parts.picking_face = true;
+            self.picking_base = false;
+            self.picking_support = false;
+            self.fold_pick_mode = FoldPickMode::None;
+            self.show_area_names = true;
+            self.parts.error_msg = None;
+            let msg = format!(
+                "«{}»: haz clic en el área/cara donde quieres aplicarla (Esc o clic der. para cancelar).",
+                kind.title()
+            );
+            self.parts.status_msg = Some(msg.clone());
+            self.status = msg;
+            return;
+        }
+
+        self.parts.pending_kind = None;
+        self.parts.picking_face = false;
+        self.apply_part_card_now(kind);
+    }
+
+    fn apply_part_card_now(&mut self, kind: PartKind) {
         // Capture pristine base document on first part variation
         if self.parts.base_doc.is_none() {
             self.doc.push_undo();
