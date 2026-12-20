@@ -266,7 +266,7 @@ pub fn generate_b1_sin_retranqueos(width_mm: f64, length_mm: f64, height_mm: f64
     let glue = (w * 0.16).clamp(12.0, 35.0);
     let chamfer = (glue * 0.28).min(h * 0.18).max(3.0);
     let flap_h = w * 0.5;
-    let half_gap = 1.5_f64;
+    let half_gap = 4.0_f64.min(w.min(l) * 0.25);
 
     // Panels left-to-right: [W, L, W, L] (matching "caja b1 americana sin retranqueos")
     let xs = [0.0, w, w + l, 2.0 * w + l, 2.0 * w + 2.0 * l];

@@ -125,6 +125,16 @@ impl<'a> Layout<'a> {
         self.panels[1].width().min(self.panels[2].width())
     }
 
+    pub fn large_width(&self) -> f64 {
+        self.panels[1].width().max(self.panels[2].width())
+    }
+
+    pub fn is_small_panel(&self, face_id: usize) -> bool {
+        self.pair(true)
+            .iter()
+            .any(|p| p.wall.id == face_id || p.flaps[0].id == face_id || p.flaps[1].id == face_id)
+    }
+
     pub fn apply(
         &self,
         doc: &mut Document,
@@ -147,12 +157,16 @@ impl<'a> Layout<'a> {
 
         // Calculate every endpoint before changing the drawing. A fold must
         // stop at the actual knife, even when it meets the curved part of a slot.
+        let large_w = self.large_width();
+        let max_small_h = (large_w * 0.5).max(10.0);
         let mut edits = Vec::new();
         let mut bridges = Vec::new();
+        let mut row_delta = [0.0_f64; 2];
         for panel in self.pair(false) {
             for (row, sign) in [(0, -1.0), (1, 1.0)] {
                 let root = self.pair(true)[0].fold(row);
                 let y = root + sign * mm;
+                row_delta[row] = ((y - panel.fold(row)) * sign).max(0.0);
                 let cx = panel.wall.centroid.x;
                 let index = doc
                     .segments
@@ -217,6 +231,78 @@ impl<'a> Layout<'a> {
         for (a, b) in bridges {
             doc.add_segment(a, b, StrokeKind::Cut, None, None);
         }
+
+        // Raise/lower all outer flap cut lines by the same setback shift as the large-face creases,
+        // clamping small-face flaps so they NEVER exceed half the width of the large faces.
+        for (row, sign) in [(0, -1.0), (1, 1.0)] {
+            let delta = row_delta[row];
+            if delta.abs() < 1e-4 {
+                continue;
+            }
+            let targets: Vec<(f64, f64, f64, f64)> = self
+                .panels
+                .iter()
+                .map(|p| {
+                    let flap = p.flaps[row];
+                    let old_outer = if sign > 0.0 {
+                        flap.bbox_max.y
+                    } else {
+                        flap.bbox_min.y
+                    };
+                    let desired_outer = old_outer + sign * delta;
+                    let new_outer = if self.is_small_panel(p.wall.id) {
+                        let max_outer = p.fold(row) + sign * max_small_h;
+                        if sign > 0.0 {
+                            desired_outer.min(max_outer)
+                        } else {
+                            desired_outer.max(max_outer)
+                        }
+                    } else {
+                        desired_outer
+                    };
+                    (flap.bbox_min.x, flap.bbox_max.x, old_outer, new_outer)
+                })
+                .collect();
+
+            for s in &mut doc.segments {
+                if is_auxiliary_segment(s) || s.kind != StrokeKind::Cut {
+                    continue;
+                }
+                let mx = s.midpoint().x;
+                let is_vert = (s.p1.x - s.p2.x).abs() < 0.05;
+                if is_vert {
+                    // For a vertical cut (possibly a shared 0-gap slit), pick the furthest outward target among matching flaps
+                    let mut best: Option<(f64, f64)> = None;
+                    for &(xl, xr, old_y, new_y) in &targets {
+                        if mx >= xl - 0.5 && mx <= xr + 0.5 {
+                            if best.map_or(true, |(_, by)| (new_y - by) * sign > 0.0) {
+                                best = Some((old_y, new_y));
+                            }
+                        }
+                    }
+                    if let Some((old_y, new_y)) = best {
+                        if (s.p1.y - old_y).abs() < 0.5 {
+                            s.p1.y = new_y;
+                        }
+                        if (s.p2.y - old_y).abs() < 0.5 {
+                            s.p2.y = new_y;
+                        }
+                    }
+                } else {
+                    for &(xl, xr, old_y, new_y) in &targets {
+                        if mx >= xl - 0.5 && mx <= xr + 0.5 {
+                            if (s.p1.y - old_y).abs() < 0.5 {
+                                s.p1.y = new_y;
+                            }
+                            if (s.p2.y - old_y).abs() < 0.5 {
+                                s.p2.y = new_y;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         let trim = params.clearance;
         let first = &self.panels[0];
         let last = &self.panels[3];
@@ -249,8 +335,8 @@ impl<'a> Layout<'a> {
     }
 }
 
-// Leave the U-shaped slot root in place. Transition to the narrower parallel
-// sides over a short shoulder, keeping the flap depth and outer corners.
+// Narrow only the outer horizontal cut edge of the small flap inward from both ends
+// so the connected side cuts tilt cleanly in straight lines without adding any kink vertex.
 fn narrow(doc: &mut Document, panel: &Panel, row: usize, sign: f64, mm: f64, internal: [bool; 2]) {
     if mm <= 0.0 {
         return;
@@ -258,7 +344,7 @@ fn narrow(doc: &mut Document, panel: &Panel, row: usize, sign: f64, mm: f64, int
     let flap = panel.flaps[row];
     let y = panel.fold(row);
     let depth = flap.bbox_max.y - flap.bbox_min.y;
-    let shoulder = (mm + 3.0).min(depth * 0.65);
+    let outer_thresh = (depth - 0.5).max(0.5);
     let (a, b) = (panel.wall.bbox_min.x, panel.wall.bbox_max.x);
     let dist = |p: Vec2| (p.y - y) * sign;
     let shift = |p: &mut Vec2| {
@@ -280,31 +366,23 @@ fn narrow(doc: &mut Document, panel: &Panel, row: usize, sign: f64, mm: f64, int
         } else {
             (&mut s.p2, &mut s.p1)
         };
-        if dist(*far) < shoulder {
+        if dist(*far) < outer_thresh {
             continue;
         }
         // A zero-width slit is also the side of the adjacent long flap.
-        // Keep it there and give the short flap a separate cut.
+        // Keep it there and give the short flap a single straight diagonal cut (no extra vertex).
         let edge = usize::from(x > (a + b) * 0.5);
         if internal[edge] && (x - [a, b][edge]).abs() < 0.01 && (near.x - far.x).abs() < 0.01 {
             if !shared[edge] {
                 let mut tip = Vec2::new(x, y + sign * depth);
                 shift(&mut tip);
-                let bend = Vec2::new(tip.x, y + sign * shoulder);
-                extra.push((Vec2::new(x, y), bend, s.stroke_color, s.group_id));
-                extra.push((bend, tip, s.stroke_color, s.group_id));
+                extra.push((Vec2::new(x, y), tip, s.stroke_color, s.group_id));
                 shared[edge] = true;
             }
             continue;
         }
-        if dist(*near) >= shoulder {
+        if dist(*near) >= outer_thresh {
             shift(near);
-        } else if dist(*far) > shoulder + 0.1 {
-            let mut bend =
-                *near + (*far - *near) * ((shoulder - dist(*near)) / (dist(*far) - dist(*near)));
-            shift(&mut bend);
-            extra.push((*near, bend, s.stroke_color, s.group_id));
-            *near = bend;
         }
         shift(far);
     }
@@ -341,13 +419,14 @@ mod tests {
         let g = build_planar_graph(&doc, None);
         let layout = Layout::detect(&g).unwrap();
         assert_eq!((g.solid_face_count(), g.hinges.len()), (13, 12));
+        // 8 mm total separation between vertical flap cuts -> half_gap = 4.0 mm
         for panel in &layout.panels[..3] {
             for side in [-1., 1.] {
-                let center = Vec2::new(panel.wall.bbox_max.x, side * (76.1 / 2. + 1.5));
+                let center = Vec2::new(panel.wall.bbox_max.x, side * (76.1 / 2. + 4.0));
                 let arc = doc.segments.iter().filter(|s| {
                     s.kind == StrokeKind::Cut
-                        && (s.p1.dist(center) - 1.5).abs() < 1e-5
-                        && (s.p2.dist(center) - 1.5).abs() < 1e-5
+                        && (s.p1.dist(center) - 4.0).abs() < 1e-5
+                        && (s.p2.dist(center) - 4.0).abs() < 1e-5
                 });
                 assert_eq!(arc.count(), 18);
             }
@@ -365,12 +444,16 @@ mod tests {
             widths
         };
         let before = edges(&doc);
+        let segs_before = doc.segments.len();
         apply(&mut doc, PartKind::NarrowFlaps);
+        // NarrowFlaps tilts the side lines directly without adding any extra kink vertices
+        assert_eq!(doc.segments.len(), segs_before);
         let after = edges(&doc);
         assert_eq!(after.len(), 8);
         for i in 0..8 {
             assert!((before[i] - after[i] - if i < 4 { 4. } else { 0. }).abs() < 1e-5);
         }
+        let top_before = layout.panels[1].flaps[1].bbox_max.y;
         apply(&mut doc, PartKind::Setbacks);
         let g2 = build_planar_graph(&doc, None);
         let edited = Layout::detect(&g2).unwrap();
@@ -378,6 +461,90 @@ mod tests {
             let delta = if i == 0 || i == 3 { 2. } else { 0. };
             assert!((layout.panels[i].width() - p.width() - delta).abs() < 0.05);
             assert!((p.fold(1) - p.fold(0) - 76.1 - if i % 2 == 1 { 4. } else { 0. }).abs() < 0.05);
+            // Outer flap cut lines rise by the exact setback (2 mm), with small flaps <= large_w / 2
+            assert!((p.flaps[1].bbox_max.y - (top_before + 2.0)).abs() < 0.05);
+            if i % 2 == 0 {
+                let small_h = p.flaps[1].bbox_max.y - p.fold(1);
+                assert!(small_h <= edited.large_width() * 0.5 + 1e-4);
+            }
+        }
+    }
+
+    #[test]
+    fn b1_double_flaps_constraints_and_normal_restore() {
+        // Case 1: 200 x 300 x 160 -> large flaps = 198 (200 - 2), small flaps capped at 150 (300 / 2)
+        let mut doc = generate_b1_sin_retranqueos(200.0, 300.0, 160.0);
+        let op = AppliedPartOp {
+            kind: PartKind::DoubleFlaps,
+            target_face_centroid: None,
+            target_face_centroids: vec![],
+            params: PartParams {
+                clearance: 2.0,
+                count: 0,
+                ..Default::default()
+            },
+        };
+        apply_single_part(&mut doc, None, &op).unwrap();
+        let g = build_planar_graph(&doc, None);
+        let layout = Layout::detect(&g).unwrap();
+        for (i, p) in layout.panels.iter().enumerate() {
+            let top_h = p.flaps[1].bbox_max.y - p.fold(1);
+            if i % 2 == 1 {
+                assert!((top_h - 198.0).abs() < 0.1, "large flap got {top_h}");
+            } else {
+                assert!((top_h - 150.0).abs() < 0.1, "small flap got {top_h}");
+            }
+        }
+
+        // Restore normal flaps (count == 3) -> all 8 flaps back to 100.0 mm
+        let restore = AppliedPartOp {
+            kind: PartKind::DoubleFlaps,
+            target_face_centroid: None,
+            target_face_centroids: vec![],
+            params: PartParams {
+                clearance: 2.0,
+                count: 3,
+                ..Default::default()
+            },
+        };
+        apply_single_part(&mut doc, None, &restore).unwrap();
+        let g_norm = build_planar_graph(&doc, None);
+        let layout_norm = Layout::detect(&g_norm).unwrap();
+        for p in &layout_norm.panels {
+            let top_h = p.flaps[1].bbox_max.y - p.fold(1);
+            assert!((top_h - 100.0).abs() < 0.1, "normal flap got {top_h}");
+        }
+
+        // Case 2: 140 x 300 x 160 -> 140 - 2 = 138 <= 150 -> ALL 4 outer lines stay parallel flush at 138 mm!
+        let mut doc2 = generate_b1_sin_retranqueos(140.0, 300.0, 160.0);
+        apply_single_part(&mut doc2, None, &op).unwrap();
+        let g2 = build_planar_graph(&doc2, None);
+        let layout2 = Layout::detect(&g2).unwrap();
+        let ref_y = layout2.panels[0].flaps[1].bbox_max.y;
+        for p in &layout2.panels {
+            let top_h = p.flaps[1].bbox_max.y - p.fold(1);
+            assert!((top_h - 138.0).abs() < 0.1);
+            assert!((p.flaps[1].bbox_max.y - ref_y).abs() < 0.05);
+        }
+
+        // Case 3: Setbacks on square 200 x 200 x 160 -> small flaps NEVER exceed 200 / 2 = 100 mm
+        let mut doc3 = generate_b1_sin_retranqueos(200.0, 200.0, 160.0);
+        let set_op = AppliedPartOp {
+            kind: PartKind::Setbacks,
+            target_face_centroid: None,
+            target_face_centroids: vec![],
+            params: PartParams {
+                size: 5.0,
+                clearance: 0.0,
+                ..Default::default()
+            },
+        };
+        apply_single_part(&mut doc3, None, &set_op).unwrap();
+        let g3 = build_planar_graph(&doc3, None);
+        let layout3 = Layout::detect(&g3).unwrap();
+        for p in layout3.pair(true) {
+            let small_h = p.flaps[1].bbox_max.y - p.fold(1);
+            assert!(small_h <= layout3.large_width() * 0.5 + 0.05, "small_h={small_h}");
         }
     }
 

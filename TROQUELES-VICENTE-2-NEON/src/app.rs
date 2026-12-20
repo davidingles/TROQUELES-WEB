@@ -420,7 +420,7 @@ impl Tool {
             Tool::Select => "Seleccionar (V · clic o cuadro para añadir · Espacio para alternar con deseleccionar)",
             Tool::Move => "Mover (G)",
             Tool::Stretch => "Desplazar (Shift+M)",
-            Tool::Dimension => "Acotar (M)",
+            Tool::Dimension => "Medir distancia entre 2 líneas (M) · Información temporal (no persistente)",
             Tool::Line => "Línea (L · L×2: curvar · L → Mayús+P: perpendicular)",
             Tool::Perpendicular => "Perpendicular (L → Mayús+P · selecciona una línea base)",
             Tool::Pen => "Pluma",
@@ -565,6 +565,11 @@ pub enum Draft {
     },
     DimStart(Vec2),
     DimFirstVec(u64),
+    MeasureInfo {
+        p1: Vec2,
+        p2: Vec2,
+        dist: f64,
+    },
     DimChainStart(Vec2),
     DimPlace {
         dims: Vec<(Vec2, Vec2, String)>,
@@ -6142,7 +6147,7 @@ impl CadApp {
                     if let Some(id) = self.spatial.nearest_segment(&self.doc, world_raw, f64::INFINITY) {
                         if let Some(Draft::DimFirstVec(id1)) = self.draft {
                             if id1 == id {
-                                self.status = "Selecciona un segundo vector distinto.".into();
+                                self.status = "Selecciona una segunda línea distinta.".into();
                                 return;
                             }
                             if let (Some(i1), Some(i2)) = (self.doc.find_segment_index(id1), self.doc.find_segment_index(id)) {
@@ -6150,25 +6155,28 @@ impl CadApp {
                                 let s2 = self.doc.segments[i2].clone();
                                 if let Some((p1, p2, d)) = geometry::ortho_dimension_between_segments(&s1, &s2) {
                                     self.selected.clear();
-                                    self.draft = Some(Draft::DimPlace {
-                                        dims: vec![(p1, p2, format!("{d:.1} mm"))],
-                                        anchor: p1.mid(p2),
-                                    });
-                                    self.status = format!("Cota ortogonal {d:.1} mm lista: desplázala y haz clic para soltarla.");
+                                    if self.layers.die.editable() {
+                                        self.selected.insert(id1);
+                                        self.selected.insert(id);
+                                    }
+                                    self.draft = Some(Draft::MeasureInfo { p1, p2, dist: d });
+                                    self.status = format!(
+                                        "Distancia entre líneas: {d:.2} mm (solo información · clic en otra línea para nueva medición · Esc para limpiar)."
+                                    );
                                 } else {
                                     self.draft = None;
                                     self.selected.clear();
-                                    self.status = "Los dos vectores están superpuestos (distancia 0 mm).".into();
+                                    self.status = "Las dos líneas están superpuestas (distancia 0 mm).".into();
                                 }
                             }
                         } else {
                             self.draft = Some(Draft::DimFirstVec(id));
                             self.selected.clear();
                             if self.layers.die.editable() { self.selected.insert(id); }
-                            self.status = "Acotar (M×2): 1º vector seleccionado. Haz clic cerca del 2º vector.".into();
+                            self.status = "Medir (M): 1ª línea seleccionada. Haz clic en la 2ª línea.".into();
                         }
                     } else {
-                        self.status = "No hay vectores en el lienzo.".into();
+                        self.status = "No hay líneas en el lienzo.".into();
                     }
                 }
                 DimMode::ChainLine => {
@@ -7193,6 +7201,107 @@ impl CadApp {
         }
     }
 
+    /// Draws a non-persistent gray measurement readout between two lines with large readable text
+    /// positioned away from the mouse cursor so it never gets in the way.
+    fn draw_gray_measure_info(
+        &self,
+        p: &egui::Painter,
+        canvas_rect: Rect,
+        p1: Vec2,
+        p2: Vec2,
+        dist: f64,
+    ) {
+        let sa = self.cam.world_to_screen(canvas_rect, p1);
+        let sb = self.cam.world_to_screen(canvas_rect, p2);
+        let line_col = if self.light_canvas {
+            Color32::from_rgb(0x4b, 0x55, 0x63)
+        } else {
+            Color32::from_rgb(0xb8, 0xc2, 0xcc)
+        };
+        let pill_bg = if self.light_canvas {
+            Color32::from_rgba_unmultiplied(0xf1, 0xf5, 0xf9, 240)
+        } else {
+            Color32::from_rgba_unmultiplied(0x26, 0x2d, 0x36, 238)
+        };
+        let pill_border = if self.light_canvas {
+            Color32::from_rgb(0x64, 0x74, 0x8b)
+        } else {
+            Color32::from_rgb(0x94, 0xa3, 0xb8)
+        };
+        let text_col = if self.light_canvas {
+            Color32::from_rgb(0x1f, 0x29, 0x37)
+        } else {
+            Color32::from_rgb(0xf1, 0xf5, 0xf9)
+        };
+
+        let dv = sb - sa;
+        let len_px = dv.length();
+        let (dir, perp) = if len_px > 1.0 {
+            let d = dv / len_px;
+            (d, EguiVec2::new(-d.y, d.x))
+        } else {
+            (EguiVec2::new(1.0, 0.0), EguiVec2::new(0.0, -1.0))
+        };
+
+        // Dashed gray measurement line + end witness ticks + crisp arrowheads
+        draw_dashed_line(p, sa, sb, Stroke::new(1.8_f32, line_col), 6.0, 4.0);
+        for (end, sign) in [(sa, 1.0_f32), (sb, -1.0_f32)] {
+            p.line_segment(
+                [end - perp * 7.0, end + perp * 7.0],
+                Stroke::new(1.5_f32, line_col),
+            );
+            if len_px >= 18.0 {
+                let tip = end;
+                let back = end + dir * (sign * 9.0);
+                p.add(egui::Shape::convex_polygon(
+                    vec![tip, back + perp * 4.0, back - perp * 4.0],
+                    line_col,
+                    Stroke::NONE,
+                ));
+            }
+        }
+
+        let label = if (dist * 10.0 - (dist * 10.0).round()).abs() < 0.02 {
+            format!("{dist:.1} mm")
+        } else {
+            format!("{dist:.2} mm")
+        };
+        let font = FontId::proportional(19.0);
+        let galley = p.layout_no_wrap(label, font, text_col);
+        let pad = EguiVec2::new(12.0, 6.0);
+        let box_size = galley.size() + pad * 2.0;
+
+        // Place the text badge perpendicular to the midpoint, always on the side away from the cursor
+        let mid = Pos2::new((sa.x + sb.x) * 0.5, (sa.y + sb.y) * 0.5);
+        let mut side = if perp.y <= 0.0 { 1.0_f32 } else { -1.0_f32 };
+        let mut offset_dist = (box_size.y * 0.5 + 22.0).max(34.0);
+        if let Some(mouse) = self.last_screen_mouse {
+            let to_mouse = mouse - mid;
+            if to_mouse.dot(perp * side) > 0.0 {
+                side = -side;
+            }
+            let cand = mid + perp * (side * offset_dist);
+            if cand.distance(mouse) < box_size.x * 0.5 + 44.0 {
+                offset_dist += 46.0;
+            }
+        }
+        let mut center = mid + perp * (side * offset_dist);
+        let margin = 12.0;
+        let min_x = canvas_rect.min.x + RULER_SIZE + box_size.x * 0.5 + margin;
+        let max_x = (canvas_rect.max.x - box_size.x * 0.5 - margin).max(min_x);
+        let min_y = canvas_rect.min.y + RULER_SIZE + box_size.y * 0.5 + margin;
+        let max_y = (canvas_rect.max.y - box_size.y * 0.5 - margin).max(min_y);
+        center.x = center.x.clamp(min_x, max_x);
+        center.y = center.y.clamp(min_y, max_y);
+
+        // Subtle leader line from midpoint to badge
+        p.line_segment([mid, center], Stroke::new(1.0_f32, pill_border.gamma_multiply(0.6)));
+        let badge = Rect::from_center_size(center, box_size);
+        p.rect_filled(badge, 7.0, pill_bg);
+        p.rect_stroke(badge, 7.0, Stroke::new(1.4_f32, pill_border), egui::StrokeKind::Inside);
+        p.galley(badge.min + pad, galley, text_col);
+    }
+
     fn draw_live_draft(
         &self,
         painter: &egui::Painter,
@@ -7923,22 +8032,14 @@ impl CadApp {
                     if id2 != *id1 {
                         if let (Some(i1), Some(i2)) = (self.doc.find_segment_index(*id1), self.doc.find_segment_index(id2)) {
                             if let Some((p1, p2, d)) = geometry::ortho_dimension_between_segments(&self.doc.segments[i1], &self.doc.segments[i2]) {
-                                renderer_2d::draw_dimension_item(
-                                    &p,
-                                    canvas_rect,
-                                    &self.cam,
-                                    p1,
-                                    p2,
-                                    Vec2::ZERO,
-                                    None,
-                                    &format!("{d:.1} mm"),
-                                    self.dim_color,
-                                    self.dim_scale,
-                                );
+                                self.draw_gray_measure_info(&p, canvas_rect, p1, p2, d);
                             }
                         }
                     }
                 }
+            }
+            Draft::MeasureInfo { p1, p2, dist } => {
+                self.draw_gray_measure_info(&p, canvas_rect, *p1, *p2, *dist);
             }
             Draft::DimChainStart(start) => {
                 let (is_horiz, chain) = geometry::chain_parallel_dimensions(&self.doc, *start, self.last_world_mouse);
@@ -15080,7 +15181,7 @@ impl eframe::App for CadApp {
                     Tool::ErasePartial, Tool::Align, Tool::Zoom,
                 ];
 
-                let grid = toolbar::ToolGrid::new(ui.available_width(), all_tools.len() + 6);
+                let grid = toolbar::ToolGrid::new(ui.available_width(), all_tools.len() + 5);
                 grid.show(ui, |ui| {
                     ui.spacing_mut().item_spacing = EguiVec2::new(3.0, 4.0);
                     let (tools, _) = ui.allocate_exact_size(grid.size(), egui::Sense::hover());
@@ -15263,41 +15364,6 @@ impl eframe::App for CadApp {
                                 }
                             }
                         }
-                        // Quick B1 button (right of Zoom): miniature B1 dieline icon
-                        {
-                            let is_active = self.quick_b1_active;
-                            let accent = Color32::from_rgb(0x00, 0xb8, 0xf5);
-                            let (rect, resp) = next_button();
-                            let resp = resp.on_hover_text("Caja B1 rápida (Ancho × Largo × Alto)");
-                            let hovered = resp.hovered();
-                            let disp_accent = if light { darken_for_light(accent) } else { accent };
-                            let bg = if is_active {
-                                if light {
-                                    Color32::from_rgb(0x02, 0x84, 0xc7)
-                                } else {
-                                    Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 56)
-                                }
-                            } else if hovered {
-                                btn_hover
-                            } else {
-                                btn_bg
-                            };
-                            let border = if is_active {
-                                Stroke::new(1.6_f32, if light { Color32::from_rgb(0x03, 0x69, 0xa1) } else { accent })
-                            } else if hovered {
-                                Stroke::new(1.0_f32, disp_accent)
-                            } else {
-                                Stroke::new(1.0_f32, btn_border)
-                            };
-                            let p = ui.painter();
-                            p.rect_filled(rect, 6.0, bg);
-                            p.rect_stroke(rect, 6.0, border, egui::StrokeKind::Inside);
-                            let icon_rect = Rect::from_center_size(rect.center(), EguiVec2::new((rect.width() - 6.0).min(42.0), 22.0));
-                            icons::draw_b1_box_icon(p, icon_rect, light, is_active);
-                            if resp.clicked() {
-                                self.open_quick_b1();
-                            }
-                        }
                     }
                     let action_w = grid.bar_width - tools.width() - 3.0;
                     let category_w = grid.category_width();
@@ -15305,14 +15371,69 @@ impl eframe::App for CadApp {
                         EguiVec2::new(action_w, 60.0),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
+                            // Card Caja B1 rápida (mismo tamaño que las cards de acción)
+                            {
+                                let is_active = self.quick_b1_active;
+                                let accent = Color32::from_rgb(0x00, 0xb8, 0xf5);
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    EguiVec2::new(68.0, 60.0),
+                                    egui::Sense::click(),
+                                );
+                                let resp = resp.on_hover_text(
+                                    "Caja B1 rápida (Ancho × Largo × Alto · separación 8 mm entre solapas)",
+                                );
+                                let hovered = resp.hovered();
+                                let disp_accent = if light { darken_for_light(accent) } else { accent };
+                                let bg = if is_active {
+                                    if light {
+                                        Color32::from_rgb(0x02, 0x84, 0xc7)
+                                    } else {
+                                        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 56)
+                                    }
+                                } else if hovered {
+                                    btn_hover
+                                } else {
+                                    card_bg
+                                };
+                                let border = if is_active || hovered {
+                                    Stroke::new(1.5_f32, disp_accent)
+                                } else {
+                                    Stroke::new(
+                                        1.0_f32,
+                                        if light {
+                                            btn_border
+                                        } else {
+                                            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 120)
+                                        },
+                                    )
+                                };
+                                let p = ui.painter();
+                                p.rect_filled(rect, 8.0, bg);
+                                p.rect_stroke(rect, 8.0, border, egui::StrokeKind::Inside);
+                                let icon_rect = Rect::from_center_size(
+                                    Pos2::new(rect.center().x, rect.min.y + 22.0),
+                                    EguiVec2::new(48.0, 28.0),
+                                );
+                                icons::draw_b1_box_icon(p, icon_rect, light, is_active);
+                                p.text(
+                                    Pos2::new(rect.center().x, rect.max.y - 11.0),
+                                    Align2::CENTER_CENTER,
+                                    "Caja B1",
+                                    FontId::proportional(12.5),
+                                    if is_active && light { Color32::WHITE } else { text_primary },
+                                );
+                                if resp.clicked() {
+                                    self.open_quick_b1();
+                                }
+                            }
                             {
                                 let (r, response) = ui.allocate_exact_size(EguiVec2::new(68., 60.), egui::Sense::click());
                                 let accent = if light { Color32::from_rgb(0, 116, 100) } else { Color32::from_rgb(97, 231, 173) };
                                 let painter = ui.painter();
                                 painter.rect_filled(r, 8., if response.hovered() { btn_hover } else { card_bg });
                                 painter.rect_stroke(r, 8., (1., accent), egui::StrokeKind::Inside);
-                                let icon = Rect::from_center_size(r.center_top() + EguiVec2::new(0., 22.), EguiVec2::new(38., 30.));
-                                icons::draw_category_icon(painter, icon, CatalogCategory::Estuches, accent);
+                                let icon = Rect::from_center_size(r.center_top() + EguiVec2::new(0., 22.), EguiVec2::new(48., 30.));
+                                icons::draw_estuche_dieline_icon(painter, icon, light, self.carton.open);
                                 painter.text(r.center_bottom() - EguiVec2::new(0., 11.), Align2::CENTER_CENTER,
                                     "Estuche", FontId::proportional(12.5), text_primary);
                                 if response.on_hover_text("Crear estuche paso a paso · Caras, tapa, fondo y pegado").clicked() {
@@ -15434,9 +15555,12 @@ impl eframe::App for CadApp {
                             ui.add_space(4.0);
                             ui.separator();
                             ui.add_space(4.0);
-                            // Right: 5 large Library Category Cards — switch the right-side Biblioteca directly (NO modal!)
+                            // Right: Library Category Cards (Estuches removed in favor of Estuche wizard card)
                             ui.spacing_mut().item_spacing = EguiVec2::new(6.0, 0.0);
-                            for cat in CatalogCategory::ALL {
+                            for cat in CatalogCategory::ALL
+                                .into_iter()
+                                .filter(|&c| c != CatalogCategory::Estuches)
+                            {
                                 let lib_slug = match cat {
                                     CatalogCategory::Estuches => "folding-box-dielines",
                                     CatalogCategory::Bandejas => "tray-box-dielines",
@@ -20293,7 +20417,11 @@ impl eframe::App for CadApp {
                         man_ids.as_deref(),
                     );
                 }
-                if !self.layers.die.hidden && self.tool == Tool::Dimension && self.mouse_over_canvas {
+                if !self.layers.die.hidden
+                    && self.tool == Tool::Dimension
+                    && self.dim_mode != DimMode::OrthoVectors
+                    && self.mouse_over_canvas
+                {
                     renderer_2d::draw_dimension_hover_area_overlay(
                         &painter,
                         canvas_rect,
@@ -20382,6 +20510,7 @@ impl eframe::App for CadApp {
                         self.draft,
                         Some(
                             Draft::StretchReady { .. }
+                                | Draft::MeasureInfo { .. }
                                 | Draft::TangentTraces(_)
                                 | Draft::RulerGuideDrag { .. }
                                 | Draft::ParallelRepeat(_)
@@ -22690,17 +22819,29 @@ impl CadApp {
                                 }
                             }
                         });
-                        if ui
-                            .add(
-                                egui::Slider::new(
-                                    &mut params.clearance,
-                                    limits.clearance.0..=limits.clearance.1,
+                        ui.add_enabled_ui(params.count != 3, |ui| {
+                            if ui
+                                .add(
+                                    egui::Slider::new(
+                                        &mut params.clearance,
+                                        limits.clearance.0..=limits.clearance.1,
+                                    )
+                                    .step_by(0.5)
+                                    .text("Holgura (-mm)"),
                                 )
-                                .step_by(0.5)
-                                .text("Holgura (-mm)"),
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        });
+                        if ui
+                            .add_enabled(
+                                params.count != 3,
+                                egui::Button::new("Volver a solapas normales"),
                             )
-                            .changed()
+                            .clicked()
                         {
+                            params.count = 3;
                             changed = true;
                         }
                     }

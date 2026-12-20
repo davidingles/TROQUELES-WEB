@@ -1021,12 +1021,12 @@ pub fn compute_part_settings(
             return (p, lim);
         }
         PartKind::DoubleFlaps => {
-            lim.clearance = (0.0, 10.0);
+            lim.clearance = (2.0, 20.0);
             if raw.is_none() {
                 p.clearance = 2.0;
-                p.count = 0; // 0 = Ambas, 1 = Solo arriba, 2 = Solo abajo
+                p.count = 0; // 0 = Ambas, 1 = Solo arriba, 2 = Solo abajo, 3 = Solapas normales
             }
-            if p.count > 2 {
+            if p.count > 3 {
                 p.count = 0;
             }
             p.clearance = round_half(clamp_f64(p.clearance, lim.clearance.0, lim.clearance.1));
@@ -2204,85 +2204,118 @@ pub fn apply_single_part(
             if main_widths.len() < 2 {
                 return Err("«Solapas dobles» solo aplica a cajas B1 americanas.".into());
             }
-            // Box Width (W) is the smaller of the alternating panel widths (W, L, W, L)
+            // Box Width (small_w) and Length (large_w) from the alternating panel widths
             let layout = b1::Layout::detect(&planar);
-            let box_width = layout.as_ref().map(|b| b.box_width()).unwrap_or_else(|| main_widths
-                .iter()
-                .copied()
-                .fold(f64::INFINITY, f64::min));
-            let target_h = (box_width - params.clearance).max(10.0);
+            let small_w = layout.as_ref().map(|b| b.box_width()).unwrap_or_else(|| {
+                main_widths.iter().copied().fold(f64::INFINITY, f64::min)
+            });
+            let large_w = layout.as_ref().map(|b| b.large_width()).unwrap_or_else(|| {
+                main_widths.iter().copied().fold(0.0_f64, f64::max)
+            });
+            let normal_mode = params.count == 3;
+            let max_large_h = (small_w - 2.0).max(10.0);
+            let max_small_h = (large_w * 0.5).max(10.0);
+            let target_large_h = if normal_mode {
+                (small_w * 0.5).max(10.0)
+            } else {
+                (small_w - params.clearance.max(2.0)).clamp(10.0, max_large_h)
+            };
 
             // Collect top flap faces (above body_max_y) and bottom flap faces (below body_min_y)
-            let top_flaps = layout.as_ref().map(|b| b.flap_row(1)).unwrap_or_else(|| planar
-                .faces
-                .iter()
-                .filter(|f| {
-                    let fh = f.bbox_max.y - f.bbox_min.y;
-                    let fw = f.bbox_max.x - f.bbox_min.x;
-                    f.bbox_min.y >= body_max_y - 2.0 && fh > 5.0 && fw >= med_w * 0.45
-                })
-                .collect());
-            let bot_flaps = layout.as_ref().map(|b| b.flap_row(0)).unwrap_or_else(|| planar
-                .faces
-                .iter()
-                .filter(|f| {
-                    let fh = f.bbox_max.y - f.bbox_min.y;
-                    let fw = f.bbox_max.x - f.bbox_min.x;
-                    f.bbox_max.y <= body_min_y + 2.0 && fh > 5.0 && fw >= med_w * 0.45
-                })
-                .collect());
+            let top_flaps = layout.as_ref().map(|b| b.flap_row(1)).unwrap_or_else(|| {
+                planar
+                    .faces
+                    .iter()
+                    .filter(|f| {
+                        let fh = f.bbox_max.y - f.bbox_min.y;
+                        let fw = f.bbox_max.x - f.bbox_min.x;
+                        f.bbox_min.y >= body_max_y - 2.0 && fh > 5.0 && fw >= med_w * 0.45
+                    })
+                    .collect()
+            });
+            let bot_flaps = layout.as_ref().map(|b| b.flap_row(0)).unwrap_or_else(|| {
+                planar
+                    .faces
+                    .iter()
+                    .filter(|f| {
+                        let fh = f.bbox_max.y - f.bbox_min.y;
+                        let fw = f.bbox_max.x - f.bbox_min.x;
+                        f.bbox_max.y <= body_min_y + 2.0 && fh > 5.0 && fw >= med_w * 0.45
+                    })
+                    .collect()
+            });
 
-            let do_top = params.count == 0 || params.count == 1;
-            let do_bot = params.count == 0 || params.count == 2;
+            let do_top = normal_mode || params.count == 0 || params.count == 1;
+            let do_bot = normal_mode || params.count == 0 || params.count == 2;
+
+            let is_small_flap = |f: &PlanarFace| -> bool {
+                if let Some(ref b) = layout {
+                    b.is_small_panel(f.id)
+                } else {
+                    let fw = f.bbox_max.x - f.bbox_min.x;
+                    (fw - small_w).abs() < (fw - large_w).abs()
+                }
+            };
 
             let mut extended_count = 0usize;
             let mut stretch_row = |flaps: &[&PlanarFace], is_top: bool| {
+                let sign = if is_top { 1.0 } else { -1.0 };
+                // Reference outer Y defined by the large-face flaps so all outer lines stay
+                // strictly parallel-flush whenever neither restriction caps them.
+                let ref_large_outer = flaps
+                    .iter()
+                    .find(|f| !is_small_flap(f))
+                    .map(|f| {
+                        let fold_y = if is_top { f.bbox_min.y } else { f.bbox_max.y };
+                        fold_y + sign * target_large_h
+                    });
+
                 for f in flaps {
-                    let cur_h = f.bbox_max.y - f.bbox_min.y;
-                    let delta = target_h - cur_h;
-                    if delta.abs() < 0.1 {
+                    let fold_y = if is_top { f.bbox_min.y } else { f.bbox_max.y };
+                    let old_outer = if is_top { f.bbox_max.y } else { f.bbox_min.y };
+                    let target_outer = if is_small_flap(f) {
+                        let desired_outer = ref_large_outer
+                            .unwrap_or(fold_y + sign * target_large_h);
+                        let cap_outer = fold_y + sign * max_small_h;
+                        if is_top {
+                            desired_outer.min(cap_outer)
+                        } else {
+                            desired_outer.max(cap_outer)
+                        }
+                    } else {
+                        fold_y + sign * target_large_h
+                    };
+
+                    let shift_y = target_outer - old_outer;
+                    if shift_y.abs() < 0.05 {
                         continue;
                     }
-                    let shift_y = if is_top { delta } else { -delta };
-                    let fold_y = if is_top { f.bbox_min.y } else { f.bbox_max.y };
                     let xl = f.bbox_min.x - 0.5;
                     let xr = f.bbox_max.x + 0.5;
 
-                    let in_flap_zone = |p: Vec2| -> bool {
-                        let in_x = p.x >= xl && p.x <= xr;
-                        let in_y = if is_top {
-                            p.y >= fold_y - 0.5
-                        } else {
-                            p.y <= fold_y + 0.5
-                        };
-                        in_x && in_y
+                    let at_tip = |p: Vec2| -> bool {
+                        p.x >= xl && p.x <= xr && (p.y - old_outer).abs() < 0.5
                     };
-
-                    // Stretch the straight sides, leaving the slot radii and
-                    // narrowing shoulders at the root of each flap in place.
-                    let at_tip = |p: Vec2| in_flap_zone(p) && (p.y-fold_y).abs() > cur_h * 0.66;
                     for seg in &mut doc.segments {
                         if crate::planar::is_auxiliary_segment(seg) {
                             continue;
                         }
                         if at_tip(seg.p1) {
-                            seg.p1.y += shift_y;
+                            seg.p1.y = target_outer;
                         }
                         if at_tip(seg.p2) {
-                            seg.p2.y += shift_y;
+                            seg.p2.y = target_outer;
                         }
                     }
                     for bp in &mut doc.bezier_paths {
-                        if bp.nodes.iter().all(|n| in_flap_zone(n.anchor)) {
-                            for n in &mut bp.nodes {
-                                if at_tip(n.anchor) {
-                                    n.anchor.y += shift_y;
-                                    if let Some(h) = &mut n.handle_in {
-                                        h.y += shift_y;
-                                    }
-                                    if let Some(h) = &mut n.handle_out {
-                                        h.y += shift_y;
-                                    }
+                        for n in &mut bp.nodes {
+                            if at_tip(n.anchor) {
+                                n.anchor.y = target_outer;
+                                if let Some(h) = &mut n.handle_in {
+                                    h.y += shift_y;
+                                }
+                                if let Some(h) = &mut n.handle_out {
+                                    h.y += shift_y;
                                 }
                             }
                         }
@@ -2298,19 +2331,25 @@ pub fn apply_single_part(
                 stretch_row(&bot_flaps, false);
             }
 
+            if normal_mode {
+                return Ok(format!(
+                    "Solapas normales restauradas ({:.1} mm · mitad del ancho {small_w:.0} mm).",
+                    target_large_h
+                ));
+            }
             if extended_count == 0 {
-                return Err(
-                    "No se encontraron solapas de caja B1 para prolongar.".into(),
-                );
+                return Ok(format!(
+                    "Solapas dobles ya ajustadas (grandes ≤ {max_large_h:.1} mm · pequeñas ≤ {max_small_h:.1} mm)."
+                ));
             }
             let side_lbl = match params.count {
                 1 => "superiores",
                 2 => "inferiores",
                 _ => "superiores e inferiores",
             };
+            let actual_small_h = target_large_h.min(max_small_h);
             Ok(format!(
-                "Solapas dobles ({side_lbl}): {extended_count} solapas prolongadas a {target_h:.1} mm (ancho {box_width:.0} - {:.1} mm).",
-                params.clearance
+                "Solapas dobles ({side_lbl}): grandes {target_large_h:.1} mm (máx. {max_large_h:.0}) · pequeñas {actual_small_h:.1} mm (máx. {max_small_h:.0})."
             ))
         }
     }

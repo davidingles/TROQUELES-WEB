@@ -790,6 +790,155 @@ pub fn draw_paste_icon(painter: &Painter, rect: Rect, col: Color32) {
     );
 }
 
+/// Draws a miniature carton dieline icon matching foto 1: left glue tab, 4 body panels with red folds,
+/// top tuck lid with rounded tongue & latch + two angled ears, and semi-automatic snap bottom.
+pub fn draw_estuche_dieline_icon(painter: &Painter, rect: Rect, light: bool, active: bool) {
+    let [cr, cg, cb] = crate::model::StrokeKind::Cut.default_rgb();
+    let [fr, fg, fb] = crate::model::StrokeKind::Fold.default_rgb();
+    let cut_col = if active && light {
+        Color32::WHITE
+    } else if light {
+        Color32::from_rgb(0x00, 0x4b, 0xa0)
+    } else {
+        Color32::from_rgb(cr, cg, cb)
+    };
+    let fold_col = if active && light {
+        Color32::from_rgb(0xfe, 0xca, 0xca)
+    } else if light {
+        Color32::from_rgb(0xb9, 0x1c, 0x1c)
+    } else {
+        Color32::from_rgb(fr, fg, fb)
+    };
+
+    let cut = Stroke::new(1.1_f32, cut_col);
+    let fold = Stroke::new(1.1_f32, fold_col);
+
+    let pt = |u: f32, v: f32| -> Pos2 {
+        Pos2::new(
+            rect.min.x + u * rect.width(),
+            rect.min.y + v * rect.height(),
+        )
+    };
+    let poly = |pts: &[(f32, f32)], stroke: Stroke| {
+        for w in pts.windows(2) {
+            painter.line_segment([pt(w[0].0, w[0].1), pt(w[1].0, w[1].1)], stroke);
+        }
+    };
+
+    // Panel X boundaries: glue [0..0.06], face0 [0.06..0.38], face1 [0.38..0.54], face2 [0.54..0.86], face3 [0.86..1.00]
+    let xs = [0.06_f32, 0.38, 0.54, 0.86, 1.00];
+    let vt = 0.32_f32; // top body fold
+    let vb = 0.80_f32; // bottom body fold
+
+    // 1. Left glue tab
+    poly(
+        &[(xs[0], vt), (0.01, vt + 0.04), (0.01, vb - 0.04), (xs[0], vb)],
+        cut,
+    );
+
+    // 2. Body vertical folds + right outer cut
+    for &x in &xs[0..4] {
+        painter.line_segment([pt(x, vt), pt(x, vb)], fold);
+    }
+    painter.line_segment([pt(xs[4], vt), pt(xs[4], vb)], cut);
+
+    // 3. Top closures:
+    // Face 0: tuck lid + rounded tongue + red tongue crease
+    painter.line_segment([pt(xs[0], vt), pt(xs[1], vt)], fold);
+    poly(
+        &[
+            (xs[0], vt),
+            (xs[0], 0.07),
+            (xs[0] + 0.04, 0.02),
+            (xs[1] - 0.04, 0.02),
+            (xs[1], 0.07),
+            (xs[1], vt),
+        ],
+        cut,
+    );
+    painter.line_segment([pt(xs[0] + 0.04, 0.11), pt(xs[1] - 0.04, 0.11)], fold);
+    painter.line_segment([pt(xs[0], 0.11), pt(xs[0] + 0.04, 0.11)], cut);
+    painter.line_segment([pt(xs[1] - 0.04, 0.11), pt(xs[1], 0.11)], cut);
+
+    // Face 1: ear (angled right)
+    painter.line_segment([pt(xs[1], vt), pt(xs[2], vt)], fold);
+    poly(
+        &[
+            (xs[1], vt),
+            (xs[1], 0.16),
+            (xs[2] - 0.04, 0.16),
+            (xs[2], vt),
+        ],
+        cut,
+    );
+
+    // Face 2: open top cut
+    painter.line_segment([pt(xs[2], vt), pt(xs[3], vt)], cut);
+
+    // Face 3: ear (angled left)
+    painter.line_segment([pt(xs[3], vt), pt(xs[4], vt)], fold);
+    poly(
+        &[
+            (xs[3], vt),
+            (xs[3] + 0.04, 0.16),
+            (xs[4], 0.16),
+            (xs[4], vt),
+        ],
+        cut,
+    );
+
+    // 4. Bottom closures (semi-automatic snap bottom):
+    for i in 0..4 {
+        painter.line_segment([pt(xs[i], vb), pt(xs[i + 1], vb)], fold);
+    }
+    // Face 0: tapered tongue
+    poly(
+        &[
+            (xs[0], vb),
+            (xs[0] + 0.08, 0.98),
+            (xs[1] - 0.08, 0.98),
+            (xs[1], vb),
+        ],
+        cut,
+    );
+    // Face 1: stepped side flap
+    poly(
+        &[
+            (xs[1], vb),
+            (xs[1], 0.98),
+            (xs[1] + 0.08, 0.98),
+            (xs[1] + 0.08, 0.90),
+            (xs[2], vb),
+        ],
+        cut,
+    );
+    // Face 2: window cutout
+    poly(
+        &[
+            (xs[2], vb),
+            (xs[2], 0.98),
+            (xs[2] + 0.07, 0.98),
+            (xs[2] + 0.07, 0.91),
+            (xs[3] - 0.07, 0.91),
+            (xs[3] - 0.07, 0.98),
+            (xs[3], 0.98),
+            (xs[3], vb),
+        ],
+        cut,
+    );
+    // Face 3: mirrored stepped side flap
+    poly(
+        &[
+            (xs[3], vb),
+            (xs[4] - 0.08, 0.90),
+            (xs[4] - 0.08, 0.98),
+            (xs[4], 0.98),
+            (xs[4], vb),
+        ],
+        cut,
+    );
+}
+
 /// Draws a miniature B1 (FEFCO 0201) dieline icon matching the dark-blue cut / red fold layout:
 /// left glue tab + 4 panels (L, A, L, A) + top and bottom slotted flaps.
 pub fn draw_b1_box_icon(painter: &Painter, rect: Rect, light: bool, active: bool) {

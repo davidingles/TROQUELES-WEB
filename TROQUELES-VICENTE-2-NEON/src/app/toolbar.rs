@@ -12,8 +12,8 @@ pub(super) struct ToolGrid {
 
 impl ToolGrid {
     const GAP: f32 = 3.;
-    const FIXED: f32 = 524.;
-    const CARDS: f32 = Self::FIXED + 6. * 66.;
+    const FIXED: f32 = 589.;
+    const CARDS: f32 = Self::FIXED + 5. * 66.;
 
     pub fn new(available: f32, count: usize) -> Self {
         let columns = count.div_ceil(2);
@@ -42,7 +42,7 @@ impl ToolGrid {
     }
 
     pub fn category_width(&self) -> f32 {
-        ((self.bar_width - self.size().x - Self::GAP - Self::FIXED) / 6.)
+        ((self.bar_width - self.size().x - Self::GAP - Self::FIXED) / 5.)
             .floor()
             .clamp(66., 98.)
     }
@@ -163,7 +163,7 @@ impl Icon {
     }
 }
 
-fn button(ui: &mut Ui, icon: Icon, label: &str, active: bool, width: f32) -> bool {
+fn button_with_rect(ui: &mut Ui, icon: Icon, label: &str, active: bool, width: f32) -> (bool, Rect) {
     let (rect, response) = ui.allocate_exact_size(vec2(width, 32.), Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(
@@ -215,10 +215,15 @@ fn button(ui: &mut Ui, icon: Icon, label: &str, active: bool, width: f32) -> boo
         ink,
         active,
     );
-    response
+    let clicked = response
         .on_hover_text(label)
         .on_disabled_hover_text(label)
-        .clicked()
+        .clicked();
+    (clicked, rect)
+}
+
+fn button(ui: &mut Ui, icon: Icon, label: &str, active: bool, width: f32) -> bool {
+    button_with_rect(ui, icon, label, active, width).0
 }
 
 fn toggle(ui: &mut Ui, icon: Icon, label: &str, value: &mut bool) {
@@ -289,23 +294,41 @@ impl CadApp {
             }
         });
         ui.horizontal(|ui| {
-            ui.spacing_mut().slider_width = 79.;
+            ui.spacing_mut().slider_width = 76.;
             ui.add_enabled_ui(self.layers.dims.editable(), |ui| {
+                let mut group_rect = Rect::NOTHING;
                 for (mode, label) in [
                     (DimsMode::Hidden, "Ocultar cotas automáticas"),
                     (DimsMode::Principales, "Cotas principales"),
                     (DimsMode::Todas, "Todas las cotas"),
                 ] {
-                    if button(
+                    let (clicked, rect) = button_with_rect(
                         ui,
                         Icon::Dimensions(mode),
                         label,
                         self.dims_mode == mode,
                         32.,
-                    ) {
+                    );
+                    group_rect = group_rect.union(rect);
+                    if clicked {
                         self.dims_mode = mode;
                     }
                 }
+                if group_rect.is_positive() {
+                    let dark = ui.visuals().dark_mode;
+                    let border_col = if dark {
+                        Color32::from_rgb(110, 130, 155)
+                    } else {
+                        Color32::from_rgb(130, 148, 170)
+                    };
+                    ui.painter().rect_stroke(
+                        group_rect.expand2(vec2(2.5, 1.5)),
+                        8.,
+                        Stroke::new(1.25_f32, border_col),
+                        egui::StrokeKind::Outside,
+                    );
+                }
+                ui.add_space(2.);
                 ui.add_enabled(
                     self.dims_mode != DimsMode::Hidden,
                     egui::Slider::new(&mut self.dims_font_size, 8.0..=22.0).show_value(false),
