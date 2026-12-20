@@ -25,6 +25,8 @@ pub(crate) struct Carton {
     top_drop: f64,
     bottom_drop: f64,
     latch: bool,
+    latch_x: f64,
+    latch_y: f64,
     faces: [f64; 4],
     height: f64,
     top: End,
@@ -35,6 +37,8 @@ pub(crate) struct Carton {
     round: bool,
     gap: f64,
     second_style: bool,
+    snap_swap: bool,
+    snap_scale: f64,
     reinforced: bool,
     angled: bool,
     short: bool,
@@ -43,6 +47,7 @@ pub(crate) struct Carton {
     glue: f64,
     bevel: f64,
     inset: f64,
+    inset_bottom: f64,
 }
 
 impl Default for Carton {
@@ -54,6 +59,8 @@ impl Default for Carton {
             top_drop: 0.,
             bottom_drop: 0.,
             latch: false,
+            latch_x: 9.,
+            latch_y: 2.,
             faces: [120., 60., 120., 60.],
             height: 160.,
             top: End::Tuck,
@@ -64,6 +71,8 @@ impl Default for Carton {
             round: true,
             gap: 1.,
             second_style: false,
+            snap_swap: false,
+            snap_scale: 1.,
             reinforced: false,
             angled: false,
             short: false,
@@ -71,7 +80,8 @@ impl Default for Carton {
             straight: false,
             glue: 15.,
             bevel: 4.,
-            inset: 2.,
+            inset: 0.,
+            inset_bottom: 0.,
         }
     }
 }
@@ -141,8 +151,11 @@ impl Panel<'_> {
         let w = self.width;
         let mid = d * 0.5;
         let reach = mid + d * if c.reinforced { 0.37 } else { 0.258 };
-        let tab = l * if c.second_style { 0.36 } else { 0.485 };
-        match i {
+        let scale = c.snap_scale.clamp(0.5, 1.5);
+        let base_tab = l * if c.second_style { 0.36 } else { 0.485 };
+        let tab = (base_tab * scale).clamp(l * 0.18, (l - 6.).max(l * 0.25));
+        let role = if c.snap_swap && i % 2 == 0 { 2 - i } else { i };
+        match role {
             0 => {
                 let x = ((w - tab) * 0.5).max(1.5).min(w * 0.45);
                 let r = if c.round_lock {
@@ -193,7 +206,9 @@ impl Panel<'_> {
                 self.cut(&path);
             }
             _ => {
-                let h = (l * 0.5 - 1.).max(l * 0.45).min(reach) * if c.short { 0.8 } else { 1. };
+                let base_h =
+                    (l * 0.5 - 1.).max(l * 0.45).min(reach) * if c.short { 0.8 } else { 1. };
+                let h = (base_h * scale).clamp(10., (reach * 1.35).max(base_h));
                 let relief = 1.5_f64.min(w * 0.05).min(h * 0.15);
                 let foot_x = (w * if c.second_style { 0.42 } else { 0.491 })
                     .max(relief + 2.)
@@ -217,7 +232,7 @@ impl Panel<'_> {
                 }
                 path.push((foot_x, step_y));
                 path.push((w, 0.));
-                if i == 3 {
+                if (i == 3) != c.snap_swap {
                     for p in &mut path {
                         p.0 = w - p.0;
                     }
@@ -315,11 +330,17 @@ impl Panel<'_> {
                     }
                 }
                 if c.latch && self.sign > 0. {
-                    let a = (w * 0.1).min(9.);
-                    let depth = (d * 0.06).min(2.);
-                    self.cut(&[(0., d), (a, d), (a, d - depth)]);
-                    self.fold(a, d, w - a, d);
-                    self.cut(&[(w, d), (w - a, d), (w - a, d - depth)]);
+                    let a = c.latch_x.clamp(0.5, (w * 0.35).max(0.5));
+                    let depth = c.latch_y.clamp(0., (d * 0.35).max(0.));
+                    if depth > 0.05 {
+                        self.cut(&[(0., d), (a, d), (a, d - depth)]);
+                        self.fold(a, d, w - a, d);
+                        self.cut(&[(w, d), (w - a, d), (w - a, d - depth)]);
+                    } else {
+                        self.cut(&[(0., d), (a, d)]);
+                        self.fold(a, d, w - a, d);
+                        self.cut(&[(w, d), (w - a, d)]);
+                    }
                 } else {
                     self.fold(0., d, w, d);
                 }
@@ -398,19 +419,29 @@ impl Carton {
         let bot = self.drop_for(-1.);
         let top = h - self.drop_for(1.);
         let g = self.glue;
-        let b = self.bevel;
-        let s = self.inset;
+        let s_top = self.inset.clamp(0., h * 0.25);
+        let s_bot = self.inset_bottom.clamp(0., h * 0.25);
+        let glue_h = (h - s_top - s_bot).max(2.);
+        let b = self.bevel.min(glue_h * 0.45);
         let mut body = Panel {
             doc: &mut doc,
             origin: Vec2::ZERO,
             sign: 1.,
             width: 0.,
         };
-        if s > 0. {
-            body.cut(&[(0., h - s), (0., h)]);
+        if s_bot > 0. {
+            body.cut(&[(0., 0.), (0., s_bot)]);
         }
-        body.fold(0., 0., 0., h - s);
-        body.cut(&[(0., 0.), (-g, b), (-g, h - s - b), (0., h - s)]);
+        if s_top > 0. {
+            body.cut(&[(0., h - s_top), (0., h)]);
+        }
+        body.fold(0., s_bot, 0., h - s_top);
+        body.cut(&[
+            (0., s_bot),
+            (-g, s_bot + b),
+            (-g, h - s_top - b),
+            (0., h - s_top),
+        ]);
         let mut x = 0.;
         for (i, width) in self.faces.into_iter().enumerate() {
             if i > 0 {
@@ -488,19 +519,25 @@ fn preview_focused(ui: &Ui, rect: Rect, c: Carton, dimensions: bool, focus: Prev
         }
         PreviewFocus::TopSetback => {
             let is_top = c.top == End::Tuck;
-            let central = if is_top { c.central } else { c.base_central };
-            let jx = if central {
-                c.faces[0] + c.faces[1]
-            } else {
-                c.faces[0]
-            };
-            let jy = if is_top { c.height } else { 0. };
+            let x0 = c.faces[0];
+            let x1 = c.faces[0] + c.faces[1];
+            for seg in &doc.segments {
+                for p in [seg.p1, seg.p2] {
+                    let in_x = p.x >= x0 - 10. && p.x <= x1 + 10.;
+                    let in_y = if is_top {
+                        p.y >= c.height - 14.
+                    } else {
+                        p.y <= 14.
+                    };
+                    if in_x && in_y {
+                        bounds.extend_with(xy(p));
+                    }
+                }
+            }
+            if bounds.is_positive() {
+                bounds = bounds.expand(8.);
+            }
             let drop_val = if is_top { c.top_drop } else { c.bottom_drop };
-            let sy = (drop_val.max(c.gap).max(4.) * 3.5).clamp(14., 30.);
-            let aspect = (area.width() / area.height().max(1.)).clamp(1.2, 3.2) as f64;
-            let sx = sy * aspect;
-            bounds.extend_with(xy(Vec2::new(jx - sx, jy - sy)));
-            bounds.extend_with(xy(Vec2::new(jx + sx, jy + sy)));
             let drop_txt = if drop_val > 0. {
                 format!("{drop_val:.1} mm")
             } else {
@@ -1019,11 +1056,13 @@ enum Step {
     Retranqueos,
     Lengueta,
     Fondo,
+    FondoPosicion,
+    FondoSemiPos,
     FondoRetranqueo,
     FondoSemi,
 }
 
-const STEPS: [(Step, &str); 11] = [
+const STEPS: [(Step, &str); 13] = [
     (Step::Medidas, "Medidas"),
     (Step::Caras, "Caras"),
     (Step::Pegado, "Pegado"),
@@ -1033,6 +1072,8 @@ const STEPS: [(Step, &str); 11] = [
     (Step::Retranqueos, "Retranqueos"),
     (Step::Lengueta, "Lengüeta"),
     (Step::Fondo, "Fondo"),
+    (Step::FondoPosicion, "Posición fondo"),
+    (Step::FondoSemiPos, "Posición fondo"),
     (Step::FondoRetranqueo, "Retranqueo inf."),
     (Step::FondoSemi, "Semiautomático"),
 ];
@@ -1156,7 +1197,8 @@ impl Wizard {
                         c.faces[3] = c.faces[1];
                     }
                     if self.fields.mm(ui, "Alto", &mut c.height, 10., 5000.) {
-                        c.inset = c.inset.min(c.height * 0.2);
+                        c.inset = c.inset.min(c.height * 0.25);
+                        c.inset_bottom = c.inset_bottom.min(c.height * 0.25);
                         c.bevel = c.bevel.min(c.height * 0.25);
                     }
                 });
@@ -1182,9 +1224,19 @@ impl Wizard {
                 ui.horizontal_wrapped(|ui| {
                     self.fields.mm(ui, "Ancho", &mut c.glue, 2., 100.);
                     self.fields
-                        .mm(ui, "Separación", &mut c.inset, 0., c.height * 0.2);
+                        .mm(ui, "Separación sup.", &mut c.inset, 0., c.height * 0.25);
                     if c.inset < 0.05 {
                         c.inset = 0.;
+                    }
+                    self.fields.mm(
+                        ui,
+                        "Separación inf.",
+                        &mut c.inset_bottom,
+                        0.,
+                        c.height * 0.25,
+                    );
+                    if c.inset_bottom < 0.05 {
+                        c.inset_bottom = 0.;
                     }
                     self.fields
                         .mm(ui, "Chaflán", &mut c.bevel, 0., c.height * 0.25);
@@ -1236,20 +1288,6 @@ impl Wizard {
                         }
                     }
                 });
-                if top && c.top == End::Tuck {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.strong("Cierre");
-                        ui.selectable_value(&mut c.latch, false, "Lengüeta simple");
-                        ui.selectable_value(&mut c.latch, true, "Pestillo de seguridad");
-                    });
-                }
-                if !top && c.base == End::Tuck {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Solapa inferior");
-                        ui.selectable_value(&mut c.base_central, false, "Izquierda · cara 1");
-                        ui.selectable_value(&mut c.base_central, true, "Central · cara 3");
-                    });
-                }
                 if !top && c.base == End::Auto {
                     ui.label("Fondo automático con dos alas para encolar y hendidos a 45°.");
                 }
@@ -1296,10 +1334,74 @@ impl Wizard {
                 separation(ui, &mut self.fields, Relief::Side, &mut c.gap, max_gap);
             }
             Step::Lengueta => {
-                ui.strong("Lengüeta de cierre");
+                ui.strong("Lengüeta y cierre");
+                let lid_w = if c.central { c.faces[2] } else { c.faces[0] };
+                let lid_d = c.faces[1].min(c.faces[3]);
+                let max_lx = (lid_w * 0.35).max(1.);
+                let max_ly = (lid_d * 0.35).max(1.);
+                c.latch_x = c.latch_x.clamp(0.5, max_lx);
+                c.latch_y = c.latch_y.clamp(0., max_ly);
                 ui.horizontal_wrapped(|ui| {
                     self.fields.mm(ui, "Lengüeta (mm)", &mut c.tongue, 2., 150.);
                     ui.toggle_value(&mut c.round, "Con radio");
+                    if c.top == End::Tuck {
+                        ui.add_space(12.);
+                        ui.strong("Cierre");
+                        ui.selectable_value(&mut c.latch, false, "Lengüeta simple");
+                        ui.selectable_value(&mut c.latch, true, "Pestillo de seguridad");
+                    }
+                });
+                if c.top == End::Tuck && c.latch {
+                    ui.horizontal_wrapped(|ui| {
+                        self.fields
+                            .mm(ui, "Retranqueo horiz.", &mut c.latch_x, 0.5, max_lx);
+                        self.fields
+                            .mm(ui, "Retranqueo vert.", &mut c.latch_y, 0., max_ly);
+                    });
+                }
+            }
+            Step::FondoPosicion => {
+                ui.strong("Posición de la solapa inferior");
+                ui.horizontal(|ui| {
+                    for (base_central, label) in
+                        [(false, "Izquierda · cara 1"), (true, "Central · cara 3")]
+                    {
+                        if choice(
+                            ui,
+                            half_w,
+                            label,
+                            Carton {
+                                base: End::Tuck,
+                                base_central,
+                                ..sample
+                            },
+                            c.base_central == base_central,
+                        ) {
+                            c.base_central = base_central;
+                        }
+                    }
+                });
+            }
+            Step::FondoSemiPos => {
+                ui.strong("Posición de las caras principales del fondo semiautomático");
+                ui.horizontal(|ui| {
+                    for (snap_swap, label) in
+                        [(false, "Estándar · cara 1"), (true, "Invertida · cara 3")]
+                    {
+                        if choice(
+                            ui,
+                            half_w,
+                            label,
+                            Carton {
+                                base: End::Snap,
+                                snap_swap,
+                                ..sample
+                            },
+                            c.snap_swap == snap_swap,
+                        ) {
+                            c.snap_swap = snap_swap;
+                        }
+                    }
                 });
             }
             Step::FondoRetranqueo => {
@@ -1353,6 +1455,8 @@ impl Wizard {
             Step::Orejas | Step::Retranqueos | Step::Lengueta => {
                 self.carton.top == End::Tuck || self.carton.base == End::Tuck
             }
+            Step::FondoPosicion => self.carton.base == End::Tuck,
+            Step::FondoSemiPos => self.carton.base == End::Snap,
             Step::FondoRetranqueo => matches!(self.carton.base, End::Snap | End::Tuck),
             Step::FondoSemi => self.carton.base == End::Snap,
             _ => true,
@@ -1505,11 +1609,32 @@ impl Wizard {
                     if step_idx < Step::Fondo.index() && self.editing.is_none() {
                         model.base = End::Open;
                     }
-                    let preview_h = ui.available_height().max(120.);
+                    let slider_h = if self.step == Step::FondoSemi { 44. } else { 0. };
+                    let preview_h = (ui.available_height() - slider_h).max(120.);
                     let (r, _) =
                         ui.allocate_exact_size(vec2(modal_w, preview_h), egui::Sense::hover());
                     ui.painter().rect_filled(r, 7., BG);
                     preview_focused(ui, r, model, true, self.preview_focus());
+                    if self.step == Step::FondoSemi {
+                        ui.allocate_ui_with_layout(
+                            vec2(modal_w, 32.),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.strong("Ajuste encaje (caras principales H · caras 2 y 4 V)");
+                                ui.spacing_mut().slider_width = (modal_w - 460.).max(160.);
+                                ui.add(
+                                    egui::Slider::new(&mut self.carton.snap_scale, 0.5..=1.5)
+                                        .step_by(0.01)
+                                        .custom_formatter(|v, _| format!("{:.0}%", v * 100.)),
+                                );
+                                if (self.carton.snap_scale - 1.0).abs() > 0.005
+                                    && ui.button("100%").clicked()
+                                {
+                                    self.carton.snap_scale = 1.0;
+                                }
+                            },
+                        );
+                    }
                 },
             );
 
@@ -1859,7 +1984,7 @@ mod tests {
             );
         }
 
-        // With Semiautomático (Snap), Retranqueo inf. and Semiautomático appear after Fondo
+        // With Semiautomático (Snap), Posición fondo, Retranqueo inf. and Semiautomático appear after Fondo
         wizard.carton.base = End::Snap;
         let visible: Vec<_> = STEPS
             .iter()
@@ -1869,8 +1994,51 @@ mod tests {
         let fondo_pos = visible.iter().position(|&s| s == Step::Fondo).unwrap();
         assert_eq!(
             &visible[fondo_pos..],
-            &[Step::Fondo, Step::FondoRetranqueo, Step::FondoSemi]
+            &[
+                Step::Fondo,
+                Step::FondoSemiPos,
+                Step::FondoRetranqueo,
+                Step::FondoSemi
+            ]
         );
+
+        // With Con solapa (Tuck), Posición fondo and Retranqueo inf. appear after Fondo
+        wizard.carton.base = End::Tuck;
+        let visible: Vec<_> = STEPS
+            .iter()
+            .map(|&(s, _)| s)
+            .filter(|&s| wizard.visible(s))
+            .collect();
+        let fondo_pos = visible.iter().position(|&s| s == Step::Fondo).unwrap();
+        assert_eq!(
+            &visible[fondo_pos..],
+            &[Step::Fondo, Step::FondoPosicion, Step::FondoRetranqueo]
+        );
+    }
+
+    #[test]
+    fn glue_insets_latch_offsets_and_snap_swap_scale_build_valid_graphs() {
+        let def = Carton::default();
+        assert_eq!(def.inset, 0.);
+        assert_eq!(def.inset_bottom, 0.);
+        assert_eq!(def.ear, 4);
+
+        let c = Carton {
+            inset: 3.,
+            inset_bottom: 4.,
+            latch: true,
+            latch_x: 12.,
+            latch_y: 3.,
+            base: End::Snap,
+            snap_swap: true,
+            snap_scale: 1.25,
+            ..def
+        };
+        let doc = c.document();
+        let mut graph = PlanarGraph::default();
+        graph.ensure_updated(&doc, None);
+        assert_eq!(graph.solid_face_count(), 13);
+        assert_eq!(graph.hinges.len(), 12);
     }
 
     #[test]
@@ -1983,7 +2151,12 @@ mod tests {
         assert_eq!(wizard.step, Step::Medidas);
 
         // Press Enter through all visible tabs
-        for &(expected, _) in &STEPS[1..] {
+        let visible_steps: Vec<_> = STEPS
+            .iter()
+            .map(|&(s, _)| s)
+            .filter(|&s| wizard.visible(s))
+            .collect();
+        for &expected in &visible_steps[1..] {
             assert!(step_frame(&mut wizard, vec![key(Key::Enter)]).is_none());
             assert_eq!(
                 wizard.step, expected,
@@ -2007,8 +2180,8 @@ mod tests {
             "Backspace into Pegado should focus last input"
         );
 
-        // Step back through Pegado (3 inputs) -> Caras -> Medidas
-        for expected_idx in [1usize, 0] {
+        // Step back through Pegado (4 inputs: Ancho, Sep. sup., Sep. inf., Chaflán) -> Caras -> Medidas
+        for expected_idx in [2usize, 1, 0] {
             step_frame(&mut wizard, vec![key(Key::Backspace)]);
             step_frame(&mut wizard, vec![]);
             assert_eq!(wizard.step, Step::Pegado);
