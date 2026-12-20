@@ -27,6 +27,7 @@ pub(crate) struct Carton {
     latch: bool,
     latch_x: f64,
     latch_y: f64,
+    latch_offset: f64,
     faces: [f64; 4],
     height: f64,
     top: End,
@@ -35,6 +36,7 @@ pub(crate) struct Carton {
     base_central: bool,
     tongue: f64,
     round: bool,
+    tongue_radius: f64,
     gap: f64,
     second_style: bool,
     snap_swap: bool,
@@ -61,6 +63,7 @@ impl Default for Carton {
             latch: false,
             latch_x: 9.,
             latch_y: 2.,
+            latch_offset: 0.,
             faces: [120., 60., 120., 60.],
             height: 160.,
             top: End::Tuck,
@@ -69,6 +72,7 @@ impl Default for Carton {
             base_central: true,
             tongue: 18.,
             round: true,
+            tongue_radius: 12.,
             gap: 1.,
             second_style: false,
             snap_swap: false,
@@ -108,18 +112,48 @@ impl Panel<'_> {
                 .add_segment(self.point(x, y), self.point(u, v), Cut, None, None);
         }
     }
-    fn tongue(&mut self, a: f64, b: f64, y: f64, h: f64, rounded: bool) {
-        if !rounded {
-            self.cut(&[(a, y), (a, y + h), (b, y + h), (b, y)]);
+    fn tongue(
+        &mut self,
+        a: f64,
+        b: f64,
+        y: f64,
+        h: f64,
+        rounded: bool,
+        radius: f64,
+        split_y: f64,
+    ) {
+        let split = split_y.clamp(0., (h - 0.5).max(0.));
+        let r = if rounded {
+            radius.clamp(0., (h - split).min((b - a) * 0.49))
+        } else {
+            0.
+        };
+        if r <= 0.05 {
+            let mut path = vec![(a, y)];
+            if split > 0.05 {
+                path.push((a, y + split));
+            }
+            path.push((a, y + h));
+            path.push((b, y + h));
+            if split > 0.05 {
+                path.push((b, y + split));
+            }
+            path.push((b, y));
+            self.cut(&path);
             return;
         }
-        let r = (h * 0.65).min((b - a) * 0.22).min(12.);
         let mut path = vec![(a, y)];
+        if split > 0.05 && split < h - r - 0.05 {
+            path.push((a, y + split));
+        }
         for (center, start) in [(a + r, 2.), (b - r, 1.)] {
             for i in 0..=8 {
                 let t = (start - i as f64 / 8.) * std::f64::consts::FRAC_PI_2;
                 path.push((center + r * t.cos(), y + h - r + r * t.sin()));
             }
+        }
+        if split > 0.05 && split < h - r - 0.05 {
+            path.push((b, y + split));
         }
         path.push((b, y));
         self.cut(&path);
@@ -151,9 +185,13 @@ impl Panel<'_> {
         let w = self.width;
         let mid = d * 0.5;
         let reach = mid + d * if c.reinforced { 0.37 } else { 0.258 };
-        let scale = c.snap_scale.clamp(0.5, 1.5);
+        let scale = c.snap_scale.clamp(0.4, 1.7);
         let base_tab = l * if c.second_style { 0.36 } else { 0.485 };
-        let tab = (base_tab * scale).clamp(l * 0.18, (l - 6.).max(l * 0.25));
+        let tab = (base_tab * scale).clamp(l * 0.16, (l - 6.).max(l * 0.25));
+        let w_win = if c.snap_swap { c.faces[0] } else { c.faces[2] };
+        let relief_win = 1.5_f64.min(w_win * 0.05).min(reach * 0.15);
+        let notch_win = (tab + 1.5).min((w_win - 2. * relief_win - 2.).max(1.));
+        let window_shoulder_x = ((w_win - notch_win) * 0.5).max(relief_win + 1.);
         let role = if c.snap_swap && i % 2 == 0 { 2 - i } else { i };
         match role {
             0 => {
@@ -206,9 +244,8 @@ impl Panel<'_> {
                 self.cut(&path);
             }
             _ => {
-                let base_h =
+                let h =
                     (l * 0.5 - 1.).max(l * 0.45).min(reach) * if c.short { 0.8 } else { 1. };
-                let h = (base_h * scale).clamp(10., (reach * 1.35).max(base_h));
                 let relief = 1.5_f64.min(w * 0.05).min(h * 0.15);
                 let foot_x = (w * if c.second_style { 0.42 } else { 0.491 })
                     .max(relief + 2.)
@@ -218,9 +255,10 @@ impl Panel<'_> {
                 } else {
                     0.
                 };
-                let mut step_y = ((w - foot_x) * 0.5).min((h - r - 1.5).max(h * 0.3));
+                let max_step_y = (h - r - 1.5).max(2.0);
+                let mut step_y = window_shoulder_x.clamp(2.0, max_step_y);
                 if c.straight {
-                    step_y *= 0.65;
+                    step_y = (step_y * 0.65).max(2.0);
                 }
                 let mut path = Vec::new();
                 Self::push_arc(&mut path, 0., relief, relief, -FRAC_PI_2, 0., 5);
@@ -329,22 +367,29 @@ impl Panel<'_> {
                         self.cut(&[(x, 0.), (x, d)]);
                     }
                 }
+                let mut split_y = 0.;
                 if c.latch && self.sign > 0. {
                     let a = c.latch_x.clamp(0.5, (w * 0.35).max(0.5));
                     let depth = c.latch_y.clamp(0., (d * 0.35).max(0.));
-                    if depth > 0.05 {
-                        self.cut(&[(0., d), (a, d), (a, d - depth)]);
-                        self.fold(a, d, w - a, d);
-                        self.cut(&[(w, d), (w - a, d), (w - a, d - depth)]);
-                    } else {
-                        self.cut(&[(0., d), (a, d)]);
-                        self.fold(a, d, w - a, d);
-                        self.cut(&[(w, d), (w - a, d)]);
+                    let offset = c.latch_offset.clamp(0., (c.tongue * 0.5).max(0.));
+                    split_y = offset;
+                    let ly = d + offset;
+                    let bot_y = ly - depth;
+                    self.fold(a, d, w - a, d);
+                    for (edge_x, inner_x) in [(0., a), (w, w - a)] {
+                        let mut l_cut = vec![(edge_x, ly), (inner_x, ly)];
+                        if depth > 0.05 {
+                            if offset > 0.05 && bot_y < d - 0.05 {
+                                l_cut.push((inner_x, d));
+                            }
+                            l_cut.push((inner_x, bot_y));
+                        }
+                        self.cut(&l_cut);
                     }
                 } else {
                     self.fold(0., d, w, d);
                 }
-                self.tongue(0., w, d, c.tongue, c.round);
+                self.tongue(0., w, d, c.tongue, c.round, c.tongue_radius, split_y);
             }
             End::Tuck => self.ear(i, central, c, (d * 0.7).min(l * 0.47)),
             End::Seal => {
@@ -593,11 +638,19 @@ fn preview_focused(ui: &Ui, rect: Rect, c: Carton, dimensions: bool, focus: Prev
             if bounds.is_positive() {
                 bounds = bounds.expand(8.);
             }
-            badge = Some(format!(
-                "Zoom · Lengüeta: {:.1} mm ({})",
-                c.tongue,
-                if c.round { "con radio" } else { "recta" }
-            ));
+            let corner_txt = if c.round {
+                format!("radio {:.1} mm", c.tongue_radius)
+            } else {
+                "recta".into()
+            };
+            badge = Some(if is_top && c.latch {
+                format!(
+                    "Zoom · Lengüeta: {:.1} mm ({corner_txt})   ·   Pestillo: horiz. {:.1} · corte {:.1} · retranqueo {:.1} mm",
+                    c.tongue, c.latch_x, c.latch_y, c.latch_offset
+                )
+            } else {
+                format!("Zoom · Lengüeta: {:.1} mm ({corner_txt})", c.tongue)
+            });
         }
         PreviewFocus::Ear => {
             let is_top = c.top == End::Tuck;
@@ -981,6 +1034,69 @@ fn separation(ui: &mut Ui, fields: &mut Fields, kind: Relief, amount: &mut f64, 
     });
 }
 
+fn latch_card(ui: &mut Ui, width: f32, title: &str, subtitle: &str, with_latch: bool, active: bool) -> bool {
+    let (r, response) = ui.allocate_exact_size(vec2(width, 62.), egui::Sense::click());
+    let color = if active {
+        GREEN
+    } else if response.hovered() {
+        BLUE
+    } else {
+        Color32::from_rgb(63, 82, 103)
+    };
+    let p = ui.painter();
+    p.rect_filled(
+        r,
+        8.,
+        if active {
+            Color32::from_rgb(12, 53, 56)
+        } else {
+            BG
+        },
+    );
+    p.rect_stroke(
+        r,
+        8.,
+        (if active { 2. } else { 1. }, color),
+        egui::StrokeKind::Inside,
+    );
+    // Mini schematic of lid top + fold + optional L-latch
+    let x0 = r.left() + 18.;
+    let x1 = x0 + 68.;
+    let ym = r.center().y + 5.;
+    let yt = r.top() + 14.;
+    let yb = r.bottom() - 10.;
+    p.line_segment([pos2(x0, yb), pos2(x0, yt + 6.)], (1.6, BLUE));
+    p.line_segment([pos2(x0, yt + 6.), pos2(x0 + 6., yt)], (1.6, BLUE));
+    p.line_segment([pos2(x0 + 6., yt), pos2(x1 - 6., yt)], (1.6, BLUE));
+    p.line_segment([pos2(x1 - 6., yt), pos2(x1, yt + 6.)], (1.6, BLUE));
+    p.line_segment([pos2(x1, yt + 6.), pos2(x1, yb)], (1.6, BLUE));
+    if with_latch {
+        let a = 14.;
+        p.line_segment([pos2(x0, ym), pos2(x0 + a, ym)], (1.8, BLUE));
+        p.line_segment([pos2(x0 + a, ym), pos2(x0 + a, ym + 9.)], (1.8, BLUE));
+        p.line_segment([pos2(x0 + a, ym), pos2(x1 - a, ym)], (2.0, RED));
+        p.line_segment([pos2(x1 - a, ym), pos2(x1, ym)], (1.8, BLUE));
+        p.line_segment([pos2(x1 - a, ym), pos2(x1 - a, ym + 9.)], (1.8, BLUE));
+    } else {
+        p.line_segment([pos2(x0, ym), pos2(x1, ym)], (2.0, RED));
+    }
+    p.text(
+        pos2(x1 + 16., r.center().y - 8.),
+        egui::Align2::LEFT_CENTER,
+        title,
+        egui::FontId::proportional(14.),
+        if active { GREEN } else { Color32::WHITE },
+    );
+    p.text(
+        pos2(x1 + 16., r.center().y + 10.),
+        egui::Align2::LEFT_CENTER,
+        subtitle,
+        egui::FontId::proportional(12.),
+        Color32::from_gray(165),
+    );
+    response.clicked()
+}
+
 fn ear_card(ui: &mut Ui, width: f32, c: &mut Carton, index: usize) {
     let (r, response) = ui.allocate_exact_size(vec2(width, 86.), egui::Sense::click());
     if response.clicked() {
@@ -1334,31 +1450,94 @@ impl Wizard {
                 separation(ui, &mut self.fields, Relief::Side, &mut c.gap, max_gap);
             }
             Step::Lengueta => {
-                ui.strong("Lengüeta y cierre");
                 let lid_w = if c.central { c.faces[2] } else { c.faces[0] };
                 let lid_d = c.faces[1].min(c.faces[3]);
+                let max_r = c.tongue.min(lid_w * 0.49).max(0.5);
                 let max_lx = (lid_w * 0.35).max(1.);
                 let max_ly = (lid_d * 0.35).max(1.);
+                let max_off = (c.tongue * 0.5).max(0.5);
+                c.tongue_radius = c.tongue_radius.clamp(0.5, max_r);
                 c.latch_x = c.latch_x.clamp(0.5, max_lx);
                 c.latch_y = c.latch_y.clamp(0., max_ly);
+                c.latch_offset = c.latch_offset.clamp(0., max_off);
+
+                if c.top == End::Tuck {
+                    ui.strong("Tipo de cierre de la lengüeta");
+                    ui.horizontal(|ui| {
+                        if latch_card(
+                            ui,
+                            half_w,
+                            "Lengüeta simple",
+                            "Hendido continuo sin cortes laterales",
+                            false,
+                            !c.latch,
+                        ) {
+                            c.latch = false;
+                        }
+                        if latch_card(
+                            ui,
+                            half_w,
+                            "Pestillo de seguridad",
+                            "Cortes laterales en L para bloquear el cierre",
+                            true,
+                            c.latch,
+                        ) {
+                            c.latch = true;
+                        }
+                    });
+                } else {
+                    ui.strong("Lengüeta de cierre");
+                }
+
                 ui.horizontal_wrapped(|ui| {
                     self.fields.mm(ui, "Lengüeta (mm)", &mut c.tongue, 2., 150.);
-                    ui.toggle_value(&mut c.round, "Con radio");
-                    if c.top == End::Tuck {
-                        ui.add_space(12.);
-                        ui.strong("Cierre");
-                        ui.selectable_value(&mut c.latch, false, "Lengüeta simple");
-                        ui.selectable_value(&mut c.latch, true, "Pestillo de seguridad");
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new("Esquinas").size(13.).strong());
+                        ui.horizontal(|ui| {
+                            let pill = |ui: &mut Ui, label: &str, active: bool| -> bool {
+                                let fill = if active {
+                                    Color32::from_rgb(12, 110, 142)
+                                } else {
+                                    BG
+                                };
+                                let stroke = if active {
+                                    (1.5, GREEN)
+                                } else {
+                                    (1., Color32::from_rgb(63, 82, 103))
+                                };
+                                ui.add(
+                                    egui::Button::new(
+                                        egui::RichText::new(label)
+                                            .size(13.)
+                                            .color(if active { Color32::WHITE } else { Color32::from_gray(195) }),
+                                    )
+                                    .fill(fill)
+                                    .stroke(stroke)
+                                    .min_size(vec2(72., 38.)),
+                                )
+                                .clicked()
+                            };
+                            if pill(ui, "Rectas", !c.round) {
+                                c.round = false;
+                            }
+                            if pill(ui, "Con radio", c.round) {
+                                c.round = true;
+                            }
+                        });
+                    });
+                    if c.round {
+                        self.fields
+                            .mm(ui, "Radio (mm)", &mut c.tongue_radius, 0.5, max_r);
                     }
-                });
-                if c.top == End::Tuck && c.latch {
-                    ui.horizontal_wrapped(|ui| {
+                    if c.top == End::Tuck && c.latch {
                         self.fields
                             .mm(ui, "Retranqueo horiz.", &mut c.latch_x, 0.5, max_lx);
                         self.fields
-                            .mm(ui, "Retranqueo vert.", &mut c.latch_y, 0., max_ly);
-                    });
-                }
+                            .mm(ui, "Longitud corte", &mut c.latch_y, 0., max_ly);
+                        self.fields
+                            .mm(ui, "Retranqueo", &mut c.latch_offset, 0., max_off);
+                    }
+                });
             }
             Step::FondoPosicion => {
                 ui.strong("Posición de la solapa inferior");
@@ -1620,10 +1799,10 @@ impl Wizard {
                             vec2(modal_w, 32.),
                             egui::Layout::left_to_right(egui::Align::Center),
                             |ui| {
-                                ui.strong("Ajuste encaje (caras principales H · caras 2 y 4 V)");
-                                ui.spacing_mut().slider_width = (modal_w - 460.).max(160.);
+                                ui.strong("Ajuste encaje (caras principales H · vértice caras 2 y 4 V)");
+                                ui.spacing_mut().slider_width = (modal_w - 490.).max(160.);
                                 ui.add(
-                                    egui::Slider::new(&mut self.carton.snap_scale, 0.5..=1.5)
+                                    egui::Slider::new(&mut self.carton.snap_scale, 0.4..=1.7)
                                         .step_by(0.01)
                                         .custom_formatter(|v, _| format!("{:.0}%", v * 100.)),
                                 );
@@ -2028,7 +2207,9 @@ mod tests {
             inset_bottom: 4.,
             latch: true,
             latch_x: 12.,
-            latch_y: 3.,
+            latch_y: 4.,
+            latch_offset: 2.,
+            tongue_radius: 6.,
             base: End::Snap,
             snap_swap: true,
             snap_scale: 1.25,
@@ -2039,6 +2220,76 @@ mod tests {
         graph.ensure_updated(&doc, None);
         assert_eq!(graph.solid_face_count(), 13);
         assert_eq!(graph.hinges.len(), 12);
+
+        // Red crease line of tongue stays strictly at y = height + depth even when latch_offset > 0
+        let fold_y = c.height + c.faces[1].min(c.faces[3]);
+        assert!(doc.segments.iter().any(|s| s.kind == Fold
+            && (s.p1.y - fold_y).abs() < 1e-6
+            && (s.p2.y - fold_y).abs() < 1e-6));
+        // L-cut horizontal segment sits at y = fold_y + latch_offset
+        let l_cut_y = fold_y + c.latch_offset;
+        assert!(doc.segments.iter().any(|s| s.kind == Cut
+            && (s.p1.y - l_cut_y).abs() < 1e-6
+            && (s.p2.y - l_cut_y).abs() < 1e-6
+            && (s.p1.x - s.p2.x).abs() > 11.9));
+    }
+
+    #[test]
+    fn snap_side_flap_vertex_distance_equals_window_inner_shoulder() {
+        for snap_scale in [0.65, 1.0, 1.35] {
+            for snap_swap in [false, true] {
+                let c = Carton {
+                    faces: [90., 90., 90., 90.],
+                    height: 180.,
+                    base: End::Snap,
+                    snap_swap,
+                    snap_scale,
+                    straight: false,
+                    ..Default::default()
+                };
+                let doc = c.document();
+                // Window panel (role 2): Panel 0 if snap_swap else Panel 2
+                let win_x0 = if snap_swap { 0. } else { 180. };
+                let win_x1 = win_x0 + 90.;
+                let mid_y = -45.; // -d * 0.5
+                // Horizontal inner window segment at y = -45. gives x = distance from vertical fold to inner vertex
+                let win_seg = doc
+                    .segments
+                    .iter()
+                    .find(|s| {
+                        s.kind == Cut
+                            && (s.p1.y - mid_y).abs() < 1e-4
+                            && (s.p2.y - mid_y).abs() < 1e-4
+                            && s.p1.x >= win_x0
+                            && s.p2.x <= win_x1
+                    })
+                    .expect("window inner horizontal segment");
+                let inner_x_left = win_seg.p1.x.min(win_seg.p2.x);
+                let horiz_dist = inner_x_left - win_x0;
+
+                // Side flap (cara 2: Panel 1, x in 90..180): diagonal ends at the fold corner (y = 0)
+                // and starts at the vertex (foot_x, -step_y).
+                let diag = doc
+                    .segments
+                    .iter()
+                    .find(|s| {
+                        s.kind == Cut
+                            && s.p1.x >= 90. - 1e-4
+                            && s.p1.x <= 180. + 1e-4
+                            && s.p2.x >= 90. - 1e-4
+                            && s.p2.x <= 180. + 1e-4
+                            && ((s.p1.y.abs() < 1e-4 && s.p2.y < -1.)
+                                || (s.p2.y.abs() < 1e-4 && s.p1.y < -1.))
+                            && (s.p1.x - s.p2.x).abs() > 5.
+                    })
+                    .expect("side flap diagonal segment");
+                let vert_dist = diag.p1.y.abs().max(diag.p2.y.abs());
+                assert!(
+                    (vert_dist - horiz_dist).abs() < 1e-6,
+                    "scale={snap_scale} swap={snap_swap}: side vertex vertical dist {vert_dist} != window horizontal dist {horiz_dist}"
+                );
+            }
+        }
     }
 
     #[test]
