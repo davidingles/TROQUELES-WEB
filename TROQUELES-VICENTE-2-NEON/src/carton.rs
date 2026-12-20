@@ -50,7 +50,7 @@ impl Default for Carton {
         Self {
             imported_top: false,
             imported_base: false,
-            ear: 0,
+            ear: 4,
             top_drop: 0.,
             bottom_drop: 0.,
             latch: false,
@@ -451,32 +451,196 @@ const RED: Color32 = Color32::from_rgb(255, 99, 112);
 const GREEN: Color32 = Color32::from_rgb(97, 231, 173);
 const BG: Color32 = Color32::from_rgb(13, 23, 37);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PreviewFocus {
+    Full,
+    TopSetback,
+    BottomSetback,
+    Tongue,
+    Ear,
+    BottomAll,
+}
+
 fn preview(ui: &Ui, rect: Rect, c: Carton, dimensions: bool) {
+    preview_focused(ui, rect, c, dimensions, PreviewFocus::Full);
+}
+
+fn preview_focused(ui: &Ui, rect: Rect, c: Carton, dimensions: bool, focus: PreviewFocus) {
     let doc = c.document();
-    let mut bounds = Rect::NOTHING;
     let xy = |p: Vec2| pos2(p.x as f32, -p.y as f32);
-    for seg in &doc.segments {
-        bounds.extend_with(xy(seg.p1));
-        bounds.extend_with(xy(seg.p2));
-    }
-    let area = rect.shrink2(if dimensions {
+    let area = rect.shrink2(if dimensions && focus == PreviewFocus::Full {
         vec2(80., 32.)
+    } else if focus != PreviewFocus::Full {
+        vec2(24., 28.)
     } else {
         vec2(6., 5.)
     });
-    let scale = (area.width() / bounds.width()).min(area.height() / bounds.height());
+
+    let mut bounds = Rect::NOTHING;
+    let mut badge: Option<String> = None;
+
+    match focus {
+        PreviewFocus::Full => {
+            for seg in &doc.segments {
+                bounds.extend_with(xy(seg.p1));
+                bounds.extend_with(xy(seg.p2));
+            }
+        }
+        PreviewFocus::TopSetback => {
+            let is_top = c.top == End::Tuck;
+            let central = if is_top { c.central } else { c.base_central };
+            let jx = if central {
+                c.faces[0] + c.faces[1]
+            } else {
+                c.faces[0]
+            };
+            let jy = if is_top { c.height } else { 0. };
+            let drop_val = if is_top { c.top_drop } else { c.bottom_drop };
+            let sy = (drop_val.max(c.gap).max(4.) * 3.5).clamp(14., 30.);
+            let aspect = (area.width() / area.height().max(1.)).clamp(1.2, 3.2) as f64;
+            let sx = sy * aspect;
+            bounds.extend_with(xy(Vec2::new(jx - sx, jy - sy)));
+            bounds.extend_with(xy(Vec2::new(jx + sx, jy + sy)));
+            let drop_txt = if drop_val > 0. {
+                format!("{drop_val:.1} mm")
+            } else {
+                "Alineada".into()
+            };
+            let gap_txt = if c.gap > 0. {
+                format!("{:.1} mm", c.gap)
+            } else {
+                "Alineada".into()
+            };
+            badge = Some(if is_top {
+                format!("Zoom · Retranqueo superior: {drop_txt}   ·   Holgura lateral: {gap_txt}")
+            } else {
+                format!("Zoom · Holgura lateral: {gap_txt}")
+            });
+        }
+        PreviewFocus::BottomSetback => {
+            let jx = c.faces[0];
+            let jy = 0.;
+            let sy = (c.bottom_drop.max(4.) * 3.5).clamp(14., 30.);
+            let aspect = (area.width() / area.height().max(1.)).clamp(1.2, 3.2) as f64;
+            let sx = sy * aspect;
+            bounds.extend_with(xy(Vec2::new(jx - sx, jy - sy)));
+            bounds.extend_with(xy(Vec2::new(jx + sx, jy + sy)));
+            let drop_txt = if c.bottom_drop > 0. {
+                format!("{:.1} mm", c.bottom_drop)
+            } else {
+                "Alineada".into()
+            };
+            badge = Some(format!("Zoom · Retranqueo inferior: {drop_txt}"));
+        }
+        PreviewFocus::Tongue => {
+            let is_top = c.top == End::Tuck;
+            let central = if is_top { c.central } else { c.base_central };
+            let (x0, x1) = if central {
+                (c.faces[0] + c.faces[1], c.faces[0] + c.faces[1] + c.faces[2])
+            } else {
+                (0., c.faces[0])
+            };
+            for seg in &doc.segments {
+                for p in [seg.p1, seg.p2] {
+                    let in_x = p.x >= x0 - 4. && p.x <= x1 + 4.;
+                    let in_y = if is_top {
+                        p.y >= c.height - 12.
+                    } else {
+                        p.y <= 12.
+                    };
+                    if in_x && in_y {
+                        bounds.extend_with(xy(p));
+                    }
+                }
+            }
+            if bounds.is_positive() {
+                bounds = bounds.expand(8.);
+            }
+            badge = Some(format!(
+                "Zoom · Lengüeta: {:.1} mm ({})",
+                c.tongue,
+                if c.round { "con radio" } else { "recta" }
+            ));
+        }
+        PreviewFocus::Ear => {
+            let is_top = c.top == End::Tuck;
+            let x0 = c.faces[0];
+            let x1 = c.faces[0] + c.faces[1];
+            for seg in &doc.segments {
+                for p in [seg.p1, seg.p2] {
+                    let in_x = p.x >= x0 - 10. && p.x <= x1 + 10.;
+                    let in_y = if is_top {
+                        p.y >= c.height - 14.
+                    } else {
+                        p.y <= 14.
+                    };
+                    if in_x && in_y {
+                        bounds.extend_with(xy(p));
+                    }
+                }
+            }
+            if bounds.is_positive() {
+                bounds = bounds.expand(8.);
+            }
+            badge = Some(format!("Zoom · Perfil de orejas (Estilo {})", c.ear + 1));
+        }
+        PreviewFocus::BottomAll => {
+            let y_cut = (c.height * 0.16).clamp(12., 32.);
+            for seg in &doc.segments {
+                for p in [seg.p1, seg.p2] {
+                    if p.y <= y_cut {
+                        bounds.extend_with(xy(p));
+                    }
+                }
+            }
+            if bounds.is_positive() {
+                bounds = bounds.expand(6.);
+            }
+            badge = Some(format!(
+                "Zoom · Fondo semiautomático (Estilo {})",
+                if c.second_style { 2 } else { 1 }
+            ));
+        }
+    }
+
+    if !bounds.is_positive() {
+        for seg in &doc.segments {
+            bounds.extend_with(xy(seg.p1));
+            bounds.extend_with(xy(seg.p2));
+        }
+    }
+
+    let scale = (area.width() / bounds.width().max(1e-3))
+        .min(area.height() / bounds.height().max(1e-3));
     let screen = |p| area.center() + (xy(p) - bounds.center()) * scale;
     let painter = ui.painter_at(rect);
+    let stroke_w = match focus {
+        PreviewFocus::TopSetback | PreviewFocus::BottomSetback => 2.5,
+        PreviewFocus::Tongue | PreviewFocus::Ear | PreviewFocus::BottomAll => 2.1,
+        PreviewFocus::Full => {
+            if dimensions {
+                1.6
+            } else {
+                1.
+            }
+        }
+    };
     for seg in &doc.segments {
         painter.line_segment(
             [screen(seg.p1), screen(seg.p2)],
-            (
-                if dimensions { 1.6 } else { 1. },
-                if seg.kind == Cut { BLUE } else { RED },
-            ),
+            (stroke_w, if seg.kind == Cut { BLUE } else { RED }),
         );
     }
-    if dimensions {
+    if let Some(label) = badge {
+        painter.text(
+            rect.left_top() + vec2(12., 10.),
+            egui::Align2::LEFT_TOP,
+            label,
+            egui::FontId::proportional(13.),
+            GREEN,
+        );
+    }
+    if dimensions && focus == PreviewFocus::Full {
         let mut x = 0.;
         let mut last = -1000.;
         for w in c.faces {
@@ -843,30 +1007,56 @@ fn ear_card(ui: &mut Ui, width: f32, c: &mut Carton, index: usize) {
     );
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+enum Step {
+    #[default]
+    Medidas,
+    Caras,
+    Pegado,
+    Tapa,
+    Posicion,
+    Orejas,
+    Retranqueos,
+    Lengueta,
+    Fondo,
+    FondoRetranqueo,
+    FondoSemi,
+}
+
+const STEPS: [(Step, &str); 11] = [
+    (Step::Medidas, "Medidas"),
+    (Step::Caras, "Caras"),
+    (Step::Pegado, "Pegado"),
+    (Step::Tapa, "Tapa"),
+    (Step::Posicion, "Posición"),
+    (Step::Orejas, "Orejas"),
+    (Step::Retranqueos, "Retranqueos"),
+    (Step::Lengueta, "Lengüeta"),
+    (Step::Fondo, "Fondo"),
+    (Step::FondoRetranqueo, "Retranqueo inf."),
+    (Step::FondoSemi, "Semiautomático"),
+];
+
+impl Step {
+    fn index(self) -> usize {
+        STEPS.iter().position(|(s, _)| *s == self).unwrap_or(0)
+    }
+}
+
 #[derive(Default)]
 pub struct Wizard {
     pub open: bool,
-    step: usize,
+    step: Step,
     carton: Carton,
     fields: Fields,
     editing: Option<Layout>,
     error: Option<String>,
 }
-const STEPS: [&str; 8] = [
-    "Medidas",
-    "Caras",
-    "Tapa",
-    "Posición",
-    "Fondo",
-    "Orejas",
-    "Detalles",
-    "Pegado",
-];
 
 impl Wizard {
     pub fn start(&mut self) {
         self.open = true;
-        self.step = 0;
+        self.step = Step::Medidas;
         self.fields = Fields::default();
         if self.editing.take().is_some() {
             self.carton = Carton::default();
@@ -903,16 +1093,16 @@ impl Wizard {
         let c = layout.params;
         let width = ui.available_width();
         for (step, label) in [
-            (2, "Tapa y pestillo"),
-            (4, "Tipos de fondo"),
-            (5, "Orejas y retranqueos"),
+            (Step::Tapa, "Tapa y pestillo"),
+            (Step::Fondo, "Tipos de fondo"),
+            (Step::Orejas, "Orejas y retranqueos"),
         ] {
-            if step == 5 && c.top != End::Tuck && c.base != End::Tuck {
+            if step == Step::Orejas && c.top != End::Tuck && c.base != End::Tuck {
                 continue;
             }
             let mut sample = c;
             sample.height = sample.faces[1].min(sample.faces[3]) * 0.7;
-            if step == 4 || (step == 5 && c.top != End::Tuck) {
+            if step == Step::Fondo || (step == Step::Orejas && c.top != End::Tuck) {
                 sample.top = End::Open;
             } else {
                 sample.base = End::Open;
@@ -928,8 +1118,19 @@ impl Wizard {
         true
     }
 
+    fn preview_focus(&self) -> PreviewFocus {
+        match self.step {
+            Step::Orejas => PreviewFocus::Ear,
+            Step::Retranqueos => PreviewFocus::TopSetback,
+            Step::Lengueta => PreviewFocus::Tongue,
+            Step::FondoRetranqueo => PreviewFocus::BottomSetback,
+            Step::FondoSemi => PreviewFocus::BottomAll,
+            _ => PreviewFocus::Full,
+        }
+    }
+
     fn controls(&mut self, ui: &mut Ui) {
-        self.fields.begin(ui, self.step);
+        self.fields.begin(ui, self.step.index());
         let c = &mut self.carton;
         let max_gap = (c.faces[1].min(c.faces[3]) * 0.25).min(5.);
         c.gap = c.gap.min(max_gap);
@@ -943,8 +1144,9 @@ impl Wizard {
             ..Default::default()
         };
         let width = ui.available_width();
+        let half_w = ((width - ui.spacing().item_spacing.x) / 2.).floor().max(140.);
         match self.step {
-            0 => {
+            Step::Medidas => {
                 ui.strong("Dimensiones internas en mm");
                 ui.horizontal_wrapped(|ui| {
                     if self.fields.mm(ui, "Largo", &mut c.faces[0], 10., 5000.) {
@@ -960,7 +1162,7 @@ impl Wizard {
                 });
                 ui.label("Al cambiar largo o ancho se actualizan las dos caras opuestas.");
             }
-            1 => {
+            Step::Caras => {
                 ui.strong("Ajusta cada cara por separado en mm");
                 ui.horizontal_wrapped(|ui| {
                     for (label, w) in ["Largo 1", "Ancho 1", "Largo 2", "Ancho 2"]
@@ -975,8 +1177,27 @@ impl Wizard {
                     c.faces[3] = c.faces[1];
                 }
             }
-            2 | 4 => {
-                let top = self.step == 2;
+            Step::Pegado => {
+                ui.strong("Pestaña de pegado lateral en mm");
+                ui.horizontal_wrapped(|ui| {
+                    self.fields.mm(ui, "Ancho", &mut c.glue, 2., 100.);
+                    self.fields
+                        .mm(ui, "Separación", &mut c.inset, 0., c.height * 0.2);
+                    if c.inset < 0.05 {
+                        c.inset = 0.;
+                    }
+                    self.fields
+                        .mm(ui, "Chaflán", &mut c.bevel, 0., c.height * 0.25);
+                });
+                if c.faces[0] != c.faces[2] || c.faces[1] != c.faces[3] {
+                    ui.label("Caras opuestas distintas. Comprueba el encaje antes de cortar.");
+                }
+                if c.glue >= c.faces[3] {
+                    ui.label("La pestaña es tan ancha como la última cara o mayor.");
+                }
+            }
+            Step::Tapa | Step::Fondo => {
+                let top = self.step == Step::Tapa;
                 ui.strong(if top {
                     "Tipo de tapa superior"
                 } else {
@@ -1029,8 +1250,11 @@ impl Wizard {
                         ui.selectable_value(&mut c.base_central, true, "Central · cara 3");
                     });
                 }
+                if !top && c.base == End::Auto {
+                    ui.label("Fondo automático con dos alas para encolar y hendidos a 45°.");
+                }
             }
-            3 => {
+            Step::Posicion => {
                 ui.strong("Posición de la tapa superior");
                 ui.horizontal(|ui| {
                     for (central, label) in
@@ -1038,7 +1262,7 @@ impl Wizard {
                     {
                         if choice(
                             ui,
-                            (width - 12.) / 2.,
+                            half_w,
                             label,
                             Carton {
                                 top: End::Tuck,
@@ -1052,7 +1276,7 @@ impl Wizard {
                     }
                 });
             }
-            5 => {
+            Step::Orejas => {
                 ui.strong("Perfil de las orejas");
                 let cols = if width < 530. { 3 } else { 6 };
                 let card_w = ((width + ui.spacing().item_spacing.x) / cols as f32
@@ -1063,91 +1287,91 @@ impl Wizard {
                         ear_card(ui, card_w, c, i);
                     }
                 });
+            }
+            Step::Retranqueos => {
+                ui.strong("Retranqueo superior y holgura lateral");
                 if c.top == End::Tuck {
                     separation(ui, &mut self.fields, Relief::Top, &mut c.top_drop, max_drop);
                 }
                 separation(ui, &mut self.fields, Relief::Side, &mut c.gap, max_gap);
             }
-            6 => {
-                if matches!(c.base, End::Snap | End::Tuck) {
-                    separation(
-                        ui,
-                        &mut self.fields,
-                        Relief::Base,
-                        &mut c.bottom_drop,
-                        max_drop,
-                    );
-                }
-                if c.top == End::Tuck || c.base == End::Tuck {
-                    ui.horizontal_wrapped(|ui| {
-                        self.fields.mm(ui, "Lengüeta (mm)", &mut c.tongue, 2., 150.);
-                        ui.toggle_value(&mut c.round, "Con radio");
-                    });
-                }
-                if c.base == End::Snap {
-                    ui.horizontal(|ui| {
-                        for (second_style, name) in [(false, "Estilo 1"), (true, "Estilo 2")] {
-                            if choice(
-                                ui,
-                                (width - 12.) / 2.,
-                                name,
-                                Carton {
-                                    base: End::Snap,
-                                    second_style,
-                                    ..sample
-                                },
-                                c.second_style == second_style,
-                            ) {
-                                c.second_style = second_style;
-                            }
-                        }
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.toggle_value(&mut c.reinforced, "Reforzado");
-                        ui.toggle_value(&mut c.round_lock, "Con radio");
-                        ui.toggle_value(&mut c.angled, "Ventana angular");
-                        ui.toggle_value(&mut c.short, "Solapas cortas");
-                        ui.toggle_value(&mut c.straight, "Gancho recto");
-                    });
-                } else if c.base == End::Auto {
-                    ui.label("Fondo automático con dos alas para encolar y hendidos a 45°.");
-                }
-            }
-            _ => {
-                ui.strong("Pestaña de pegado lateral en mm");
+            Step::Lengueta => {
+                ui.strong("Lengüeta de cierre");
                 ui.horizontal_wrapped(|ui| {
-                    self.fields.mm(ui, "Ancho", &mut c.glue, 2., 100.);
-                    self.fields
-                        .mm(ui, "Separación", &mut c.inset, 0., c.height * 0.2);
-                    if c.inset < 0.05 {
-                        c.inset = 0.;
-                    }
-                    self.fields
-                        .mm(ui, "Chaflán", &mut c.bevel, 0., c.height * 0.25);
+                    self.fields.mm(ui, "Lengüeta (mm)", &mut c.tongue, 2., 150.);
+                    ui.toggle_value(&mut c.round, "Con radio");
                 });
-                if c.faces[0] != c.faces[2] || c.faces[1] != c.faces[3] {
-                    ui.label("Caras opuestas distintas. Comprueba el encaje antes de cortar.");
-                }
-                if c.glue >= c.faces[3] {
-                    ui.label("La pestaña es tan ancha como la última cara o mayor.");
-                }
+            }
+            Step::FondoRetranqueo => {
+                ui.strong("Retranqueo del fondo");
+                separation(
+                    ui,
+                    &mut self.fields,
+                    Relief::Base,
+                    &mut c.bottom_drop,
+                    max_drop,
+                );
+            }
+            Step::FondoSemi => {
+                ui.strong("Opciones de fondo semiautomático");
+                ui.horizontal(|ui| {
+                    for (second_style, name) in [(false, "Estilo 1"), (true, "Estilo 2")] {
+                        if choice(
+                            ui,
+                            half_w,
+                            name,
+                            Carton {
+                                base: End::Snap,
+                                second_style,
+                                ..sample
+                            },
+                            c.second_style == second_style,
+                        ) {
+                            c.second_style = second_style;
+                        }
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.toggle_value(&mut c.reinforced, "Reforzado");
+                    ui.toggle_value(&mut c.round_lock, "Con radio");
+                    ui.toggle_value(&mut c.angled, "Ventana angular");
+                    ui.toggle_value(&mut c.short, "Solapas cortas");
+                    ui.toggle_value(&mut c.straight, "Gancho recto");
+                });
             }
         }
     }
 
-    fn visible(&self, i: usize) -> bool {
-        if self.editing.is_some() && !(2..=6).contains(&i) {
+    fn visible(&self, step: Step) -> bool {
+        if self.editing.is_some()
+            && matches!(step, Step::Medidas | Step::Caras | Step::Pegado)
+        {
             return false;
         }
-        match i {
-            3 => self.carton.top == End::Tuck,
-            5 => self.carton.top == End::Tuck || self.carton.base == End::Tuck,
-            6 => {
-                self.carton.top == End::Tuck
-                    || matches!(self.carton.base, End::Tuck | End::Snap | End::Auto)
+        match step {
+            Step::Posicion => self.carton.top == End::Tuck,
+            Step::Orejas | Step::Retranqueos | Step::Lengueta => {
+                self.carton.top == End::Tuck || self.carton.base == End::Tuck
             }
+            Step::FondoRetranqueo => matches!(self.carton.base, End::Snap | End::Tuck),
+            Step::FondoSemi => self.carton.base == End::Snap,
             _ => true,
         }
+    }
+
+    fn prev_step(&self) -> Option<Step> {
+        let cur = self.step.index();
+        (0..cur)
+            .rev()
+            .map(|i| STEPS[i].0)
+            .find(|&s| self.visible(s))
+    }
+
+    fn next_step(&self) -> Option<Step> {
+        let cur = self.step.index();
+        (cur + 1..STEPS.len())
+            .map(|i| STEPS[i].0)
+            .find(|&s| self.visible(s))
     }
 
     pub fn show(&mut self, ctx: &egui::Context) -> Option<Document> {
@@ -1155,14 +1379,14 @@ impl Wizard {
             return None;
         }
         let size = ctx.screen_rect().size();
-        let modal_w = (size.x - 48.).clamp(360., 1220.);
-        let modal_h = (size.y - 48.).clamp(360., 840.);
+        let modal_w = (size.x - 32.).clamp(360., 1480.);
+        let modal_h = (size.y - 32.).clamp(360., 940.);
         let mut result = None;
 
         let enter = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
 
         if ctx.input(|i| i.key_pressed(egui::Key::Backspace) && i.modifiers.is_none()) {
-            let prev = (0..self.step).rev().find(|&i| self.visible(i));
+            let prev = self.prev_step();
             if let Some(i) = self
                 .fields
                 .ids
@@ -1218,24 +1442,29 @@ impl Wizard {
                 ui.weak("mm   ·   Tab siguiente campo   ·   Backspace anterior   ·   Enter siguiente pestaña");
             });
             ui.horizontal_wrapped(|ui| {
-                for (i, name) in STEPS.iter().enumerate() {
-                    if self.visible(i)
+                for &(step, name) in &STEPS {
+                    if self.visible(step)
                         && ui
                             .selectable_label(
-                                i == self.step,
-                                egui::RichText::new(*name).size(14.).strong(),
+                                step == self.step,
+                                egui::RichText::new(name).size(14.).strong(),
                             )
                             .clicked()
                     {
-                        self.step = i;
+                        self.step = step;
                         self.fields.focus_last = false;
                     }
                 }
             });
-            let steps: Vec<_> = (0..STEPS.len()).filter(|&i| self.visible(i)).collect();
-            let done = steps.iter().filter(|&&i| i <= self.step).count();
+            let steps: Vec<_> = STEPS
+                .iter()
+                .map(|&(s, _)| s)
+                .filter(|&s| self.visible(s))
+                .collect();
+            let cur_idx = self.step.index();
+            let done = steps.iter().filter(|&&s| s.index() <= cur_idx).count();
             ui.add(
-                egui::ProgressBar::new(done as f32 / steps.len() as f32)
+                egui::ProgressBar::new(done as f32 / steps.len().max(1) as f32)
                     .fill(GREEN)
                     .desired_height(3.),
             );
@@ -1248,12 +1477,12 @@ impl Wizard {
                 |ui| {
                     ui.set_min_size(vec2(modal_w, body_h));
                     ui.set_max_size(vec2(modal_w, body_h));
-                    let controls_max_h = (body_h * 0.48).max(120.);
+                    let controls_max_h = (body_h * 0.44).max(120.);
                     egui::ScrollArea::vertical()
                         .id_salt("carton_controls")
                         .max_height(controls_max_h)
                         .show(ui, |ui| {
-                            ui.set_width(modal_w);
+                            ui.set_min_width(ui.available_width());
                             self.controls(ui);
                             self.fields.finish(ui);
                         });
@@ -1269,17 +1498,18 @@ impl Wizard {
                     }
                     ui.add_space(8.);
                     let mut model = self.carton;
-                    if self.step < 2 && self.editing.is_none() {
+                    let step_idx = self.step.index();
+                    if step_idx < Step::Tapa.index() && self.editing.is_none() {
                         model.top = End::Open;
                     }
-                    if self.step < 4 && self.editing.is_none() {
+                    if step_idx < Step::Fondo.index() && self.editing.is_none() {
                         model.base = End::Open;
                     }
                     let preview_h = ui.available_height().max(120.);
                     let (r, _) =
                         ui.allocate_exact_size(vec2(modal_w, preview_h), egui::Sense::hover());
                     ui.painter().rect_filled(r, 7., BG);
-                    preview(ui, r, model, true);
+                    preview_focused(ui, r, model, true, self.preview_focus());
                 },
             );
 
@@ -1290,8 +1520,8 @@ impl Wizard {
                 if ui.button("Cancelar").clicked() {
                     self.open = false;
                 }
-                let prev = (0..self.step).rev().find(|&i| self.visible(i));
-                let next = (self.step + 1..STEPS.len()).find(|&i| self.visible(i));
+                let prev = self.prev_step();
+                let next = self.next_step();
                 if ui
                     .add_enabled(prev.is_some(), egui::Button::new("Atrás"))
                     .clicked()
@@ -1559,7 +1789,7 @@ mod tests {
         }
         assert_eq!(wizard.carton.faces, [171.5, 68., 171.5, 68.]);
         assert_eq!(wizard.carton.height, 215.);
-        assert_eq!(wizard.step, 1);
+        assert_eq!(wizard.step, Step::Caras);
     }
 
     #[test]
@@ -1599,13 +1829,48 @@ mod tests {
         let ctx = egui::Context::default();
         let mut wizard = Wizard::default();
         wizard.start();
-        for step in 0..STEPS.len() {
+        assert_eq!(wizard.carton.ear, 4, "Estilo 5 (index 4) should be default");
+        for &(step, _) in &STEPS {
             wizard.step = step;
             let _ = ctx.run(Default::default(), |ctx| {
                 assert!(wizard.show(ctx).is_none());
             });
             assert!(wizard.open);
         }
+    }
+
+    #[test]
+    fn fondo_is_last_base_tab_and_snap_adds_related_tabs() {
+        let mut wizard = Wizard::default();
+        wizard.start();
+
+        // With Sellado or Automático, Fondo is the very last visible tab
+        for base in [End::Seal, End::Auto] {
+            wizard.carton.base = base;
+            let visible: Vec<_> = STEPS
+                .iter()
+                .map(|&(s, _)| s)
+                .filter(|&s| wizard.visible(s))
+                .collect();
+            assert_eq!(
+                visible.last().copied(),
+                Some(Step::Fondo),
+                "Fondo should be last tab for {base:?}"
+            );
+        }
+
+        // With Semiautomático (Snap), Retranqueo inf. and Semiautomático appear after Fondo
+        wizard.carton.base = End::Snap;
+        let visible: Vec<_> = STEPS
+            .iter()
+            .map(|&(s, _)| s)
+            .filter(|&s| wizard.visible(s))
+            .collect();
+        let fondo_pos = visible.iter().position(|&s| s == Step::Fondo).unwrap();
+        assert_eq!(
+            &visible[fondo_pos..],
+            &[Step::Fondo, Step::FondoRetranqueo, Step::FondoSemi]
+        );
     }
 
     #[test]
@@ -1646,17 +1911,17 @@ mod tests {
         let _ = run_frame(&mut wizard, vec![]);
         let baseline = run_frame(&mut wizard, vec![]);
         assert!(
-            baseline.width() >= 1200.,
+            baseline.width() >= 1450.,
             "modal should be wider, got {}",
             baseline.width()
         );
         assert!(
-            baseline.height() >= 820.,
+            baseline.height() >= 920.,
             "modal should be taller, got {}",
             baseline.height()
         );
 
-        // Tab through fields and type invalid value on step 0
+        // Tab through fields and type invalid value on Medidas
         for events in [
             vec![key(Key::Tab)],
             vec![Event::Text("1".into())], // invalid (< 10)
@@ -1669,18 +1934,18 @@ mod tests {
         }
 
         // Switch across every single tab and verify size & position never change
-        for step in 0..STEPS.len() {
+        for &(step, _) in &STEPS {
             wizard.step = step;
             let _ = run_frame(&mut wizard, vec![]);
             let rect = run_frame(&mut wizard, vec![]);
             assert_eq!(
                 rect.size(),
                 baseline.size(),
-                "size changed on step {step}: {rect:?} vs {baseline:?}"
+                "size changed on step {step:?}: {rect:?} vs {baseline:?}"
             );
             assert_eq!(
                 rect.min, baseline.min,
-                "position shifted on step {step}: {rect:?} vs {baseline:?}"
+                "position shifted on step {step:?}: {rect:?} vs {baseline:?}"
             );
         }
     }
@@ -1712,31 +1977,47 @@ mod tests {
             out
         };
 
-        // Initialize step 0
+        // Initialize Medidas
         assert!(step_frame(&mut wizard, vec![]).is_none());
         assert!(step_frame(&mut wizard, vec![]).is_none());
-        assert_eq!(wizard.step, 0);
+        assert_eq!(wizard.step, Step::Medidas);
 
-        // Press Enter through all visible tabs (0 -> 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7)
-        for expected in 1..STEPS.len() {
+        // Press Enter through all visible tabs
+        for &(expected, _) in &STEPS[1..] {
             assert!(step_frame(&mut wizard, vec![key(Key::Enter)]).is_none());
             assert_eq!(
                 wizard.step, expected,
-                "Enter should advance to step {expected}"
+                "Enter should advance to step {expected:?}"
             );
-            // settle frame
             assert!(step_frame(&mut wizard, vec![]).is_none());
         }
         // Enter on last tab creates document
         assert!(step_frame(&mut wizard, vec![key(Key::Enter)]).is_some());
 
-        // Now test Backspace navigation backwards across tabs and inputs:
-        // Start on step 2 (Tapa, no inputs) -> Backspace goes to step 1 (Caras, last input Ancho 2)
-        wizard.step = 2;
+        // Start on Tapa (no inputs) -> Backspace goes to Pegado (last input Chaflán)
+        wizard.step = Step::Tapa;
         step_frame(&mut wizard, vec![]);
         step_frame(&mut wizard, vec![]);
         step_frame(&mut wizard, vec![key(Key::Backspace)]);
-        assert_eq!(wizard.step, 1);
+        assert_eq!(wizard.step, Step::Pegado);
+        step_frame(&mut wizard, vec![]);
+        assert_eq!(
+            ctx.memory(|m| m.focused()),
+            wizard.fields.ids.last().copied(),
+            "Backspace into Pegado should focus last input"
+        );
+
+        // Step back through Pegado (3 inputs) -> Caras -> Medidas
+        for expected_idx in [1usize, 0] {
+            step_frame(&mut wizard, vec![key(Key::Backspace)]);
+            step_frame(&mut wizard, vec![]);
+            assert_eq!(wizard.step, Step::Pegado);
+            assert_eq!(ctx.memory(|m| m.focused()), Some(wizard.fields.ids[expected_idx]));
+        }
+
+        // Backspace on first input of Pegado jumps back to Caras (last input Ancho 2)
+        step_frame(&mut wizard, vec![key(Key::Backspace)]);
+        assert_eq!(wizard.step, Step::Caras);
         step_frame(&mut wizard, vec![]);
         assert_eq!(
             ctx.memory(|m| m.focused()),
@@ -1748,7 +2029,7 @@ mod tests {
         for expected_idx in [2usize, 1, 0] {
             step_frame(&mut wizard, vec![key(Key::Backspace)]);
             step_frame(&mut wizard, vec![]);
-            assert_eq!(wizard.step, 1);
+            assert_eq!(wizard.step, Step::Caras);
             assert_eq!(
                 ctx.memory(|m| m.focused()),
                 Some(wizard.fields.ids[expected_idx]),
@@ -1756,9 +2037,9 @@ mod tests {
             );
         }
 
-        // Backspace on first input of Caras jumps back to step 0 (Medidas, last input Alto)
+        // Backspace on first input of Caras jumps back to Medidas (last input Alto)
         step_frame(&mut wizard, vec![key(Key::Backspace)]);
-        assert_eq!(wizard.step, 0);
+        assert_eq!(wizard.step, Step::Medidas);
         step_frame(&mut wizard, vec![]);
         assert_eq!(
             ctx.memory(|m| m.focused()),
@@ -1770,7 +2051,7 @@ mod tests {
         step_frame(&mut wizard, vec![Event::Text("185".into())]);
         assert_eq!(wizard.carton.height, 185.);
         step_frame(&mut wizard, vec![key(Key::Backspace)]);
-        assert_eq!(wizard.step, 0);
+        assert_eq!(wizard.step, Step::Medidas);
         assert_eq!(wizard.carton.height, 18.);
         assert_eq!(
             ctx.memory(|m| m.focused()),
