@@ -125,7 +125,42 @@ pub fn add_rectangle(
 
 /// Use chords long enough to survive the document's 0.05 mm segment filter.
 pub fn circle_steps(radius: f64, maximum: usize) -> usize {
-    ((std::f64::consts::TAU * radius / 0.052).floor() as usize).clamp(12, maximum)
+    let max_safe = ((std::f64::consts::TAU * radius / 0.052).floor() as usize).max(3);
+    max_safe.min(maximum)
+}
+
+/// Emits a gap-free chain of segments along `pts`, skipping intermediate vertices closer
+/// than `min_seg_len` so no sub-segment is ever dropped by `Document::add_segment` (0.05 mm)
+/// or `PlanarGraph::MIN_SEG_LEN` (0.08 mm). Always preserves the exact start and end points.
+pub fn emit_polyline_segments(
+    doc: &mut Document,
+    pts: &[Vec2],
+    min_seg_len: f64,
+    kind: StrokeKind,
+    stroke_color: Option<[u8; 3]>,
+    group_id: Option<u64>,
+) -> usize {
+    if pts.len() < 2 {
+        return 0;
+    }
+    let min_step = min_seg_len.max(0.055);
+    let end = *pts.last().unwrap();
+    let mut prev = pts[0];
+    let mut added = 0usize;
+    for &pt in &pts[1..pts.len() - 1] {
+        if pt.dist(prev) >= min_step && pt.dist(end) >= min_step {
+            if doc.add_segment(prev, pt, kind, stroke_color, group_id).is_some() {
+                added += 1;
+                prev = pt;
+            }
+        }
+    }
+    if prev.dist(end) >= 0.05 {
+        if doc.add_segment(prev, end, kind, stroke_color, group_id).is_some() {
+            added += 1;
+        }
+    }
+    added
 }
 
 /// Adds a circle, rendered and exported as a true circle.
@@ -236,7 +271,7 @@ pub fn add_handle(
     let r = corner_radius
         .unwrap_or_else(|| w.min(h) * 0.5)
         .clamp(0.1, w.min(h) * 0.5);
-    let arc_steps = 8usize;
+    let arc_steps = ((std::f64::consts::FRAC_PI_2 * r / 0.12).floor() as usize).clamp(1, 8);
     let mut poly = Vec::new();
     let corners = [
         (Vec2::new(max_x - r, max_y - r), 0.0, std::f64::consts::FRAC_PI_2),
@@ -714,13 +749,16 @@ pub fn corner_chamfer_asymmetric(
     let far_t = if vertex.dist(t.p1) > vertex.dist(t.p2) { t.p1 } else { t.p2 };
     let len_s = vertex.dist(far_s);
     let len_t = vertex.dist(far_t);
-    if d1 >= len_s - 0.01 || d2 >= len_t - 0.01 {
+    if d1 >= len_s - 0.05 || d2 >= len_t - 0.05 {
         return Err("La medida es demasiado grande para esas líneas.".into());
     }
     let u = far_s.sub(vertex).scale(1.0 / len_s);
     let z = far_t.sub(vertex).scale(1.0 / len_t);
     let p = vertex.add(u.scale(d1));
     let q = vertex.add(z.scale(d2));
+    if p.dist(q) < 0.05 {
+        return Err("La medida es demasiado pequeña para esa esquina.".into());
+    }
     doc.segments[idx1].p1 = far_s;
     doc.segments[idx1].p2 = p;
     doc.segments[idx1].group_id = None;
@@ -777,11 +815,14 @@ pub fn corner_chamfer_or_fillet(
     } else {
         value
     };
-    if offset >= len_s - 0.01 || offset >= len_t - 0.01 {
+    if offset >= len_s - 0.05 || offset >= len_t - 0.05 {
         return Err("La medida es demasiado grande para esas líneas.".into());
     }
     let p = vertex.add(u.scale(offset));
     let q = vertex.add(z.scale(offset));
+    if p.dist(q) < 0.05 {
+        return Err("La medida es demasiado pequeña para esa esquina.".into());
+    }
     doc.segments[idx1].p1 = far_s;
     doc.segments[idx1].p2 = p;
     doc.segments[idx1].group_id = None;
@@ -817,8 +858,13 @@ pub fn corner_chamfer_or_fillet(
             ],
             closed: false,
         });
-        rebuild_bezier_segments(doc, bp_id);
+        let added = rebuild_bezier_segments(doc, bp_id);
+        if added == 0 {
+            doc.bezier_paths.retain(|b| b.id != bp_id);
+            doc.add_segment(p, q, s.kind, s.stroke_color, None);
+        }
     }
+    prune_orphaned_bezier_paths(doc);
     doc.mark_changed();
     Ok(())
 }
@@ -1443,14 +1489,7 @@ pub fn rebuild_bezier_segments(doc: &mut Document, path_id: u64) -> usize {
             let c1 = n0.handle_out.unwrap_or(n0.anchor);
             let c2 = n1.handle_in.unwrap_or(n1.anchor);
             let pts = sample_cubic_bezier(n0.anchor, c1, c2, n1.anchor, 32);
-            for k in 0..pts.len().saturating_sub(1) {
-                if doc
-                    .add_segment(pts[k], pts[k + 1], bp.kind, bp.stroke_color, Some(bp.id))
-                    .is_some()
-                {
-                    added += 1;
-                }
-            }
+            added += emit_polyline_segments(doc, &pts, 0.12, bp.kind, bp.stroke_color, Some(bp.id));
         }
     }
     doc.mark_changed();
@@ -3333,7 +3372,8 @@ fn push_rounded_rect_segments(
     let w = max_x - min_x;
     let h = max_y - min_y;
     let r = radius.clamp(0.0, w.min(h) * 0.5);
-    let steps = arc_steps.max(4);
+    let max_safe = ((std::f64::consts::FRAC_PI_2 * r / 0.12).floor() as usize).max(1);
+    let steps = arc_steps.max(1).min(max_safe);
     let mut poly: Vec<Vec2> = Vec::with_capacity(4 * (steps + 1));
 
     if r < 0.05 {
@@ -3364,12 +3404,12 @@ fn push_rounded_rect_segments(
             for s in 0..=steps {
                 let a = a0 + (a1 - a0) * (s as f64 / steps as f64);
                 let pt = Vec2::new(c.x + r * a.cos(), c.y + r * a.sin());
-                if poly.last().map_or(true, |last| last.dist(pt) > 0.02) {
+                if poly.last().map_or(true, |last| last.dist(pt) > 0.055) {
                     poly.push(pt);
                 }
             }
         }
-        if poly.len() > 2 && poly.first().unwrap().dist(*poly.last().unwrap()) <= 0.02 {
+        if poly.len() > 2 && poly.first().unwrap().dist(*poly.last().unwrap()) <= 0.055 {
             poly.pop();
         }
     }
@@ -4707,5 +4747,65 @@ mod tests {
         lens.sort_by(|a, b| a.partial_cmp(b).unwrap());
         assert!((lens[0] - 50.0).abs() < 1e-4);
         assert!((lens[1] - 140.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn small_radius_fillets_never_disappear_and_keep_closed_planar_contour() {
+        use crate::planar::PlanarGraph;
+
+        // Test 1: 90-degree corners with R = 0.5, 1.0, 1.5, 2.0 mm on a closed rectangle
+        for radius in [0.5_f64, 1.0, 1.5, 2.0] {
+            let mut doc = Document::new();
+            let s1 = doc.add_segment(Vec2::new(0.0, 0.0), Vec2::new(20.0, 0.0), StrokeKind::Cut, None, None).unwrap();
+            let s2 = doc.add_segment(Vec2::new(20.0, 0.0), Vec2::new(20.0, 20.0), StrokeKind::Cut, None, None).unwrap();
+            doc.add_segment(Vec2::new(20.0, 20.0), Vec2::new(0.0, 20.0), StrokeKind::Cut, None, None).unwrap();
+            doc.add_segment(Vec2::new(0.0, 20.0), Vec2::new(0.0, 0.0), StrokeKind::Cut, None, None).unwrap();
+
+            corner_chamfer_or_fillet(&mut doc, s1, s2, radius, true)
+                .unwrap_or_else(|e| panic!("fillet R={radius} failed: {e}"));
+
+            let bp = doc.bezier_paths.last().expect("bezier path created");
+            let arc_segs: Vec<&Segment> = doc
+                .segments
+                .iter()
+                .filter(|s| s.group_id == Some(bp.id))
+                .collect();
+            assert!(
+                !arc_segs.is_empty(),
+                "fillet R={radius} mm must produce visible arc segments"
+            );
+            // Every emitted segment must survive both Document::add_segment (0.05) and PlanarGraph (0.08)
+            for seg in &arc_segs {
+                assert!(
+                    seg.length() >= 0.08,
+                    "fillet R={radius} mm emitted too-short segment {:.4} mm",
+                    seg.length()
+                );
+            }
+            // Exact endpoints connect to trimmed straight lines
+            let p_trim = Vec2::new(20.0 - radius, 0.0);
+            let q_trim = Vec2::new(20.0, radius);
+            assert!(arc_segs.first().unwrap().p1.dist(p_trim) < 1e-6);
+            assert!(arc_segs.last().unwrap().p2.dist(q_trim) < 1e-6);
+
+            let mut graph = PlanarGraph::default();
+            graph.ensure_updated(&doc, None);
+            assert_eq!(
+                graph.solid_face_count(),
+                1,
+                "fillet R={radius} mm must keep closed face in PlanarGraph"
+            );
+        }
+
+        // Test 2: Obtuse 135-degree corner with R = 1.0 and 2.0 mm (short arc sweep = 45 deg)
+        for radius in [1.0_f64, 2.0] {
+            let mut doc = Document::new();
+            let s1 = doc.add_segment(Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0), StrokeKind::Cut, None, None).unwrap();
+            let s2 = doc.add_segment(Vec2::new(10.0, 0.0), Vec2::new(20.0, 10.0), StrokeKind::Cut, None, None).unwrap();
+            corner_chamfer_or_fillet(&mut doc, s1, s2, radius, true).unwrap();
+            let bp = doc.bezier_paths.last().unwrap();
+            let count = doc.segments.iter().filter(|s| s.group_id == Some(bp.id)).count();
+            assert!(count >= 1, "obtuse corner R={radius} mm must keep arc segments");
+        }
     }
 }

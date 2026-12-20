@@ -122,7 +122,7 @@ pub fn find_nearest_corner(doc: &Document, world_pt: Vec2) -> Option<NearestCorn
 /// Computes preview geometry (trim points and chamfer segment or fillet arc) for `corner`.
 pub fn compute_corner_preview(corner: NearestCorner, value_mm: f64, rounded: bool) -> CornerPreview {
     let half_angle = corner.angle * 0.5;
-    let max_offset = (corner.len1.min(corner.len2) - 0.01).max(0.0);
+    let max_offset = (corner.len1.min(corner.len2) - 0.05).max(0.0);
     let max_value_mm = if rounded {
         (max_offset * half_angle.tan()).max(0.0)
     } else {
@@ -138,8 +138,8 @@ pub fn compute_corner_preview(corner: NearestCorner, value_mm: f64, rounded: boo
         && value_mm > 0.0
         && offset.is_finite()
         && offset > 0.0
-        && offset < corner.len1 - 0.01
-        && offset < corner.len2 - 0.01;
+        && offset < corner.len1 - 0.05
+        && offset < corner.len2 - 0.05;
 
     if !fits {
         return CornerPreview {

@@ -28,6 +28,7 @@ pub(crate) struct Carton {
     latch_x: f64,
     latch_y: f64,
     latch_offset: f64,
+    latch_radius: f64,
     faces: [f64; 4],
     height: f64,
     top: End,
@@ -64,6 +65,7 @@ impl Default for Carton {
             latch_x: 9.,
             latch_y: 2.,
             latch_offset: 0.,
+            latch_radius: 1.,
             faces: [120., 60., 120., 60.],
             height: 160.,
             top: End::Tuck,
@@ -146,9 +148,10 @@ impl Panel<'_> {
         if split > 0.05 && split < h - r - 0.05 {
             path.push((a, y + split));
         }
+        let arc_steps = ((std::f64::consts::FRAC_PI_2 * r / 0.12).floor() as usize).clamp(1, 8);
         for (center, start) in [(a + r, 2.), (b - r, 1.)] {
-            for i in 0..=8 {
-                let t = (start - i as f64 / 8.) * std::f64::consts::FRAC_PI_2;
+            for i in 0..=arc_steps {
+                let t = (start - i as f64 / arc_steps as f64) * std::f64::consts::FRAC_PI_2;
                 path.push((center + r * t.cos(), y + h - r + r * t.sin()));
             }
         }
@@ -168,14 +171,25 @@ impl Panel<'_> {
         end: f64,
         steps: usize,
     ) {
+        let arc_len = r * (end - start).abs();
+        let max_safe = ((arc_len / 0.12).floor() as usize).max(1);
+        let steps = steps.max(1).min(max_safe);
         for i in 0..=steps {
             let t = start + (end - start) * (i as f64 / steps as f64);
             let pt = (cx + r * t.cos(), cy + r * t.sin());
             if path
                 .last()
-                .map_or(true, |&(px, py)| (px - pt.0).hypot(py - pt.1) > 1e-6)
+                .map_or(true, |&(px, py)| (px - pt.0).hypot(py - pt.1) > 0.055)
             {
                 path.push(pt);
+            }
+        }
+        let end_pt = (cx + r * end.cos(), cy + r * end.sin());
+        if let Some(last) = path.last_mut() {
+            if (last.0 - end_pt.0).hypot(last.1 - end_pt.1) < 0.055 {
+                *last = end_pt;
+            } else {
+                path.push(end_pt);
             }
         }
     }
@@ -372,20 +386,81 @@ impl Panel<'_> {
                     let a = c.latch_x.clamp(0.5, (w * 0.35).max(0.5));
                     let depth = c.latch_y.clamp(0., (d * 0.35).max(0.));
                     let offset = c.latch_offset.clamp(0., (c.tongue * 0.5).max(0.));
+                    let r = if depth > 0.05 {
+                        c.latch_radius.clamp(0., (a - 0.1).min(depth).max(0.))
+                    } else {
+                        0.
+                    };
                     split_y = offset;
                     let ly = d + offset;
                     let bot_y = ly - depth;
-                    self.fold(a, d, w - a, d);
-                    for (edge_x, inner_x) in [(0., a), (w, w - a)] {
-                        let mut l_cut = vec![(edge_x, ly), (inner_x, ly)];
+
+                    let mut left = vec![(0., ly)];
+                    let fold_x;
+                    if r > 0.05 {
+                        let cx = a - r;
+                        let cy = ly - r;
+                        left.push((cx, ly));
+                        if offset < r - 1e-4 {
+                            let dy = (r - offset).clamp(0., r);
+                            let dx = (r * r - dy * dy).max(0.).sqrt();
+                            fold_x = cx + dx;
+                            let hit_ang = dy.atan2(dx);
+                            let mut arc_pts = Vec::new();
+                            if (std::f64::consts::FRAC_PI_2 - hit_ang).abs() > 1e-4 {
+                                Self::push_arc(
+                                    &mut arc_pts,
+                                    cx,
+                                    cy,
+                                    r,
+                                    std::f64::consts::FRAC_PI_2,
+                                    hit_ang,
+                                    6,
+                                );
+                            } else {
+                                arc_pts.push((fold_x, d));
+                            }
+                            let before_tail = arc_pts.len();
+                            Self::push_arc(&mut arc_pts, cx, cy, r, hit_ang, 0., 6);
+                            // Keep intermediate arc vertices clear of PlanarGraph's 0.20 mm fold-split band
+                            for (idx, pt) in arc_pts.into_iter().enumerate() {
+                                let is_endpoint = idx == 0 || idx + 1 == before_tail || (pt.0 - a).abs() < 1e-5;
+                                let near_fold = (pt.1 - d).abs() < 0.22 && (pt.0 - fold_x).abs() > 1e-4;
+                                if !is_endpoint && near_fold {
+                                    continue;
+                                }
+                                if left
+                                    .last()
+                                    .map_or(true, |&(px, py)| (px - pt.0).hypot(py - pt.1) > 0.055)
+                                {
+                                    left.push(pt);
+                                }
+                            }
+                        } else {
+                            fold_x = a;
+                            Self::push_arc(&mut left, cx, cy, r, std::f64::consts::FRAC_PI_2, 0., 6);
+                            if offset > r + 0.05 && bot_y < d - 0.05 {
+                                left.push((a, d));
+                            }
+                        }
+                        if (ly - r) - bot_y > 0.05 {
+                            left.push((a, bot_y));
+                        }
+                    } else {
+                        fold_x = a;
+                        left.push((a, ly));
                         if depth > 0.05 {
                             if offset > 0.05 && bot_y < d - 0.05 {
-                                l_cut.push((inner_x, d));
+                                left.push((a, d));
                             }
-                            l_cut.push((inner_x, bot_y));
+                            left.push((a, bot_y));
                         }
-                        self.cut(&l_cut);
                     }
+
+                    let right: Vec<(f64, f64)> = left.iter().map(|&(x, y)| (w - x, y)).collect();
+                    self.fold(fold_x, d, w - fold_x, d);
+                    self.cut(&left);
+                    self.cut(&right);
                 } else {
                     self.fold(0., d, w, d);
                 }
@@ -530,6 +605,7 @@ const BG: Color32 = Color32::from_rgb(13, 23, 37);
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PreviewFocus {
     Full,
+    Glue,
     TopSetback,
     BottomSetback,
     Tongue,
@@ -561,6 +637,16 @@ fn preview_focused(ui: &Ui, rect: Rect, c: Carton, dimensions: bool, focus: Prev
                 bounds.extend_with(xy(seg.p1));
                 bounds.extend_with(xy(seg.p2));
             }
+        }
+        PreviewFocus::Glue => {
+            let x_min = -c.glue - 6.;
+            let x_max = (c.faces[0] * 0.45).clamp(c.glue * 1.5, 65.);
+            bounds.extend_with(xy(Vec2::new(x_min, -8.)));
+            bounds.extend_with(xy(Vec2::new(x_max, c.height + 8.)));
+            badge = Some(format!(
+                "Zoom · Pestaña de pegado: {:.1} mm   ·   Sep. sup.: {:.1}   ·   Sep. inf.: {:.1}   ·   Chaflán: {:.1} mm",
+                c.glue, c.inset, c.inset_bottom, c.bevel
+            ));
         }
         PreviewFocus::TopSetback => {
             let is_top = c.top == End::Tuck;
@@ -645,8 +731,8 @@ fn preview_focused(ui: &Ui, rect: Rect, c: Carton, dimensions: bool, focus: Prev
             };
             badge = Some(if is_top && c.latch {
                 format!(
-                    "Zoom · Lengüeta: {:.1} mm ({corner_txt})   ·   Pestillo: horiz. {:.1} · corte {:.1} · retranqueo {:.1} mm",
-                    c.tongue, c.latch_x, c.latch_y, c.latch_offset
+                    "Zoom · Lengüeta: {:.1} mm ({corner_txt})   ·   Pestillo: horiz. {:.1} · corte {:.1} · retranqueo {:.1} · R {:.1} mm",
+                    c.tongue, c.latch_x, c.latch_y, c.latch_offset, c.latch_radius
                 )
             } else {
                 format!("Zoom · Lengüeta: {:.1} mm ({corner_txt})", c.tongue)
@@ -706,7 +792,9 @@ fn preview_focused(ui: &Ui, rect: Rect, c: Carton, dimensions: bool, focus: Prev
     let painter = ui.painter_at(rect);
     let stroke_w = match focus {
         PreviewFocus::TopSetback | PreviewFocus::BottomSetback => 2.5,
-        PreviewFocus::Tongue | PreviewFocus::Ear | PreviewFocus::BottomAll => 2.1,
+        PreviewFocus::Tongue | PreviewFocus::Ear | PreviewFocus::BottomAll | PreviewFocus::Glue => {
+            2.1
+        }
         PreviewFocus::Full => {
             if dimensions {
                 1.6
@@ -1277,6 +1365,7 @@ impl Wizard {
 
     fn preview_focus(&self) -> PreviewFocus {
         match self.step {
+            Step::Pegado => PreviewFocus::Glue,
             Step::Orejas => PreviewFocus::Ear,
             Step::Retranqueos => PreviewFocus::TopSetback,
             Step::Lengueta => PreviewFocus::Tongue,
@@ -1456,10 +1545,12 @@ impl Wizard {
                 let max_lx = (lid_w * 0.35).max(1.);
                 let max_ly = (lid_d * 0.35).max(1.);
                 let max_off = (c.tongue * 0.5).max(0.5);
+                let max_lr = (c.latch_x - 0.1).min(c.latch_y).max(0.);
                 c.tongue_radius = c.tongue_radius.clamp(0.5, max_r);
                 c.latch_x = c.latch_x.clamp(0.5, max_lx);
                 c.latch_y = c.latch_y.clamp(0., max_ly);
                 c.latch_offset = c.latch_offset.clamp(0., max_off);
+                c.latch_radius = c.latch_radius.clamp(0., max_lr.max(0.5));
 
                 if c.top == End::Tuck {
                     ui.strong("Tipo de cierre de la lengüeta");
@@ -1536,6 +1627,13 @@ impl Wizard {
                             .mm(ui, "Longitud corte", &mut c.latch_y, 0., max_ly);
                         self.fields
                             .mm(ui, "Retranqueo", &mut c.latch_offset, 0., max_off);
+                        self.fields.mm(
+                            ui,
+                            "Radio pestillo",
+                            &mut c.latch_radius,
+                            0.,
+                            (c.latch_x - 0.1).min(c.latch_y).max(0.5),
+                        );
                     }
                 });
             }
@@ -2226,12 +2324,31 @@ mod tests {
         assert!(doc.segments.iter().any(|s| s.kind == Fold
             && (s.p1.y - fold_y).abs() < 1e-6
             && (s.p2.y - fold_y).abs() < 1e-6));
-        // L-cut horizontal segment sits at y = fold_y + latch_offset
+        // L-cut horizontal segment sits at y = fold_y + latch_offset with length a - latch_radius
         let l_cut_y = fold_y + c.latch_offset;
         assert!(doc.segments.iter().any(|s| s.kind == Cut
             && (s.p1.y - l_cut_y).abs() < 1e-6
             && (s.p2.y - l_cut_y).abs() < 1e-6
-            && (s.p1.x - s.p2.x).abs() > 11.9));
+            && ((s.p1.x - s.p2.x).abs() - (c.latch_x - c.latch_radius)).abs() < 0.05));
+        // Rounded elbow has diagonal arc segments between l_cut_y and l_cut_y - latch_radius
+        assert!(doc.segments.iter().any(|s| s.kind == Cut
+            && s.p1.y.max(s.p2.y) <= l_cut_y + 1e-5
+            && s.p1.y.min(s.p2.y) >= l_cut_y - c.latch_radius - 1e-5
+            && (s.p1.x - s.p2.x).abs() > 0.01
+            && (s.p1.y - s.p2.y).abs() > 0.01));
+
+        // Also check latch_offset = 0 with latch_radius = 1.0 still builds a 13-face connected graph
+        let c_flush = Carton {
+            latch: true,
+            latch_offset: 0.,
+            latch_radius: 1.,
+            ..def
+        };
+        let doc_flush = c_flush.document();
+        let mut g_flush = PlanarGraph::default();
+        g_flush.ensure_updated(&doc_flush, None);
+        assert_eq!(g_flush.solid_face_count(), 13);
+        assert_eq!(g_flush.hinges.len(), 12);
     }
 
     #[test]

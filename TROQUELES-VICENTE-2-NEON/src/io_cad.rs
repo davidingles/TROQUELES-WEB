@@ -1598,7 +1598,9 @@ pub fn import_dxf(dxf_text: &str) -> Result<Document, String> {
                         if sweep <= 0.0 {
                             sweep += 360.0;
                         }
-                        let steps = ((sweep / 7.5).ceil() as usize).clamp(4, 64);
+                        let max_steps =
+                            ((sweep.to_radians() * r / 0.10).floor() as usize).max(1);
+                        let steps = ((sweep / 7.5).ceil() as usize).clamp(1, 64).min(max_steps);
                         for k in 0..steps {
                             let t0 = (a0_deg + sweep * (k as f64 / steps as f64)).to_radians();
                             let t1 = (a0_deg + sweep * ((k + 1) as f64 / steps as f64)).to_radians();
