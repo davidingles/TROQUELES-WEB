@@ -550,13 +550,31 @@ struct Fields {
     text: std::collections::HashMap<egui::Id, String>,
     select: Option<egui::Id>,
     first: bool,
+    focus_last: bool,
     invalid: bool,
 }
 
 impl Fields {
+    fn can_step_back(&self, ctx: &egui::Context, id: egui::Id) -> bool {
+        let text = self.text.get(&id).map(String::as_str).unwrap_or("");
+        if text.is_empty() {
+            return true;
+        }
+        let len = text.chars().count();
+        if let Some(state) = egui::TextEdit::load_state(ctx, id) {
+            if let Some(range) = state.cursor.char_range() {
+                let start = range.primary.index.min(range.secondary.index);
+                let end = range.primary.index.max(range.secondary.index);
+                return (start == 0 && end >= len) || (start == 0 && end == 0);
+            }
+        }
+        false
+    }
+
     fn begin(&mut self, ui: &Ui, step: usize) {
-        self.first = self.active_step != Some(step);
-        if self.first {
+        let step_changed = self.active_step != Some(step);
+        self.first = step_changed && !self.focus_last;
+        if step_changed {
             self.select = None;
             self.active_step = Some(step);
             self.text.clear();
@@ -585,6 +603,26 @@ impl Fields {
         self.invalid = false;
     }
 
+    fn finish(&mut self, ui: &Ui) {
+        if self.focus_last {
+            self.focus_last = false;
+            if let Some(&last_id) = self.ids.last() {
+                self.select = Some(last_id);
+                ui.memory_mut(|m| m.request_focus(last_id));
+                if let Some(buf) = self.text.get(&last_id) {
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), last_id) {
+                        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(0),
+                            egui::text::CCursor::new(buf.chars().count()),
+                        )));
+                        state.store(ui.ctx(), last_id);
+                    }
+                }
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+
     fn mm(&mut self, ui: &mut Ui, label: &str, value: &mut f64, min: f64, max: f64) -> bool {
         let id = ui.make_persistent_id(("carton_mm", self.active_step, label));
         self.ids.push(id);
@@ -603,7 +641,8 @@ impl Fields {
             self.select = None;
         }
         ui.vertical(|ui| {
-            ui.set_width(136.);
+            ui.set_min_width(136.);
+            ui.set_max_width(136.);
             ui.label(egui::RichText::new(label).size(13.).strong());
             let mut out = egui::TextEdit::singleline(buffer)
                 .id(id)
@@ -624,6 +663,7 @@ impl Fields {
                     )));
                 out.state.store(ui.ctx(), id);
             }
+            let mut err_msg = None;
             if out.response.changed() || out.response.has_focus() || out.response.lost_focus() {
                 if let Some(n) = buffer
                     .trim()
@@ -635,8 +675,17 @@ impl Fields {
                     *value = n;
                 } else {
                     self.invalid = true;
-                    ui.colored_label(RED, format!("{min} – {max:.2} mm"));
+                    err_msg = Some(format!("{min} – {max:.2} mm"));
                 }
+            }
+            let err_h = ui.text_style_height(&egui::TextStyle::Body);
+            if let Some(msg) = err_msg {
+                ui.add_sized(
+                    [136., err_h],
+                    egui::Label::new(egui::RichText::new(msg).color(RED)),
+                );
+            } else {
+                ui.allocate_space(vec2(136., err_h));
             }
         });
         *value != before
@@ -1106,16 +1155,46 @@ impl Wizard {
             return None;
         }
         let size = ctx.screen_rect().size();
+        let modal_w = (size.x - 48.).clamp(360., 1220.);
+        let modal_h = (size.y - 48.).clamp(360., 840.);
         let mut result = None;
-        let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter))
-            && self
+
+        let enter = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+
+        if ctx.input(|i| i.key_pressed(egui::Key::Backspace) && i.modifiers.is_none()) {
+            let prev = (0..self.step).rev().find(|&i| self.visible(i));
+            if let Some(i) = self
                 .fields
                 .ids
                 .iter()
-                .any(|id| ctx.memory(|m| m.has_focus(*id)));
+                .position(|id| ctx.memory(|m| m.has_focus(*id)))
+            {
+                if self.fields.can_step_back(ctx, self.fields.ids[i]) {
+                    if i > 0 {
+                        ctx.input_mut(|inp| {
+                            inp.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)
+                        });
+                        self.fields.select = Some(self.fields.ids[i - 1]);
+                    } else if let Some(prev_step) = prev {
+                        ctx.input_mut(|inp| {
+                            inp.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)
+                        });
+                        ctx.memory_mut(|m| m.surrender_focus(self.fields.ids[i]));
+                        self.step = prev_step;
+                        self.fields.focus_last = true;
+                    }
+                }
+            } else if let Some(prev_step) = prev {
+                ctx.input_mut(|inp| inp.consume_key(egui::Modifiers::NONE, egui::Key::Backspace));
+                self.step = prev_step;
+                self.fields.focus_last = true;
+            }
+        }
+
         let modal = egui::Modal::new("carton_wizard".into());
         let response = modal.show(ctx, |ui| {
-            ui.set_width((size.x - 64.).clamp(340., 926.));
+            ui.set_min_size(vec2(modal_w, modal_h));
+            ui.set_max_size(vec2(modal_w, modal_h));
             ui.spacing_mut().item_spacing = vec2(10., 8.);
             ui.spacing_mut().button_padding = vec2(10., 6.);
             ui.visuals_mut().selection.bg_fill = Color32::from_rgb(12, 110, 142);
@@ -1136,7 +1215,7 @@ impl Wizard {
                     .size(23.)
                     .strong(),
                 );
-                ui.weak("mm   ·   Tab para cambiar de campo   ·   Enter para confirmar");
+                ui.weak("mm   ·   Tab siguiente campo   ·   Backspace anterior   ·   Enter siguiente pestaña");
             });
             ui.horizontal_wrapped(|ui| {
                 for (i, name) in STEPS.iter().enumerate() {
@@ -1149,6 +1228,7 @@ impl Wizard {
                             .clicked()
                     {
                         self.step = i;
+                        self.fields.focus_last = false;
                     }
                 }
             });
@@ -1159,10 +1239,34 @@ impl Wizard {
                     .fill(GREEN)
                     .desired_height(3.),
             );
-            egui::ScrollArea::vertical()
-                .max_height((size.y - 236.).max(150.))
-                .show(ui, |ui| {
-                    self.controls(ui);
+
+            const FOOTER_H: f32 = 46.;
+            let body_h = (ui.available_height() - FOOTER_H).max(160.);
+            ui.allocate_ui_with_layout(
+                vec2(modal_w, body_h),
+                egui::Layout::top_down(egui::Align::LEFT),
+                |ui| {
+                    ui.set_min_size(vec2(modal_w, body_h));
+                    ui.set_max_size(vec2(modal_w, body_h));
+                    let controls_max_h = (body_h * 0.48).max(120.);
+                    egui::ScrollArea::vertical()
+                        .id_salt("carton_controls")
+                        .max_height(controls_max_h)
+                        .show(ui, |ui| {
+                            ui.set_width(modal_w);
+                            self.controls(ui);
+                            self.fields.finish(ui);
+                        });
+                    if self.editing.is_some()
+                        && (self.carton.imported_top || self.carton.imported_base)
+                    {
+                        ui.label(
+                            "Vista aproximada. Se sustituirá el cierre importado que modifiques.",
+                        );
+                    }
+                    if let Some(error) = &self.error {
+                        ui.colored_label(RED, error);
+                    }
                     ui.add_space(8.);
                     let mut model = self.carton;
                     if self.step < 2 && self.editing.is_none() {
@@ -1171,21 +1275,16 @@ impl Wizard {
                     if self.step < 4 && self.editing.is_none() {
                         model.base = End::Open;
                     }
-                    let (r, _) = ui.allocate_exact_size(
-                        vec2(ui.available_width(), (size.y - 495.).clamp(158., 370.)),
-                        egui::Sense::hover(),
-                    );
+                    let preview_h = ui.available_height().max(120.);
+                    let (r, _) =
+                        ui.allocate_exact_size(vec2(modal_w, preview_h), egui::Sense::hover());
                     ui.painter().rect_filled(r, 7., BG);
                     preview(ui, r, model, true);
-                });
-            if self.editing.is_some() && (self.carton.imported_top || self.carton.imported_base) {
-                ui.label("Vista aproximada. Se sustituirá el cierre importado que modifiques.");
-            }
-            if let Some(error) = &self.error {
-                ui.colored_label(RED, error);
-            }
+                },
+            );
+
             ui.separator();
-            ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
                 ui.colored_label(BLUE, "━ Corte");
                 ui.colored_label(RED, "━ Hendido");
                 if ui.button("Cancelar").clicked() {
@@ -1198,6 +1297,7 @@ impl Wizard {
                     .clicked()
                 {
                     self.step = prev.unwrap();
+                    self.fields.focus_last = false;
                 } else {
                     let edit = self.editing.is_some();
                     let primary = if edit {
@@ -1217,10 +1317,15 @@ impl Wizard {
                         )
                         .clicked();
                     if !self.fields.invalid && (confirm || enter) {
-                        if edit || next.is_none() {
+                        if let Some(step) = next {
+                            if confirm && edit {
+                                result = Some(self.carton.document());
+                            } else {
+                                self.step = step;
+                                self.fields.focus_last = false;
+                            }
+                        } else {
                             result = Some(self.carton.document());
-                        } else if let Some(step) = next {
-                            self.step = step;
                         }
                     }
                 }
@@ -1501,5 +1606,176 @@ mod tests {
             });
             assert!(wizard.open);
         }
+    }
+
+    #[test]
+    fn modal_size_stays_constant_across_tabs_and_tabbing() {
+        use egui::{Event, Key};
+        let ctx = egui::Context::default();
+        let mut wizard = Wizard::default();
+        wizard.start();
+        let screen = Some(egui::Rect::from_min_size(
+            egui::pos2(0., 0.),
+            vec2(1600., 1000.),
+        ));
+        let key = |k| Event::Key {
+            key: k,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        let run_frame = |wizard: &mut Wizard, events: Vec<Event>| -> egui::Rect {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: screen,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    wizard.show(ctx);
+                },
+            );
+            ctx.memory(|m| {
+                m.area_rect(egui::Id::new("carton_wizard"))
+                    .expect("modal area rect")
+            })
+        };
+
+        // Warm up two frames for initial layout
+        let _ = run_frame(&mut wizard, vec![]);
+        let baseline = run_frame(&mut wizard, vec![]);
+        assert!(
+            baseline.width() >= 1200.,
+            "modal should be wider, got {}",
+            baseline.width()
+        );
+        assert!(
+            baseline.height() >= 820.,
+            "modal should be taller, got {}",
+            baseline.height()
+        );
+
+        // Tab through fields and type invalid value on step 0
+        for events in [
+            vec![key(Key::Tab)],
+            vec![Event::Text("1".into())], // invalid (< 10)
+            vec![key(Key::Tab)],
+            vec![key(Key::Tab)],
+        ] {
+            let rect = run_frame(&mut wizard, events);
+            assert_eq!(rect.size(), baseline.size(), "size changed while tabbing");
+            assert_eq!(rect.min, baseline.min, "position shifted while tabbing");
+        }
+
+        // Switch across every single tab and verify size & position never change
+        for step in 0..STEPS.len() {
+            wizard.step = step;
+            let _ = run_frame(&mut wizard, vec![]);
+            let rect = run_frame(&mut wizard, vec![]);
+            assert_eq!(
+                rect.size(),
+                baseline.size(),
+                "size changed on step {step}: {rect:?} vs {baseline:?}"
+            );
+            assert_eq!(
+                rect.min, baseline.min,
+                "position shifted on step {step}: {rect:?} vs {baseline:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn enter_advances_every_tab_and_backspace_steps_back() {
+        use egui::{Event, Key};
+        let ctx = egui::Context::default();
+        let mut wizard = Wizard::default();
+        wizard.start();
+        let key = |k| Event::Key {
+            key: k,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        let step_frame = |wizard: &mut Wizard, events: Vec<Event>| -> Option<Document> {
+            let mut out = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    out = wizard.show(ctx);
+                },
+            );
+            out
+        };
+
+        // Initialize step 0
+        assert!(step_frame(&mut wizard, vec![]).is_none());
+        assert!(step_frame(&mut wizard, vec![]).is_none());
+        assert_eq!(wizard.step, 0);
+
+        // Press Enter through all visible tabs (0 -> 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7)
+        for expected in 1..STEPS.len() {
+            assert!(step_frame(&mut wizard, vec![key(Key::Enter)]).is_none());
+            assert_eq!(
+                wizard.step, expected,
+                "Enter should advance to step {expected}"
+            );
+            // settle frame
+            assert!(step_frame(&mut wizard, vec![]).is_none());
+        }
+        // Enter on last tab creates document
+        assert!(step_frame(&mut wizard, vec![key(Key::Enter)]).is_some());
+
+        // Now test Backspace navigation backwards across tabs and inputs:
+        // Start on step 2 (Tapa, no inputs) -> Backspace goes to step 1 (Caras, last input Ancho 2)
+        wizard.step = 2;
+        step_frame(&mut wizard, vec![]);
+        step_frame(&mut wizard, vec![]);
+        step_frame(&mut wizard, vec![key(Key::Backspace)]);
+        assert_eq!(wizard.step, 1);
+        step_frame(&mut wizard, vec![]);
+        assert_eq!(
+            ctx.memory(|m| m.focused()),
+            wizard.fields.ids.last().copied(),
+            "Backspace into Caras should focus last input"
+        );
+
+        // Backspace 3 times through Caras inputs (index 3 -> 2 -> 1 -> 0)
+        for expected_idx in [2usize, 1, 0] {
+            step_frame(&mut wizard, vec![key(Key::Backspace)]);
+            step_frame(&mut wizard, vec![]);
+            assert_eq!(wizard.step, 1);
+            assert_eq!(
+                ctx.memory(|m| m.focused()),
+                Some(wizard.fields.ids[expected_idx]),
+                "Backspace should focus Caras input {expected_idx}"
+            );
+        }
+
+        // Backspace on first input of Caras jumps back to step 0 (Medidas, last input Alto)
+        step_frame(&mut wizard, vec![key(Key::Backspace)]);
+        assert_eq!(wizard.step, 0);
+        step_frame(&mut wizard, vec![]);
+        assert_eq!(
+            ctx.memory(|m| m.focused()),
+            wizard.fields.ids.last().copied(),
+            "Backspace from first input of Caras should focus Alto in Medidas"
+        );
+
+        // Typing inside Alto and pressing Backspace deletes a character instead of jumping back
+        step_frame(&mut wizard, vec![Event::Text("185".into())]);
+        assert_eq!(wizard.carton.height, 185.);
+        step_frame(&mut wizard, vec![key(Key::Backspace)]);
+        assert_eq!(wizard.step, 0);
+        assert_eq!(wizard.carton.height, 18.);
+        assert_eq!(
+            ctx.memory(|m| m.focused()),
+            wizard.fields.ids.last().copied(),
+            "Backspace while mid-typing should delete character, not leave field"
+        );
     }
 }
