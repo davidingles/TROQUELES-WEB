@@ -1,0 +1,24 @@
+BANDEJAS A ESCALA X10
+====================
+
+59 SVG ampliados exactamente 10 veces respecto a los archivos de la carpeta
+hermana Bandejas_separadas. Se conservan los mismos nombres y modelos.
+
+Se han multiplicado por 10 las coordenadas, radios, dimensiones de pagina,
+margenes y grosores de linea. La ampliacion esta aplicada directamente a
+la geometria SVG, sin depender de transformaciones de grupo. Los arcos
+y circulos siguen siendo curvas vectoriales. El grosor pasa de 0,25 a 2,5.
+Las unidades SVG siguen siendo las mismas: no se ha hecho otro cambio de unidades.
+
+Catalogo.html permite localizar y abrir los modelos. Las miniaturas se ajustan
+a su tarjeta; la ampliacion real se encuentra en los SVG. Inventario.csv contiene
+las dimensiones nuevas. El mapa conserva los identificadores y posiciones del
+plano de origen como referencia; no es una plantilla a escala para imprimir.
+
+Los modelos y clasificaciones son los mismos de la separacion anterior:
+C1: 15; C3: 13; C5: 7; C8: 2; sin calibre indicado: 22.
+C5_Bandeja_07 conserva el esquema fragmentado que ya existia en el DWG.
+
+_revision/Validacion_escala.json registra la comprobacion de escala y las
+huellas de los archivos originales y ampliados. La carpeta Bandejas_separadas,
+el DWG y los estuches de la primera tarea no se han modificado.

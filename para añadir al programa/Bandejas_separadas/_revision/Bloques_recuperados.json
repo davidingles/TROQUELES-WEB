@@ -1,0 +1,47 @@
+[
+  {
+    "insert": 6007,
+    "block": "*%~@_GROUP_8",
+    "entities": 135
+  },
+  {
+    "insert": 6018,
+    "block": "*%~@_GROUP_2",
+    "entities": 16
+  },
+  {
+    "insert": 6019,
+    "block": "*%~@_GROUP_3",
+    "entities": 13
+  },
+  {
+    "insert": 6020,
+    "block": "*%~@_GROUP_4",
+    "entities": 16
+  },
+  {
+    "insert": 6021,
+    "block": "*%~@_GROUP_6",
+    "entities": 13
+  },
+  {
+    "insert": 6022,
+    "block": "*%~@_GROUP_7",
+    "entities": 16
+  },
+  {
+    "insert": 6339,
+    "block": "*%~@_GROUP_9",
+    "entities": 80
+  },
+  {
+    "insert": 6340,
+    "block": "*%~@_GROUP_1",
+    "entities": 180
+  },
+  {
+    "insert": 6590,
+    "block": "*%~@_GROUP_10",
+    "entities": 16
+  }
+]

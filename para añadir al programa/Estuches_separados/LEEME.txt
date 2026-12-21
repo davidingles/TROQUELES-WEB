@@ -1,0 +1,45 @@
+ESTUCHES SEPARADOS
+=================
+
+77 archivos SVG independientes:
+- C1: 43
+- C2: 1 (situado fuera del recuadro principal en el original)
+- C3: 22
+- C4: 1 (rotulado C/4 dentro de la franja inferior)
+- C5: 10
+
+Abre Catalogo.html para ver todos los modelos y acceder a cada SVG.
+Los nombres siguen filas aproximadas de arriba abajo y, dentro de cada fila,
+de izquierda a derecha. _revision/Mapa_original.png permite localizarlos
+sobre el plano de origen. Inventario.csv contiene la lista completa.
+
+Se han conservado las coordenadas de los vectores con la precision del
+documento editable incrustado en el SVG original, asi como sus colores,
+grosores, extremos y uniones. Las piezas pequenas desconectadas de un
+mismo troquel permanecen juntas. Las cotas y notas asociadas se conservan.
+Los marcos generales, los grandes rotulos de categoria y dos ejemplos
+independientes de acotacion se han omitido de los archivos individuales.
+El recuadro cian que rodea un modelo concreto se conserva con ese modelo.
+
+El archivo de origen define las unidades en pixeles. No se ha convertido
+a milimetros ni reajustado la escala segun las cotas escritas. Cada SVG
+conserva esa escala, con su propia pagina ajustada al contenido y margen.
+Los archivos son SVG estandar con geometria vectorial editable; no llevan
+incrustado el documento completo de VectorCraft, para que al abrir cada
+archivo no reaparezcan los demas estuches. No ha sido necesario usar la
+aplicacion VectorCraft y no se ha comprobado la importacion en ella.
+
+Las vistas PNG y el catalogo muestran lineas finas para facilitar la
+lectura. Los 77 archivos SVG mantienen los grosores originales.
+
+COMPROBACION
+- 77 SVG con XML valido.
+- 9.511 objetos azules y rojos conservados, sin duplicarlos entre archivos.
+- 11.883 objetos originales repartidos entre los 77 archivos.
+- Coordenadas exactas contrastadas con el documento editable de origen.
+- Paginas comprobadas para contener toda la geometria, incluidos trazos.
+- Revision visual de todos los modelos.
+- _revision/Validacion.json contiene el resultado y las huellas SHA-256.
+
+El archivo 3_Estuches_Automontables.svg original no se ha modificado.
+Los scripts utilizados se guardan en _revision/proceso como referencia.

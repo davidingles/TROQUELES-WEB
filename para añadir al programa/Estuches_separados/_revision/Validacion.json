@@ -1,0 +1,320 @@
+{
+  "origen": "3_Estuches_Automontables.svg",
+  "sha256_original": "d35e3223c8fbef41d4fed84457ffe30aecab3385ed432122d7a0bcb00fa78f7b",
+  "archivos": 77,
+  "objetos_originales": 11994,
+  "objetos_separados": 11883,
+  "objetos_azules_rojos": 9511,
+  "comprobaciones": 145321,
+  "resultado": "CORRECTO: coordenadas exactas, objetos sin duplicar, trazos azules/rojos completos, margenes sin recorte.",
+  "svgs": [
+    {
+      "archivo": "C1_Estuche_01.svg",
+      "sha256": "46c15e03e617c0a88ed4204a2367829aa2dbb40a8e95d54d83d098599780d7bb"
+    },
+    {
+      "archivo": "C1_Estuche_02.svg",
+      "sha256": "bfa71c2a175b4c06b26141f3ad9e0a6a5f951427181be8f8cd9f0c60bbc6b204"
+    },
+    {
+      "archivo": "C1_Estuche_03.svg",
+      "sha256": "fd9126af0b97e467d463519bfe1a4b914bd1a1b577c97501ee5ce93b89007728"
+    },
+    {
+      "archivo": "C1_Estuche_04.svg",
+      "sha256": "dff9af38b30baf2abb1e1d48997ac04bbff2c7aafce56463b4f86d0a792bf753"
+    },
+    {
+      "archivo": "C1_Estuche_05.svg",
+      "sha256": "295291ec8109b6114c7aca8a9c15f02138617fb4058daf035b5e5cb09e54f490"
+    },
+    {
+      "archivo": "C1_Estuche_06.svg",
+      "sha256": "c3deb360624facad82d1450ecd8da7d91c2a4d98ad42b226f5cdd36d49db6386"
+    },
+    {
+      "archivo": "C1_Estuche_07.svg",
+      "sha256": "de1cb2a99b4ce0336d8ae39b090666f1ea8ee275bf1234439b7cb2add5305c2f"
+    },
+    {
+      "archivo": "C1_Estuche_08.svg",
+      "sha256": "8d4c1f70aec0d9cbb715545b9f0d33b30097619fd897197d659125d861d33e47"
+    },
+    {
+      "archivo": "C1_Estuche_09.svg",
+      "sha256": "9ce7ac008263ac1fcf2e1220a6eaa9b34c82403f2a180b2516b56717556e7a23"
+    },
+    {
+      "archivo": "C1_Estuche_10.svg",
+      "sha256": "a9483dc6fee43b5c75921b6bec6db27d5fb9a3d4519e9afd9d6d2d44475749c5"
+    },
+    {
+      "archivo": "C1_Estuche_11.svg",
+      "sha256": "74b63ae104937b94a57b94230b31fa2855f8c1e6629f5d0b1736a4903d1ff5c4"
+    },
+    {
+      "archivo": "C1_Estuche_12.svg",
+      "sha256": "1a18557da316070e841db54004e352c9df144c0426dc25eb902780be289d674e"
+    },
+    {
+      "archivo": "C1_Estuche_13.svg",
+      "sha256": "97fa57bfff36115281af06ddb16972f300c46a6967438ce3671fcee309ce5e78"
+    },
+    {
+      "archivo": "C1_Estuche_14.svg",
+      "sha256": "077a97b09523df61f0ed16987d54281fcc7b2d933210a32ad89f9629de213e08"
+    },
+    {
+      "archivo": "C1_Estuche_15.svg",
+      "sha256": "69dce0eb25a76f60e5f800676748af497693a10eec37f721141b74b39be324cc"
+    },
+    {
+      "archivo": "C1_Estuche_16.svg",
+      "sha256": "ee64b19c862adf7145a4354b605042ff0919e10047bc023b574138c0f4a8b6df"
+    },
+    {
+      "archivo": "C1_Estuche_17.svg",
+      "sha256": "22e5297cbacf9b26fa8bd2dac8a6d784e2ece02f87cad6b15711ce073c817f26"
+    },
+    {
+      "archivo": "C1_Estuche_18.svg",
+      "sha256": "857a4954ca5738bbbc5a2dc7e8a0499d0209d6d71f1436c39ad489953b9faa12"
+    },
+    {
+      "archivo": "C1_Estuche_19.svg",
+      "sha256": "045b785e6dda53de02061b9a2f29e408f2f4d87f50a1f75c8c05891757765ef0"
+    },
+    {
+      "archivo": "C1_Estuche_20.svg",
+      "sha256": "693315248fcaeb72461e4d5d8434f5a42d35d9868fee16ebd440dec6b2aabcce"
+    },
+    {
+      "archivo": "C1_Estuche_21.svg",
+      "sha256": "0f651222cf9f4268c25753970bbf8d103c7c830f58bc4c6f1f5b01fcbf55fe52"
+    },
+    {
+      "archivo": "C1_Estuche_22.svg",
+      "sha256": "3ae33564f4b4cb7963556f4f6c25a25549644e645ff312bbafeea43413b57216"
+    },
+    {
+      "archivo": "C1_Estuche_23.svg",
+      "sha256": "40ade17b1b061682827d0a90714a3493ce883d4549577581f201275818270cdf"
+    },
+    {
+      "archivo": "C1_Estuche_24.svg",
+      "sha256": "0402283c4aa587192e16eb91cc6f874b06953a74200710d140c25e9faf084399"
+    },
+    {
+      "archivo": "C1_Estuche_25.svg",
+      "sha256": "61528c1b84e6657cbfbf85c86657a07cf6f388d4c9e3a4df6c784d338536b567"
+    },
+    {
+      "archivo": "C1_Estuche_26.svg",
+      "sha256": "6503c4514c0ba1fda38d64d4efae5a67f31f311081d0c5a4f89550c358c13ad6"
+    },
+    {
+      "archivo": "C1_Estuche_27.svg",
+      "sha256": "25d9258aa7637ff4ac89a29bfafcf2e9c479e9a79618aa59e3b2c12a8a6eab9b"
+    },
+    {
+      "archivo": "C1_Estuche_28.svg",
+      "sha256": "5fd50034705eda76e922b73dbbf81bcb1d15deae4cf978749b64b26d39882c55"
+    },
+    {
+      "archivo": "C1_Estuche_29.svg",
+      "sha256": "c6365a892a83e0e1283ee01e8c19f4b2ae17b19596fb08fdd37aba37d339759f"
+    },
+    {
+      "archivo": "C1_Estuche_30.svg",
+      "sha256": "9378a1ad3d21022197525a9c4817f4b17a2df87a0b8ac48fb6c1f436b4c93bbe"
+    },
+    {
+      "archivo": "C1_Estuche_31.svg",
+      "sha256": "d79051abf596e8c9cae4fc40fbd0be59cecc1832b1f90bd7eeceed405c46a518"
+    },
+    {
+      "archivo": "C1_Estuche_32.svg",
+      "sha256": "8a66646ca289312ac5df50e769cbbc050e3c098c1132e8f3a898944b1ea2809f"
+    },
+    {
+      "archivo": "C1_Estuche_33.svg",
+      "sha256": "c3c24ea59f82d045f5f36af5d4da0a870afd2655de2ab1173f5f7a2d5e98a18f"
+    },
+    {
+      "archivo": "C1_Estuche_34.svg",
+      "sha256": "f758ca8f49d7d8e091dbae6e3aa44a6986772d4e8d2f1eb121c63cd840a9b564"
+    },
+    {
+      "archivo": "C1_Estuche_35.svg",
+      "sha256": "203b0db71ba6e9ab9d2e6c241e12a8a15df07ec603166b3a5d4d5a0c88f86f6b"
+    },
+    {
+      "archivo": "C1_Estuche_36.svg",
+      "sha256": "a685ec18db8f22f466ee0b4e80aa764644e0564538d9ce2ec1de08c3d8ffeb1c"
+    },
+    {
+      "archivo": "C1_Estuche_37.svg",
+      "sha256": "6f997fc9dc296970b120b7e3fb17b34c13e775e6600e4e43b80c632d883edb70"
+    },
+    {
+      "archivo": "C1_Estuche_38.svg",
+      "sha256": "af4ce00dff46c57aee8360392d2fc48e9d00b82589a9f3e3ccc91b3b80143f0d"
+    },
+    {
+      "archivo": "C1_Estuche_39.svg",
+      "sha256": "81402eda953697675ceadf901020db4d58604597de5784566c8c180f11fa3758"
+    },
+    {
+      "archivo": "C1_Estuche_40.svg",
+      "sha256": "b7831831fd2dd2c88fb106526cdbeaa90a986805c6c07d8292ce3c5ac3da220d"
+    },
+    {
+      "archivo": "C1_Estuche_41.svg",
+      "sha256": "8473453c26f80da46afadae7f4ce0acb2a8fcecb6930335e08957551437d9739"
+    },
+    {
+      "archivo": "C1_Estuche_42.svg",
+      "sha256": "76eb1508b1fd97d4c590346178cbcc2cc269ef7623ac751753a5e532b21675dc"
+    },
+    {
+      "archivo": "C1_Estuche_43.svg",
+      "sha256": "9ed5789ea96e93ad683865733a6a3a475305a71541bfc74d1755b43409326d94"
+    },
+    {
+      "archivo": "C2_Estuche_01.svg",
+      "sha256": "f25cd124c15cf88283526a6ebcfd4b4fcb7fd9cf7b7e62f6c444eef983fc4e38"
+    },
+    {
+      "archivo": "C3_Estuche_01.svg",
+      "sha256": "e671cbc70c81d95a0e68ef3017185dfb89d075286fbd55bc389bfde89dd0449d"
+    },
+    {
+      "archivo": "C3_Estuche_02.svg",
+      "sha256": "42812d7396327ca88b4e858a881ff92ba82cb2be59c7ff1b245ea6d833f170bb"
+    },
+    {
+      "archivo": "C3_Estuche_03.svg",
+      "sha256": "314cf827bb88f7d380b13bc739960c4263badd2dc4bf1271d778978c8924d3c4"
+    },
+    {
+      "archivo": "C3_Estuche_04.svg",
+      "sha256": "ad8b1ea579d5d45dda4e95890145f469128c558cec1120a53973adb9229ae616"
+    },
+    {
+      "archivo": "C3_Estuche_05.svg",
+      "sha256": "1721bfc0777258e0ccd96fe4616879787abc038050d3e6de136df01199e04b73"
+    },
+    {
+      "archivo": "C3_Estuche_06.svg",
+      "sha256": "ac0748795346a57eabea662685e2742ef57143f44fd55d4cd64116bee0ca9523"
+    },
+    {
+      "archivo": "C3_Estuche_07.svg",
+      "sha256": "53ce8fa9c2b41f7183c815c197d57df02bfd05ceea6ced8afbf6b784d473f2c3"
+    },
+    {
+      "archivo": "C3_Estuche_08.svg",
+      "sha256": "6e33e067e1468d63f7696baba24aa9111e9fae799503e542ea2bea270a340b29"
+    },
+    {
+      "archivo": "C3_Estuche_09.svg",
+      "sha256": "583755b16745b424a9239ed0fe9d5492ebb8be3908ed8c8da677e44d14832a49"
+    },
+    {
+      "archivo": "C3_Estuche_10.svg",
+      "sha256": "ad1573e9eebd1a2bdc8fa80348798b4c052230f9988a54b0d451a577063ebffc"
+    },
+    {
+      "archivo": "C3_Estuche_11.svg",
+      "sha256": "4b51f6031d626546e9b3d0d639a60cfccef2a57873e8a411e2a603ec5b75582b"
+    },
+    {
+      "archivo": "C3_Estuche_12.svg",
+      "sha256": "71baa05e0a6aaba5d1076f367e2bde093867a02dbe49c28aa59f2da01d3ca0d2"
+    },
+    {
+      "archivo": "C3_Estuche_13.svg",
+      "sha256": "7c2e1ce46da4f9e54b3ddbbf2619f597458f1b11b7165def5db72464e6abd4f9"
+    },
+    {
+      "archivo": "C3_Estuche_14.svg",
+      "sha256": "3b636ebe76dbec6dd6a9d72de4cbb2bd669037e1228f3d92b0e52d2f52b2d392"
+    },
+    {
+      "archivo": "C3_Estuche_15.svg",
+      "sha256": "b8c2afca791376d6aef5e9d405da7b1f90e9d50609d69f45550a52fdac797694"
+    },
+    {
+      "archivo": "C3_Estuche_16.svg",
+      "sha256": "897453cc53926b1c5172e0d20b890f1a636e61991c68de7c53ae316409d68e02"
+    },
+    {
+      "archivo": "C3_Estuche_17.svg",
+      "sha256": "f31a8db6dfb48b5ee2fc72e9f3948c57309e283f2d15f37172b6c348ac687ca9"
+    },
+    {
+      "archivo": "C3_Estuche_18.svg",
+      "sha256": "e7060db52d8a70628eaffa63b29358f1c87f68d8b544545c6890b265ad467c8a"
+    },
+    {
+      "archivo": "C3_Estuche_19.svg",
+      "sha256": "7ee380285cfad69875f713d00b70371f30402efecc63aca444dc4bd6493a4766"
+    },
+    {
+      "archivo": "C3_Estuche_20.svg",
+      "sha256": "cb434920cecf1b69b0ac055f3e74c873fdfbd4012fd5250c4f11214ba34b0183"
+    },
+    {
+      "archivo": "C3_Estuche_21.svg",
+      "sha256": "59faa07ff33f1e8b348b7e3c9cd7f56c1b9a4e275d824896028ad0740793acf6"
+    },
+    {
+      "archivo": "C3_Estuche_22.svg",
+      "sha256": "53e31f1f3a6254cac47f9fbedd39c0de6d924871e0ef552f91b6923e3d273988"
+    },
+    {
+      "archivo": "C4_Estuche_01.svg",
+      "sha256": "011716bcac06e32adc2f16e8f57814755ffa966e097b9e0ef4294588a1e378a0"
+    },
+    {
+      "archivo": "C5_Estuche_01.svg",
+      "sha256": "442b29468bf0717dbfc3d78a9a94d66f1cab1538782555e2cc9b816f46e5b8e6"
+    },
+    {
+      "archivo": "C5_Estuche_02.svg",
+      "sha256": "349659d55f6c7d3926fec44349de25737f684cb933e020d8493ab84a99effc0b"
+    },
+    {
+      "archivo": "C5_Estuche_03.svg",
+      "sha256": "ab4f5901c59bd413103b5164795d7d94fa4bbf912adc8f09ab69e6914e92cea5"
+    },
+    {
+      "archivo": "C5_Estuche_04.svg",
+      "sha256": "b2dd15f182855add285982cd0f6997bd2f333fd96878281dba8bc1d1e3e11873"
+    },
+    {
+      "archivo": "C5_Estuche_05.svg",
+      "sha256": "f85cb4f82626fc86ba2277598372bf15afbf7c44e216719b7e93b65f3dbc2bbf"
+    },
+    {
+      "archivo": "C5_Estuche_06.svg",
+      "sha256": "3a15d284d7f68a4830ebb39047cd7177dd6f79b57f1643e39ca840e39106598d"
+    },
+    {
+      "archivo": "C5_Estuche_07.svg",
+      "sha256": "be7f4c10adfeb875f046610d6c40c784ab49cf071ddc1071fa7d80c0d36b21cb"
+    },
+    {
+      "archivo": "C5_Estuche_08.svg",
+      "sha256": "19e9d0a057570bf0e9e017b0a21f8bb36c30e0e23044082c1f678057d4d5f67e"
+    },
+    {
+      "archivo": "C5_Estuche_09.svg",
+      "sha256": "31f334f17ffbaca0b43de48f05dbc570947dbf4510e508fca7b54e202fc30ec4"
+    },
+    {
+      "archivo": "C5_Estuche_10.svg",
+      "sha256": "244d7d9d308533fa32f253fb6b2a6b520191b63c055e6b24aee4b4a7a74432f6"
+    }
+  ]
+}

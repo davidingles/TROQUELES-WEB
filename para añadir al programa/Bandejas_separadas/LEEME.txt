@@ -1,0 +1,52 @@
+BANDEJAS SEPARADAS DEL DWG
+=========================
+
+59 archivos SVG individuales:
+- C1: 15
+- C3: 13
+- C5: 7
+- C8: 2
+- Sin_calibre: 22 (fuera de los recuadros o en zonas sin calibre indicado)
+
+Abre Catalogo.html para ver todos los modelos y abrir cada SVG.
+_revision/Mapa_original.png relaciona cada archivo con su posicion en el
+plano. SC significa Sin_calibre. Inventario.csv contiene la lista completa.
+Las tapas y fondos que tienen su propio troquel permanecen separados;
+las piezas pequenas y los separadores asociados se conservan con su modelo.
+
+LECTURA Y CONSERVACION
+VectorCraft no pudo abrir este DWG R12. Se ha leido localmente con CADCraft
+y LibreDWG. Se recuperaron las nueve referencias a bloques anonimos a partir
+de sus indices y definiciones originales. Tres contenian geometria de
+modelos; las otras seis eran iconos de candados y se excluyeron del resultado.
+La conversion plana completa se conserva en _revision, incluidos el DXF
+y una imagen general, para poder revisar la recuperacion de esos bloques.
+
+Los 6.643 trazos azules y rojos del dibujo completo se han repartido sin
+omisiones ni duplicados. Los SVG contienen lineas, arcos y circulos reales;
+las notas se conservan como contornos vectoriales para evitar sustituciones
+de fuentes. Las cotas y notas asociadas se mantienen. Se han excluido los
+marcos y leyendas generales de los archivos individuales.
+
+Las coordenadas y las proporciones se conservan en las unidades numericas
+del DWG. El dibujo no define una unidad fisica inequívoca; no se han supuesto
+milimetros ni escalado los modelos segun el texto de sus cotas. Los SVG usan
+una unidad de usuario por unidad de dibujo. El grosor visual es 0,25 unidades
+para las lineas, que no tienen un peso de pluma explicito en el DWG antiguo.
+
+C5_Bandeja_07 contiene un esquema con trazos separados que ya aparece asi en
+el original; no se han inventado uniones ni completado el contorno.
+Sin_calibre_Bandeja_01 conserva la nota cercana «cartoncillo»; no se le ha
+asignado un calibre C1/C3/C5 sin una indicacion clara.
+
+_revision/Validacion.json registra las comprobaciones y las huellas SHA-256.
+Los 59 XML se han comprobado y todos los modelos se han revisado visualmente.
+Las vistas de catalogo y las laminas usan trazos finos para facilitar la lectura.
+El DWG original no se ha modificado. Los SVG de la tarea anterior permanecen
+intactos en su carpeta Estuches_separados.
+
+Herramienta de lectura: GNU LibreDWG 0.14
+https://github.com/LibreDWG/libredwg/releases/tag/0.14
+
+Se ha abierto Sin_calibre_Bandeja_10.svg en VectorCraft y comprobado
+que sus curvas se importan y se muestran correctamente.

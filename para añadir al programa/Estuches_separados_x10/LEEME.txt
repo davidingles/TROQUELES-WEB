@@ -1,0 +1,23 @@
+ESTUCHES A ESCALA X10
+====================
+
+77 SVG ampliados exactamente 10 veces respecto a los archivos de la carpeta
+hermana Estuches_separados. Se conservan los mismos nombres y modelos.
+
+Se han multiplicado por 10 las coordenadas, radios, dimensiones de pagina,
+margenes y grosores de linea. La ampliacion esta aplicada directamente a
+la geometria SVG, sin depender de transformaciones de grupo. Se conservan
+las polilineas y los poligonos originales. Los grosores se multiplican tambien por 10.
+Las unidades SVG siguen siendo las mismas: no se ha hecho otro cambio de unidades.
+
+Catalogo.html permite localizar y abrir los modelos. Las miniaturas se ajustan
+a su tarjeta; la ampliacion real se encuentra en los SVG. Inventario.csv contiene
+las dimensiones nuevas. El mapa conserva los identificadores y posiciones del
+plano de origen como referencia; no es una plantilla a escala para imprimir.
+
+Los modelos y clasificaciones son los mismos de la separacion anterior:
+C1: 43; C2: 1; C3: 22; C4: 1; C5: 10.
+
+_revision/Validacion_escala.json registra la comprobacion de escala y las
+huellas de los archivos originales y ampliados. La carpeta Estuches_separados,
+el SVG original y las carpetas de bandejas no se han modificado.

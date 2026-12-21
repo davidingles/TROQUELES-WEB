@@ -1,0 +1,251 @@
+{
+  "archivo_origen": "1_Bandejas_Automontables.dwg",
+  "sha256_dwg": "505207e1d3a7e3eb17e175e865f7b57688bc551d6406c8fd6e6b75d41cb34e04",
+  "archivos": 59,
+  "objetos_separados": 7180,
+  "trazos_azules_rojos": 6643,
+  "arcos_svg": 925,
+  "circulos_svg": 29,
+  "bloques_recuperados": 9,
+  "simbolos_candado_excluidos": 6,
+  "comprobaciones": 18134,
+  "resultado": "CORRECTO: trazos azules y rojos completos, objetos sin duplicar, curvas analiticas y paginas sin recortes.",
+  "archivos_svg": [
+    {
+      "archivo": "C1_Bandeja_01.svg",
+      "sha256": "7a30f2821b048603cebe206b76788512d620ecdb667a7ebd3dacdfbfae7a2f4c"
+    },
+    {
+      "archivo": "C1_Bandeja_02.svg",
+      "sha256": "70d20833f3bf022402811a91820e241c39a4807edbf0e6eec21c28828bcf210d"
+    },
+    {
+      "archivo": "C1_Bandeja_03.svg",
+      "sha256": "22eb0c826d044afe72fb040d7cdec241be893e9b3a01fbca6d962591f10d592c"
+    },
+    {
+      "archivo": "C1_Bandeja_04.svg",
+      "sha256": "8038fee5a18aad401b1192e511c19ee6c63af4250d0689b45a81c27f31e52048"
+    },
+    {
+      "archivo": "C1_Bandeja_05.svg",
+      "sha256": "e23e78cb1da7ea96773bbeb5e371028f0021cc9dac34777f092c99c39edc8dee"
+    },
+    {
+      "archivo": "C1_Bandeja_06.svg",
+      "sha256": "df6c0cbcb08194e9a082fa98b2c1fb01fb7bbc986498a832281779088ca5d951"
+    },
+    {
+      "archivo": "C1_Bandeja_07.svg",
+      "sha256": "889fefb9984b61e89dca90bf36426e3e5d829f11800dd3dbe12c7b17a24a0631"
+    },
+    {
+      "archivo": "C1_Bandeja_08.svg",
+      "sha256": "f7f83da37cee6984ba496e69e88730cf5946ea83ed7c4fcc9a8b4ec91a9f4a73"
+    },
+    {
+      "archivo": "C1_Bandeja_09.svg",
+      "sha256": "3a5d1df4f2988b5c3e5970fbb8dfdc62b836fd23395000ab0ce2913f06ee7791"
+    },
+    {
+      "archivo": "C1_Bandeja_10.svg",
+      "sha256": "864e11e605b8c5b7b0a27ad6ea2d3e88b6269f323119db0bcee9683442872027"
+    },
+    {
+      "archivo": "C1_Bandeja_11.svg",
+      "sha256": "f1681e493f9cc95f0eda5d1b0c47396390d9ef56298e9822b85a128302dc3706"
+    },
+    {
+      "archivo": "C1_Bandeja_12.svg",
+      "sha256": "404fea71921b7b3e9eb5ed664c87db760e31dc2bdc8d1ab6235cc7e625b042a1"
+    },
+    {
+      "archivo": "C1_Bandeja_13.svg",
+      "sha256": "2fb601f823368fa149c5800b56f01eaf8c48464984dc73ef7c94ce3feb1e86a3"
+    },
+    {
+      "archivo": "C1_Bandeja_14.svg",
+      "sha256": "d70fb2c3f99ae2ab357f2f9227218af8c899404edbaa27e0caecfa72091b5c5a"
+    },
+    {
+      "archivo": "C1_Bandeja_15.svg",
+      "sha256": "6923b0a079352e6350d9048489b1a8d4f5ea525ac897a991777c9e1d0b7f6cb1"
+    },
+    {
+      "archivo": "C3_Bandeja_01.svg",
+      "sha256": "24ad45e5d3a7cf71ba78bbad07aaa61487a041cb458e3a2e92c615d301e12594"
+    },
+    {
+      "archivo": "C3_Bandeja_02.svg",
+      "sha256": "d874ace8d2621ecadb01d801c491c947530921dd2f4249a89fbca201bac4b1e4"
+    },
+    {
+      "archivo": "C3_Bandeja_03.svg",
+      "sha256": "f0500e0e94b4e1f6e604312eb7cd112c7d072afe69b3c4e93faea8322a148875"
+    },
+    {
+      "archivo": "C3_Bandeja_04.svg",
+      "sha256": "8a8c558e0821995b2da045567ee82eb687ffdb815981c76cb4f7eead582632d0"
+    },
+    {
+      "archivo": "C3_Bandeja_05.svg",
+      "sha256": "7023c25620e41e0d4ad1738f6c01ae3df01e8892030ea31c38020dbd3b760b0f"
+    },
+    {
+      "archivo": "C3_Bandeja_06.svg",
+      "sha256": "ed14c7544e945317e8fa021e3d9ab0d1ee4d0f533c2562ee111dbd14bd396597"
+    },
+    {
+      "archivo": "C3_Bandeja_07.svg",
+      "sha256": "4afcca2358cdb73a29a6fe4e065be8264f71e99306dc008126b56511cc845513"
+    },
+    {
+      "archivo": "C3_Bandeja_08.svg",
+      "sha256": "07fb1fc0737e5f5663f92c6140e1139af8df322450c66fa13a91c07c1cd50482"
+    },
+    {
+      "archivo": "C3_Bandeja_09.svg",
+      "sha256": "9796f420cace8569e2f02d0bdeefca1dc46659213c0a905277701c0986b257eb"
+    },
+    {
+      "archivo": "C3_Bandeja_10.svg",
+      "sha256": "beb1d955e4d6ce9eff354e2b0ca447cc3d8c8a59b19f9a5e8944d8f88f695eb5"
+    },
+    {
+      "archivo": "C3_Bandeja_11.svg",
+      "sha256": "3acacc1ea8b7ad27dd3cb8c9b3bd09ff82969d8149eee3d1adf9595044d23c61"
+    },
+    {
+      "archivo": "C3_Bandeja_12.svg",
+      "sha256": "4f30bde4158619f9acd1c5c4a7d58c36304b66c77fec573707eb42614c5b9854"
+    },
+    {
+      "archivo": "C3_Bandeja_13.svg",
+      "sha256": "bd2883fe2f6c40aa4b2184a8af9293b7a111de3673beadb70a1a08e5ca62f959"
+    },
+    {
+      "archivo": "C5_Bandeja_01.svg",
+      "sha256": "6a1e4669c65ef1564dcab9ad94def90f61f74d3be1987603f9492cbdc4f94fd9"
+    },
+    {
+      "archivo": "C5_Bandeja_02.svg",
+      "sha256": "aaad389785af86ce40c6e88307cdfb0c3acb8b374a51d6684c2b6ce0b030b7dd"
+    },
+    {
+      "archivo": "C5_Bandeja_03.svg",
+      "sha256": "f97fb9bee1fe582333b41d4a839c902e6f5b89f17a00f5118331d8f2eba9dece"
+    },
+    {
+      "archivo": "C5_Bandeja_04.svg",
+      "sha256": "3dc8af356b8285f9d2ac06b9815c63bc0daeb699f3af8df25b9311f32ee4338f"
+    },
+    {
+      "archivo": "C5_Bandeja_05.svg",
+      "sha256": "087a455974b7f706797ac4d897e35cdb18969db8d1c9358a5a1a23ce92f99d08"
+    },
+    {
+      "archivo": "C5_Bandeja_06.svg",
+      "sha256": "51db2faf9c2792ad85e6dca61b2bce0874be8149b43ddec0e34073131f448c0d"
+    },
+    {
+      "archivo": "C5_Bandeja_07.svg",
+      "sha256": "dc2adc0a76c4d9b18f9debd71e40fc16b94067b322bff9948617f63690e52364"
+    },
+    {
+      "archivo": "C8_Bandeja_01.svg",
+      "sha256": "6514ee26ac0889d1a7074694864ab62c260c0460a300d5d7f4f7be5d52e9e277"
+    },
+    {
+      "archivo": "C8_Bandeja_02.svg",
+      "sha256": "e7f9f24813344519de71346a4d1b6ddd9cfdea51d3b1ebd30bf678324e42e67c"
+    },
+    {
+      "archivo": "Sin_calibre_Bandeja_01.svg",
+      "sha256": "5797d0cbf8febbdc83fc6a6bf278bb4bd2e7343714ec8b70b8b50bf4a39b69cd"
+    },
+    {
+      "archivo": "Sin_calibre_Bandeja_02.svg",
+      "sha256": "cf31929af00855c5d2215dbdf6c10f41b5b57dbfc6bcbde255a2c526955a79b7"
+    },
+    {
+      "archivo": "Sin_calibre_Bandeja_03.svg",
+      "sha256": "79e34cfc82bafb787199edb4e2ba1f40df0a8c1fc4a4400a591d07445c654d8e"
+    },
+    {
+      "archivo": "Sin_calibre_Bandeja_04.svg",
+      "sha256": "ea40b52283fca9083d0a93690dd91e5c3780a7dad20f26d73fe436257fd001ec"
+    },
+    {
+      "archivo": "Sin_calibre_Bandeja_05.svg",
+      "sha256": "5b799a34ededf091a893b1b15a353ae4c4f75d891fe3679b40d86d5508cd0bc5"
+    },
+    {
+      "archivo": "Sin_calibre_Bandeja_06.svg",
+      "sha256": "10e8f460eec6af74f4355503c495dd10075dfbe8d1594e822cc6ae23f90c09f1"
+    },
+    {
+      "archivo": "Sin_calibre_Bandeja_07.svg",
+      "sha256": "667d7afdf32cf4c101c4e2b50ee7b589abd7f303e3114eadf9091edc374158c3"
+    },
+    {
+      "archivo": "Sin_calibre_Bandeja_08.svg",
+      "sha256": "4e32e463605ea11f3efe2bf325ddb2017ba4e718a38944b1d6a1e7f1cc78376c"
+    },
+    {
+      "archivo": "Sin_calibre_Bandeja_09.svg",
+      "sha256": "a5584397e952ba1fc95ddb4dec556459bdbb9d8fd2da76104d21705843270c29"
+    },
+    {
+      "archivo": "Sin_calibre_Bandeja_10.svg",
+      "sha256": "486eed7954773396b0fe1075f8fd68d4f2370df33aa19573ab882be599ce1bdc"
+    },
+    {
+      "archivo": "Sin_calibre_Bandeja_11.svg",
+      "sha256": "b8ee9372156d41418be09e7de7300f89db33a1cd6b5ab730e6f9ae3516897284"
+    },
+    {
+      "archivo": "Sin_calibre_Bandeja_12.svg",
+      "sha256": "9ee5e81e244363fff204e7052ac111059b5f02b2bbb869563d7d2fe8d73cd825"
+    },
+    {
+      "archivo": "Sin_calibre_Bandeja_13.svg",
+      "sha256": "33352e8b06b500027223aa434783cd18d386167def91b47cb21da59dabb4feb2"
+    },
+    {
+      "archivo": "Sin_calibre_Bandeja_14.svg",
+      "sha256": "c8b5660ea1bf2af613b2e7965b71e2e266e77ff13b0a2a5bb5f8577042434550"
+    },
+    {
+      "archivo": "Sin_calibre_Bandeja_15.svg",
+      "sha256": "b9c84703343b9bcfc8a5e181de04e4c799e484888c61f13aa6fb3075519e4942"
+    },
+    {
+      "archivo": "Sin_calibre_Bandeja_16.svg",
+      "sha256": "f9f46a359a6d8afbf533e86b6f00ee95ebd4181588f0c885bd607a1e97af65ca"
+    },
+    {
+      "archivo": "Sin_calibre_Bandeja_17.svg",
+      "sha256": "04b3889d47cdef4c52d96531c05d38df3b631720826feb55c2ea2da002bd7760"
+    },
+    {
+      "archivo": "Sin_calibre_Bandeja_18.svg",
+      "sha256": "f422b88077cfd1e4c3424bc72ec1ffde37efa56e9e2933585a2c5bde0b9c6062"
+    },
+    {
+      "archivo": "Sin_calibre_Bandeja_19.svg",
+      "sha256": "2346fd404decae1ab42d69e47d2d97abfe65289cab1aad83d0c5a536247f220b"
+    },
+    {
+      "archivo": "Sin_calibre_Bandeja_20.svg",
+      "sha256": "61f710985cfc336ce3fc3b89a747c1d7dcbb89ba4995663fcc93fed8c8609acc"
+    },
+    {
+      "archivo": "Sin_calibre_Bandeja_21.svg",
+      "sha256": "9dbc1cf053c9c8957174e9ce3033e3a42e90e1dac4c8ee3aa80bfe46c667f138"
+    },
+    {
+      "archivo": "Sin_calibre_Bandeja_22.svg",
+      "sha256": "c2846e7f1e20c3cc1487157040b77d378c50f21cc14835810735fe89ddf2b719"
+    }
+  ]
+}
