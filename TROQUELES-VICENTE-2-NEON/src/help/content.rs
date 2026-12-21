@@ -48,7 +48,7 @@ pub(super) const KEYS: &[Group] = &[
     Group { title: "Mover, copiar y transformar", rows: &[
         ("G / G ×2 / G ×3", "Sobre un trazo suelto, moverlo entero, mover el extremo próximo o prolongarlo sin cambiar su dirección."),
         ("Clic rueda", "Al mover un trazo, activar Paralelo. Con varios elementos, limitar el movimiento a horizontal o vertical."),
-        ("Ctrl+Shift+S", "En Mover, activar o desactivar Copiar. En Línea, alternar los manejadores de curva. Tras un paralelo, repetir la distancia."),
+        ("Ctrl+Shift+S", "En Mover, repetir el último desplazamiento o copia una vez por clic, con la misma distancia y dirección. En Línea, alternar los manejadores de curva. Tras un paralelo, repetir la distancia."),
         ("Shift+M", "Estirar por ventana. Los extremos que queden fuera del cuadro se mantienen fijos."),
         ("S / S ×2", "Escalar o alargar y acortar una línea en su propia dirección."),
         ("O / Espacio", "Activar Espejo y cambiar entre eje vertical y horizontal. También puedes escribir un ángulo."),
@@ -175,7 +175,7 @@ pub(super) const LESSONS: &[Lesson] = &[
     Lesson { page: Drawing, picture: Icon(Tool::Stamp), title: "Cambiar piezas y reutilizar estampas",
         steps: &[
             "En Cambiar piezas, a la izquierda, señala el área del plano y elige una variante como Asa, Ventanas, Muesca para el dedo o Tira de apertura.",
-            "Para reutilizar un dibujo completo, abre Estampas y pulsa Añadir. Al elegir una estampa, sigue al puntero hasta que hagas clic.",
+            "Para reutilizar un dibujo completo, abre Estampas y pulsa Añadir. Haz clic para colocarla. Borrar quita la estampa seleccionada de la galería y conserva las copias del lienzo.",
         ], tip: "Revisa la cara elegida en Área antes de cambiar una pestaña de cierre o añadir solapas dobles." },
     Lesson { page: Drawing, picture: Icon(Tool::Doctor), title: "Cuando una cara no se cierra",
         steps: &[

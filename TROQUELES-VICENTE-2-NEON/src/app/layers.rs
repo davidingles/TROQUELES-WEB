@@ -199,7 +199,7 @@ impl CadApp {
             }
             self.draft = None;
             self.last_paste = None;
-            self.last_parallel_repeat = None;
+            self.last_move = None;
             self.selected_live_corners.clear();
             self.live_corner_drag = None;
             self.transform_drag = None;
@@ -271,7 +271,7 @@ impl CadApp {
                 self.selected.clear();
                 self.draft = None;
                 self.last_paste = None;
-                self.last_parallel_repeat = None;
+                self.last_move = None;
                 self.transform_drag = None;
                 self.live_corner_drag = None;
                 self.active_spline_drag = None;

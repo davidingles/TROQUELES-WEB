@@ -517,10 +517,10 @@ pub enum MoveMode {
 }
 
 #[derive(Debug, Clone)]
-pub struct ParallelRepeatState {
+pub struct MoveRepeatState {
     pub ids: Vec<u64>,
     pub step_delta: Vec2,
-    pub dist_mm: f64,
+    pub copy: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -633,7 +633,7 @@ pub enum Draft {
     },
     TangentTraces(Vec<(u64, Vec2)>),
     RulerGuideDrag { horizontal: bool, vertical: bool },
-    ParallelRepeat(ParallelRepeatState),
+    MoveRepeat(MoveRepeatState),
     ClipboardPickRef { is_cut: bool },
     ClipboardPaste { quadrant: u8 },
     SelectVertexMove {
@@ -817,8 +817,7 @@ pub struct CadApp {
     pub move_dim_mode: bool,
     pub move_dist_mm: f64,
     pub move_use_dist: bool,
-    pub move_repeat_armed: bool,
-    pub last_parallel_repeat: Option<ParallelRepeatState>,
+    pub last_move: Option<MoveRepeatState>,
     pub line_len_mm: f64,
     pub line_use_len: bool,
     pub line_bezier_mode: bool,
@@ -1094,8 +1093,7 @@ impl Default for CadApp {
             move_dim_mode: false,
             move_dist_mm: 20.0,
             move_use_dist: false,
-            move_repeat_armed: false,
-            last_parallel_repeat: None,
+            last_move: None,
             line_len_mm: 100.0,
             line_use_len: false,
             line_bezier_mode: false,
@@ -1385,7 +1383,6 @@ impl CadApp {
         self.xy_dim_input.clear();
         self.xy_dim_focus = false;
         self.move_use_dist = false;
-        self.move_repeat_armed = false;
         if next != Tool::Move {
             self.move_dim_mode = false;
         }
@@ -2910,8 +2907,62 @@ impl CadApp {
         new_ids
     }
 
-    /// Commits a `MoveMode::Parallel` copy (from click or Enter), saving repeat state and entering
-    /// `Draft::ParallelRepeat` if `self.move_repeat_armed` is active.
+    // Store the actual displacement after snapping. A copy becomes the source
+    // of the next step, while a move continues to use the same elements.
+    fn translate_and_remember(&mut self, ids: &[u64], delta: Vec2, copy: bool) -> usize {
+        if delta.len() < 1e-9 || !self.require_layer(LayerKind::Die) {
+            return 0;
+        }
+        let wanted: HashSet<_> = ids.iter().copied().collect();
+        let live: Vec<_> = self.doc.segments.iter().map(|s| s.id)
+            .chain(self.doc.guides.iter().map(|g| g.id))
+            .filter(|id| wanted.contains(id)).collect();
+        if live.is_empty() {
+            return 0;
+        }
+        self.doc.push_undo();
+        let ids = if copy {
+            self.duplicate_elements_by_delta(&live, delta)
+        } else {
+            geometry::move_segments(&mut self.doc, &live, delta.x, delta.y, false);
+            geometry::move_guides(&mut self.doc, &live, delta.x, delta.y, false);
+            live
+        };
+        let count = ids.len();
+        if count > 0 {
+            self.last_move = Some(MoveRepeatState { ids, step_delta: delta, copy });
+        }
+        count
+    }
+
+    fn toggle_move_repeat(&mut self) {
+        if matches!(self.draft, Some(Draft::MoveRepeat(_))) {
+            self.draft = None;
+            self.status = "Repetición desactivada.".into();
+            return;
+        }
+        let Some(rep) = self.last_move.clone() else {
+            self.status = "Primero mueve o copia un trazo o una guía.".into();
+            return;
+        };
+        if !self.require_layer(LayerKind::Die) { return; }
+        self.set_tool(Tool::Move);
+        self.move_dim_mode = false;
+        self.move_copy = rep.copy;
+        self.status = format!("Repetir {} · {:.2} mm por clic · Esc o clic derecho para salir.",
+            if rep.copy { "copia" } else { "movimiento" }, rep.step_delta.len());
+        self.draft = Some(Draft::MoveRepeat(rep));
+    }
+
+    fn repeat_move(&mut self, rep: MoveRepeatState) {
+        if self.translate_and_remember(&rep.ids, rep.step_delta, rep.copy) == 0 {
+            self.draft = None;
+            self.status = "No hay elementos disponibles para repetir el movimiento.".into();
+            return;
+        }
+        self.draft = self.last_move.clone().map(Draft::MoveRepeat);
+    }
+
     fn commit_move_parallel(&mut self, ids: &[u64], origin: Vec2, cursor: Vec2) {
         let dist_opt = if self.move_use_dist {
             Some(self.move_dist_mm)
@@ -2922,49 +2973,17 @@ impl CadApp {
             self.status = "Distancia mínima: 0,5 mm.".into();
             return;
         };
-        self.doc.push_undo();
-        // For multi-selection, middle-click moves orthogonally unless Copiar (or Ctrl+Shift+S) is active;
-        // for single-segment, middle-click acts as parallel copy.
-        let do_copy = ids.len() == 1 || self.move_copy || self.move_repeat_armed;
-        if !do_copy {
-            let ns = geometry::move_segments(&mut self.doc, ids, delta.x, delta.y, false);
-            let ng = geometry::move_guides(&mut self.doc, ids, delta.x, delta.y, false);
-            self.draft = None;
-            self.selected.clear();
-            self.move_dist_mm = dist;
-            self.move_use_dist = false;
-            self.typed_buf.clear();
-        self.star_wheel_accum = 0.0;
-            self.status = format!("{} elemento(s) movido(s) ortogonalmente {dist:.1} mm.", ns + ng);
-            return;
-        }
-        let new_ids = self.duplicate_elements_by_delta(ids, delta);
-        if new_ids.is_empty() {
-            self.doc.undo();
-            return;
-        }
-        let rep = ParallelRepeatState {
-            ids: new_ids,
-            step_delta: delta,
-            dist_mm: dist,
-        };
-        self.last_parallel_repeat = Some(rep.clone());
+        let copy = ids.len() == 1 || self.move_copy;
+        let count = self.translate_and_remember(ids, delta, copy);
+        if count == 0 { return; }
+        self.draft = None;
+        self.selected.clear();
         self.move_dist_mm = dist;
         self.move_use_dist = false;
         self.typed_buf.clear();
         self.star_wheel_accum = 0.0;
-        if self.move_repeat_armed {
-            self.draft = Some(Draft::ParallelRepeat(rep));
-            self.status = format!(
-                "Paralelo +{dist:.1} mm creado (Ctrl+Shift+S activo): haz clic para repetir copias a {dist:.1} mm · Esc/clic der: salir."
-            );
-        } else {
-            self.draft = None;
-            self.selected.clear();
-            self.status = format!(
-                "Copia paralela creada a {dist:.1} mm. Pulsa Ctrl+Shift+S para repetir a la misma distancia."
-            );
-        }
+        let action = if copy { "copiado(s)" } else { "movido(s)" };
+        self.status = format!("{count} elemento(s) {action} a {dist:.1} mm · Ctrl+Shift+S para repetir.");
     }
 
     /// Computes `(new_len, signed_delta, target_pt)` for `G×3` (`MoveMode::Slide`).
@@ -3532,8 +3551,11 @@ impl CadApp {
             return;
         }
 
-        // Ctrl + Shift + S: in Line tool toggles Bezier-handle conversion mode; in Move toggles Copiar / Repeat
-        if ctrl && shift && !alt && ctx.input(|i| i.key_pressed(Key::S)) {
+        // Use key-down modifiers even when Ctrl and Shift are released within this frame.
+        if ctx.input(|i| i.events.iter().any(|e| matches!(e,
+            egui::Event::Key { key: Key::S, pressed: true, repeat: false, modifiers, .. }
+                if (modifiers.command || modifiers.ctrl) && modifiers.shift && !modifiers.alt
+        ))) {
             if self.tool == Tool::Line {
                 self.line_bezier_mode = !self.line_bezier_mode;
                 if self.line_bezier_mode {
@@ -3551,27 +3573,8 @@ impl CadApp {
                     }
                     self.status = "Línea · Curvar con manejadores (Ctrl+Shift+S) desactivado.".into();
                 }
-            } else if self.tool == Tool::Move || matches!(self.draft, Some(Draft::Move { .. })) {
-                self.move_copy = !self.move_copy;
-                self.move_repeat_armed = self.move_copy;
-                self.status = if self.move_copy {
-                    "Ctrl+Shift+S: Copiar activado (☑ Copiar). Haz clic para copiar o clic rueda para paralelo/ortogonal.".into()
-                } else {
-                    "Ctrl+Shift+S: Copiar desactivado.".into()
-                };
-            } else if let Some(rep) = self.last_parallel_repeat.clone() {
-                self.deselect_mode = false;
-                self.tool = Tool::Move;
-                self.move_copy = true;
-                self.move_repeat_armed = true;
-                self.draft = Some(Draft::ParallelRepeat(rep.clone()));
-                self.status = format!(
-                    "Repetir paralelo ({:.1} mm) activo: haz clic para cada nueva copia · Esc/clic der: salir.",
-                    rep.dist_mm
-                );
             } else {
-                self.move_copy = true;
-                self.status = "Ctrl+Shift+S: Copiar activado.".into();
+                self.toggle_move_repeat();
             }
             return;
         }
@@ -3601,7 +3604,6 @@ impl CadApp {
             self.xy_dim_input.clear();
             self.xy_dim_focus = false;
             self.move_use_dist = false;
-            self.move_repeat_armed = false;
             self.line_bezier_mode = false;
             self.transform_drag = None;
             self.last_paste = None;
@@ -4596,13 +4598,11 @@ impl CadApp {
                     .normalized()
                     .unwrap_or(Vec2::new(1.0, 0.0));
                 let d = dir.scale(dist);
-                self.doc.push_undo();
-                let ns = geometry::move_segments(&mut self.doc, &ids, d.x, d.y, self.move_copy);
-                let ng = geometry::move_guides(&mut self.doc, &ids, d.x, d.y, self.move_copy);
+                let total = self.translate_and_remember(&ids, d, self.move_copy);
                 self.draft = None;
                 self.selected.clear();
                 self.move_use_dist = false;
-                self.status = format!("{} elemento(s) movido(s) {dist:.1} mm.", ns + ng);
+                self.status = format!("{} elemento(s) movido(s) {dist:.1} mm.", total);
             }
             Some(Draft::CircleCenter(center)) if self.circle_use_radius => {
                 let r = geometry::quantize_positive_half_mm(self.circle_radius_mm);
@@ -4747,25 +4747,7 @@ impl CadApp {
                     }
                 }
             }
-            Some(Draft::ParallelRepeat(rep)) => {
-                self.doc.push_undo();
-                let new_ids = self.duplicate_elements_by_delta(&rep.ids, rep.step_delta);
-                if new_ids.is_empty() {
-                    self.doc.undo();
-                } else {
-                    let next = ParallelRepeatState {
-                        ids: new_ids,
-                        step_delta: rep.step_delta,
-                        dist_mm: rep.dist_mm,
-                    };
-                    self.last_parallel_repeat = Some(next.clone());
-                    self.draft = Some(Draft::ParallelRepeat(next));
-                    self.status = format!(
-                        "Copia paralela repetida (+{:.1} mm). Clic o Enter para otra copia · Esc/clic der: salir.",
-                        rep.dist_mm
-                    );
-                }
-            }
+            Some(Draft::MoveRepeat(rep)) => self.repeat_move(rep),
             Some(Draft::ParallelSeg(id)) if self.parallel_use_dist => {
                 if let Some(idx) = self.doc.find_segment_index(id) {
                     let seg = self.doc.segments[idx].clone();
@@ -4775,10 +4757,10 @@ impl CadApp {
                         let new_id = self.doc.add_segment(p1, p2, seg.kind, seg.stroke_color, None);
                         if let Some(nid) = new_id {
                             let step = p1.sub(seg.p1);
-                            self.last_parallel_repeat = Some(ParallelRepeatState {
+                            self.last_move = Some(MoveRepeatState {
                                 ids: vec![nid],
                                 step_delta: step,
-                                dist_mm: dist,
+                                copy: true,
                             });
                         }
                         self.parallel_dist_mm = dist;
@@ -5120,14 +5102,14 @@ impl CadApp {
                         Tool::Scale => "Escalar (S): clic para escalar por factor · S×2 cerca de una línea: estirar/acortar en su trayectoria (imán a guía inteligente / línea / vértice · Ctrl+clic: posición libre).",
                         Tool::Dimension => "M: cambiar modo (Punto a punto → X → Y → Ortogonal → Multi-cotas → Radio → Diámetro → Ángulo) · Shift+N: mover número.",
                         Tool::Text => "Texto (A): clic en el lienzo para añadir texto (Enter: confirmar · Esc: cancelar) · Clic en un texto existente para editarlo · Opciones abajo: color, tamaño y cambiar todos.",
-                        Tool::Stamp => "Estampas: la estampa seleccionada va pegada al puntero · Clic izquierdo: colocar en el diseño · Pulsa 'Añadir' abajo para guardar el diseño actual del lienzo como estampa.",
+                        Tool::Stamp => "Estampas: la estampa seleccionada va pegada al puntero · Clic izquierdo: colocar en el diseño · Añadir guarda el diseño y Borrar elimina la estampa seleccionada de la galería.",
                         Tool::Align => "Centrado: selecciona 2+ elementos (clic o cuadro de selección) y elige abajo Alinear (Izquierda, Centro H/V, Derecha, Arriba, Abajo) o Repartir equidistante (3+ elementos).",
                         Tool::Doctor => "Doctor: Limpiar solapadas elimina líneas superpuestas · El dibujante pinta todo azul y detecta hendidos (rojo).",
                         Tool::Palletize => "Paletizado: Palé Americano/Europeo · Solo dibuja el palé · Calcular / Recalcular (alterna disposiciones 0°/90°) · Fijar (fija el palé y dibuja el siguiente justo al lado).",
                         Tool::View3D => "3D: Elegir Base · Apoyo · Orden de doblado · Doblado manual · Reset animación (postura actual = fotograma 1) · Animación automática · Vista wire · Material.",
                         Tool::Texture => "Textura: Añadir imagen · Ajustar (mover, escalar libre/proporción y girar) · Espejar · Multiplicar sobre cartón · Ocultar en 2D · Rotulador a mano.",
                         Tool::Transform => "Selecciona trazos, grupos o círculos · Arrastra los cuadritos para ampliar/reducir (Shift: proporcional) · Tirador superior o esquinas externas: girar (Shift: 15°) · Interior: mover.",
-                        Tool::Move => "G: mover · Clic rueda: paralelo con cota · Teclear cifra: distancia exacta (paso 0,5 mm) · Ctrl+Shift+S: repetir copias · G×3 + cifra: suma/resta según estires o encojas.",
+                        Tool::Move => "G: mover · Clic rueda: paralelo con cota · Teclear cifra: distancia exacta (paso 0,5 mm) · Ctrl+Shift+S: repetir movimiento o copia · G×3 + cifra: suma/resta según estires o encojas.",
                         Tool::Circle => "Formas · Círculo (C×2): clic en centro, estira y escribe el radio + Enter (paso 0,5 mm) o 2º clic · C: Rectángulo → Círculo → Triángulo → Estrella.",
                         Tool::Triangle => "Formas · Triángulo (C×3): 1º clic esquina base, escribe X Y + Enter o 2º clic (Shift: equilátero) · C: Estrella.",
                         Tool::Stretch => "Shift+M: arrastra un rectángulo (los extremos fuera quedan fijos) · Escribe X Y separados por espacio + Enter.",
@@ -5845,25 +5827,8 @@ impl CadApp {
             self.commit_angle_dimension(vertex, dir1, dir2, world_raw);
             return;
         }
-        if let Some(Draft::ParallelRepeat(rep)) = self.draft.clone() {
-            self.doc.push_undo();
-            let new_ids = self.duplicate_elements_by_delta(&rep.ids, rep.step_delta);
-            if new_ids.is_empty() {
-                self.doc.undo();
-                self.draft = None;
-            } else {
-                let next = ParallelRepeatState {
-                    ids: new_ids,
-                    step_delta: rep.step_delta,
-                    dist_mm: rep.dist_mm,
-                };
-                self.last_parallel_repeat = Some(next.clone());
-                self.draft = Some(Draft::ParallelRepeat(next));
-                self.status = format!(
-                    "Copia paralela repetida (+{:.1} mm). Sigue haciendo clic para más copias · Esc/clic der: salir.",
-                    rep.dist_mm
-                );
-            }
+        if let Some(Draft::MoveRepeat(rep)) = self.draft.clone() {
+            self.repeat_move(rep);
             return;
         }
         match self.tool {
@@ -6491,10 +6456,10 @@ impl CadApp {
                                 self.doc.push_undo();
                                 let new_id = self.doc.add_segment(p1, p2, seg.kind, seg.stroke_color, None);
                                 if let Some(nid) = new_id {
-                                    self.last_parallel_repeat = Some(ParallelRepeatState {
+                                    self.last_move = Some(MoveRepeatState {
                                         ids: vec![nid],
                                         step_delta: p1.sub(seg.p1),
-                                        dist_mm: dist,
+                                        copy: true,
                                     });
                                 }
                                 self.parallel_dist_mm = dist;
@@ -6521,10 +6486,10 @@ impl CadApp {
                                 let new_gid = self.doc.add_guide(ori);
                                 let n = Vec2::new(-v.y, v.x);
                                 let sign = if world_raw.sub(p0).dot(n) >= 0.0 { 1.0 } else { -1.0 };
-                                self.last_parallel_repeat = Some(ParallelRepeatState {
+                                self.last_move = Some(MoveRepeatState {
                                     ids: vec![new_gid],
                                     step_delta: n.scale(sign * q_dist),
-                                    dist_mm: q_dist,
+                                    copy: true,
                                 });
                                 self.parallel_dist_mm = q_dist;
                                 self.draft = if self.parallel_repeat {
@@ -6673,7 +6638,6 @@ impl CadApp {
                             self.commit_move_parallel(&ids, origin, world_raw);
                         }
                         MoveMode::Whole => {
-                            self.doc.push_undo();
                             let mut target = world_snap;
                             if self.ortho_mode || shift {
                                 target = geometry::snap_ortho_45(origin, target);
@@ -6701,9 +6665,7 @@ impl CadApp {
                             if !snapped_tangent && !self.move_use_dist && self.last_snap.kind.is_none() {
                                 d = geometry::quantize_vec2_half_mm(d);
                             }
-                            let ns = geometry::move_segments(&mut self.doc, &ids, d.x, d.y, self.move_copy);
-                            let ng = geometry::move_guides(&mut self.doc, &ids, d.x, d.y, self.move_copy);
-                            let total = ns + ng;
+                            let total = self.translate_and_remember(&ids, d, self.move_copy);
                             self.draft = None;
                             self.selected.clear();
                             self.move_use_dist = false;
@@ -7037,7 +6999,6 @@ impl CadApp {
                                 self.commit_move_parallel(&ids, origin, world_raw);
                             }
                             MoveMode::Whole => {
-                                self.doc.push_undo();
                                 let mut target = world_snap;
                                 if self.ortho_mode || shift {
                                     target = geometry::snap_ortho_45(origin, target);
@@ -7054,12 +7015,11 @@ impl CadApp {
                                     d = adj_d;
                                     snapped_tangent = true;
                                 }
-                                let ns = geometry::move_segments(&mut self.doc, &ids, d.x, d.y, self.move_copy);
-                                let ng = geometry::move_guides(&mut self.doc, &ids, d.x, d.y, self.move_copy);
+                                let total = self.translate_and_remember(&ids, d, self.move_copy);
                                 self.draft = None;
                                 self.selected.clear();
                                 let tag = if snapped_tangent { " (imantado al punto tangencial)" } else { "" };
-                                self.status = format!("{} elemento(s) movido(s){tag}.", ns + ng);
+                                self.status = format!("{} elemento(s) movido(s){tag}.", total);
                             }
                             MoveMode::Endpoint => {
                                 if let Some(sid) = single_id {
@@ -8511,12 +8471,11 @@ impl CadApp {
                         p.circle_filled(sa, 3.2, yellow);
                         p.circle_filled(sb, 3.2, yellow);
                         let mid = Pos2::new((sa.x + sb.x) * 0.5, (sa.y + sb.y) * 0.5 - 10.0);
-                        let rep_tag = if self.move_repeat_armed { " · REPETIR ×clic" } else { "" };
                         let typed_tag = if self.move_use_dist { " [teclado]" } else { "" };
                         p.text(
                             mid,
                             Align2::CENTER_BOTTOM,
-                            format!("{dist:.1} mm{typed_tag}{rep_tag}"),
+                            format!("{dist:.1} mm{typed_tag}"),
                             FontId::proportional(13.0),
                             yellow,
                         );
@@ -8911,7 +8870,7 @@ impl CadApp {
                     col,
                 );
             }
-            Draft::ParallelRepeat(rep) => {
+            Draft::MoveRepeat(rep) => {
                 let d = rep.step_delta;
                 let id_set: HashSet<u64> = rep.ids.iter().copied().collect();
                 let mut cota_base: Option<Vec2> = None;
@@ -8952,7 +8911,7 @@ impl CadApp {
                     p.text(
                         mid,
                         Align2::CENTER_BOTTOM,
-                        format!("+{:.1} mm (clic: repetir · Esc: salir)", rep.dist_mm),
+                        format!("+{:.1} mm (clic: repetir · Esc: salir)", rep.step_delta.len()),
                         FontId::proportional(12.5),
                         yellow,
                     );
@@ -9603,12 +9562,18 @@ impl CadApp {
         self.param_synced_base = None;
         self.parts.reset_all();
         self.library.active_model_num = None;
-        self.dieboard_group_id = None;
+        // The group survives saving a project, but the editor's runtime ID does not.
+        self.dieboard_group_id = self.doc.segments.iter()
+            .filter(|s| crate::planar::is_dieboard_segment(s))
+            .find_map(|s| s.group_id)
+            .filter(|&gid| self.doc.segments.iter()
+                .filter(|s| s.group_id == Some(gid))
+                .all(crate::planar::is_dieboard_segment));
         self.reset_pallet_state();
         self.last_project_path = None;
         self.clean_project = None;
         self.last_paste = None;
-        self.last_parallel_repeat = None;
+        self.last_move = None;
         self.last_anchor = None;
         self.last_f_seg = None;
         self.live_corner_drag = None;
@@ -10194,6 +10159,7 @@ public class MapiHelper {{\n\
         }
         self.layer_undo = None;
         self.doc.apply_history(redo, &mut self.dims_mode);
+        self.last_move = None;
         self.selected.clear();
         self.draft = None;
         self.last_paste = None;
@@ -13035,6 +13001,19 @@ public class MapiHelper {{\n\
                 self.status = msg;
             }
         }
+    }
+
+    fn delete_saved_stamp(&mut self, name: &str, path: &std::path::Path) {
+        if let Err(err) = templates::delete_stamp(path) {
+            self.status = err;
+            return;
+        }
+        self.saved_stamps.retain(|(_, p)| p != path);
+        self.stamp_cards.retain(|card| card.path != path);
+        if self.active_stamp.as_ref().is_some_and(|(_, p, _)| p == path) {
+            self.active_stamp = None;
+        }
+        self.status = format!("Estampa «{name}» eliminada de la galería.");
     }
 
     fn activate_stamp_tool(&mut self) {
@@ -16863,6 +16842,7 @@ impl eframe::App for CadApp {
                             }
                         }
                         Tool::Stamp => {
+                            let mut delete_path: Option<(String, PathBuf)> = None;
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing = EguiVec2::new(4.0, 4.0);
                                 let resp_txt = ui.add(
@@ -16879,6 +16859,12 @@ impl eframe::App for CadApp {
                                     {
                                         self.add_current_canvas_as_stamp();
                                     }
+                                    ui.add_enabled_ui(self.active_stamp.is_some(), |ui| {
+                                        if opt_action_btn(ui, "Borrar", Color32::from_rgb(0xc0, 0x32, 0x36)) {
+                                            delete_path = self.active_stamp.as_ref()
+                                                .map(|(name, path, _)| (name.clone(), path.clone()));
+                                        }
+                                    }).response.on_hover_text("Borrar la estampa seleccionada de la galería");
                                     if opt_action_btn(
                                         ui,
                                         &format!("↻ {:.0}°", self.stamp_angle_deg),
@@ -16899,7 +16885,6 @@ impl eframe::App for CadApp {
                                 let active_path = self.active_stamp.as_ref().map(|(_, p, _)| p.clone());
                                 let cards_snapshot = self.stamp_cards.clone();
                                 let mut pick_stamp: Option<(String, PathBuf)> = None;
-                                let mut delete_path: Option<(String, PathBuf)> = None;
 
                                 egui::ScrollArea::horizontal()
                                     .id_salt("estampas_cards_scroll")
@@ -17051,18 +17036,18 @@ impl eframe::App for CadApp {
                                 if let Some((n, p)) = pick_stamp {
                                     self.select_stamp_by_path(&n, &p);
                                 }
-                                if let Some((n, p)) = delete_path {
-                                    match templates::delete_stamp(&p) {
-                                        Ok(_) => {
-                                            self.refresh_stamp_cards();
-                                            self.active_stamp = None;
-                                            if let Some(next) = self.stamp_cards.first().cloned() {
-                                                self.select_stamp_by_path(&next.name, &next.path);
-                                            }
-                                            self.status = format!("Estampa '{n}' eliminada.");
-                                        }
-                                        Err(e) => self.status = e,
-                                    }
+                            }
+                            if let Some((name, path)) = delete_path {
+                                let answer = rfd::MessageDialog::new()
+                                    .set_title("Borrar estampa")
+                                    .set_description(format!(
+                                        "¿Borrar «{name}» de la galería? Las copias colocadas en el lienzo se conservarán."
+                                    ))
+                                    .set_level(rfd::MessageLevel::Warning)
+                                    .set_buttons(rfd::MessageButtons::YesNo)
+                                    .show();
+                                if answer == rfd::MessageDialogResult::Yes {
+                                    self.delete_saved_stamp(&name, &path);
                                 }
                             }
                         }
@@ -17892,7 +17877,14 @@ impl eframe::App for CadApp {
                             }
                         }
                         Tool::Move => {
-                            opt_check_btn(ui, &mut self.move_copy, "Copiar", Color32::from_rgb(0xd9, 0x77, 0x06));
+                            let mut repeating = matches!(self.draft, Some(Draft::MoveRepeat(_)));
+                            if opt_check_btn(ui, &mut self.move_copy, "Copiar", Color32::from_rgb(0xd9, 0x77, 0x06)) && repeating {
+                                self.toggle_move_repeat();
+                                repeating = false;
+                            }
+                            if opt_check_btn(ui, &mut repeating, "Repetir (Ctrl+Shift+S)", Color32::from_rgb(0x03, 0x84, 0xb5)) {
+                                self.toggle_move_repeat();
+                            }
                             opt_check_btn(ui, &mut self.tangent_snap_active, "Imán tangente", Color32::from_rgb(0xc0, 0x26, 0xd3));
                             if opt_check_btn(ui, &mut self.move_dim_mode, "Mover cota (AltGr+G)", Color32::from_rgb(0x16, 0xa3, 0x4a)) {
                                 self.draft = None;
@@ -18816,14 +18808,13 @@ impl eframe::App for CadApp {
                                 self.move_use_dist = false;
                                 if *mode == MoveMode::Parallel {
                                     *mode = MoveMode::Whole;
-                                    self.move_repeat_armed = false;
                                     self.status = "Mover: modo desplazamiento libre.".into();
                                 } else {
                                     *mode = MoveMode::Parallel;
                                     self.status = if ids.len() > 1 {
-                                        "Mover múltiple → Ortogonal (clic rueda): desplaza H/V con cota · Ctrl+Shift+S: copiar.".into()
+                                        "Mover múltiple → Ortogonal (clic rueda): desplaza H/V con cota · Ctrl+Shift+S: repetir.".into()
                                     } else {
-                                        "Mover → Paralelo (clic rueda): escribe distancia o haz clic · Ctrl+Shift+S: copiar/repetir.".into()
+                                        "Mover → Paralelo (clic rueda): escribe distancia o haz clic · Ctrl+Shift+S: repetir.".into()
                                     };
                                 }
                             }
@@ -19279,7 +19270,7 @@ impl eframe::App for CadApp {
                     Some(Draft::ClipboardPickRef { .. } | Draft::ClipboardPaste { .. })
                 );
                 let is_ruler_drag = matches!(self.draft, Some(Draft::RulerGuideDrag { .. }));
-                let is_parallel_repeat = matches!(self.draft, Some(Draft::ParallelRepeat(_)));
+                let is_move_repeat = matches!(self.draft, Some(Draft::MoveRepeat(_)));
                 // Live parallel move (M×1) and live font scaling (M×2) on nearest dimension
                 if let Some(Draft::DimAdjustOffset { dim_id, orig_offset, anchor }) = self.draft {
                     if let Some(d) = self.doc.dimensions.iter_mut().find(|d| d.id == dim_id) {
@@ -19316,7 +19307,7 @@ impl eframe::App for CadApp {
                     && !live_corner_consumed
                     && !is_clipboard_modal
                     && !is_ruler_drag
-                    && !is_parallel_repeat
+                    && !is_move_repeat
                     && !is_dim_modal
                     && !transform_handle_active
                     && !is_select_vertex_mode
@@ -20548,7 +20539,7 @@ impl eframe::App for CadApp {
                                 | Draft::MeasureInfo { .. }
                                 | Draft::TangentTraces(_)
                                 | Draft::RulerGuideDrag { .. }
-                                | Draft::ParallelRepeat(_)
+                                | Draft::MoveRepeat(_)
                                 | Draft::ClipboardPickRef { .. }
                                 | Draft::ClipboardPaste { .. }
                                 | Draft::PenBezier { .. }

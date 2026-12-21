@@ -3350,25 +3350,17 @@ pub struct DieboardResult {
     pub segment_ids: Vec<u64>,
 }
 
-/// Warm wood-amber color for the die-board outer frame and carrying handle.
-pub const DIEBOARD_WOOD_RGB: [u8; 3] = [0xd9, 0x77, 0x06];
-/// Distinct warm orange-red accent for the bottom-center gripper block ("pinza de la troqueladora").
-pub const DIEBOARD_GRIPPER_RGB: [u8; 3] = [0xea, 0x58, 0x0c];
+/// Reserved auxiliary color for the frame, handle and gripper.
+pub const DIEBOARD_RGB: [u8; 3] = [0x16, 0x8a, 0x49];
 
-/// Helper: pushes a closed rounded-rectangle polyline (`arc_steps` per 90° corner) into `doc`.
-fn push_rounded_rect_segments(
-    doc: &mut Document,
+fn rounded_rect_points(
     min_x: f64,
     min_y: f64,
     max_x: f64,
     max_y: f64,
     radius: f64,
     arc_steps: usize,
-    kind: StrokeKind,
-    stroke_color: Option<[u8; 3]>,
-    group_id: Option<u64>,
-    out_ids: &mut Vec<u64>,
-) {
+) -> Vec<Vec2> {
     let w = max_x - min_x;
     let h = max_y - min_y;
     let r = radius.clamp(0.0, w.min(h) * 0.5);
@@ -3414,13 +3406,7 @@ fn push_rounded_rect_segments(
         }
     }
 
-    for i in 0..poly.len() {
-        let a = poly[i];
-        let b = poly[(i + 1) % poly.len()];
-        if let Some(id) = doc.add_segment(a, b, kind, stroke_color, group_id) {
-            out_ids.push(id);
-        }
-    }
+    poly
 }
 
 /// Applies a wooden flatbed die-board template around the current dieline in `doc`:
@@ -3476,20 +3462,23 @@ pub fn add_dieboard_template(
     let group_id = doc.alloc_id();
     let mut ids = Vec::new();
 
-    // 1. Outer wooden die-board frame with R10 mm rounded corners
-    push_rounded_rect_segments(
-        doc,
-        board_min_x,
-        board_min_y,
-        board_max_x,
-        board_max_y,
-        params.corner_radius_mm,
-        12,
-        StrokeKind::Cut,
-        Some(DIEBOARD_WOOD_RGB),
-        Some(group_id),
-        &mut ids,
+    // Route the lower edge through the gripper so no cut spans its opening.
+    let mut frame = rounded_rect_points(
+        board_min_x, board_min_y, board_max_x, board_max_y, params.corner_radius_mm, 12,
     );
+    let grip = params.gripper_size_mm.max(2.0);
+    let left = cx - grip * 0.5;
+    let right = cx + grip * 0.5;
+    let bottom = frame.windows(2).position(|pair| {
+        (pair[0].y - board_min_y).abs() < 1e-6 && (pair[1].y - board_min_y).abs() < 1e-6
+            && pair[0].x <= left && pair[1].x >= right
+    }).ok_or("La pinza no cabe entre las esquinas del troquel.")?;
+    frame.splice(bottom + 1..bottom + 1, [
+        Vec2::new(left, board_min_y),
+        Vec2::new(left, board_min_y + grip),
+        Vec2::new(right, board_min_y + grip),
+        Vec2::new(right, board_min_y),
+    ]);
 
     // 2. Top-center carrying handle cutout ("asa") centered inside the 60 mm top margin
     //    Default: 90 mm (X) x 30 mm (Y) with R15 mm rounded ends.
@@ -3503,41 +3492,14 @@ pub fn add_dieboard_template(
     let hy0 = handle_cy - handle_h * 0.5;
     let hy1 = handle_cy + handle_h * 0.5;
 
-    push_rounded_rect_segments(
-        doc,
-        hx0,
-        hy0,
-        hx1,
-        hy1,
-        handle_h * 0.5, // R15 mm when handle_h = 30 mm (full stadium/pill ends)
-        12,
-        StrokeKind::Cut,
-        Some(DIEBOARD_WOOD_RGB),
-        Some(group_id),
-        &mut ids,
-    );
-
-    // 3. Bottom-center 15 mm gripper block ("taco de pinza de la troqueladora")
-    let grip = params.gripper_size_mm.max(2.0);
-    let gx0 = cx - grip * 0.5;
-    let gx1 = cx + grip * 0.5;
-    let gy0 = board_min_y;
-    let gy1 = board_min_y + grip;
-    let grip_pts = [
-        Vec2::new(gx0, gy0),
-        Vec2::new(gx1, gy0),
-        Vec2::new(gx1, gy1),
-        Vec2::new(gx0, gy1),
-    ];
-    for i in 0..4 {
-        if let Some(id) = doc.add_segment(
-            grip_pts[i],
-            grip_pts[(i + 1) % 4],
-            StrokeKind::Cut,
-            Some(DIEBOARD_GRIPPER_RGB),
-            Some(group_id),
-        ) {
-            ids.push(id);
+    let handle = rounded_rect_points(hx0, hy0, hx1, hy1, handle_h * 0.5, 12);
+    for poly in [frame, handle] {
+        for i in 0..poly.len() {
+            if let Some(id) = doc.add_segment(
+                poly[i], poly[(i + 1) % poly.len()], StrokeKind::Cut, Some(DIEBOARD_RGB), Some(group_id),
+            ) {
+                ids.push(id);
+            }
         }
     }
 
@@ -4646,9 +4608,16 @@ mod tests {
         let gripper_segs: Vec<&Segment> = board_segs
             .iter()
             .copied()
-            .filter(|s| s.stroke_color == Some(DIEBOARD_GRIPPER_RGB))
+            .filter(|s| s.p1.x.abs() <= 7.5 && s.p2.x.abs() <= 7.5 && s.p1.y < 0. && s.p2.y < 0.)
             .collect();
-        assert_eq!(gripper_segs.len(), 4);
+        assert_eq!(gripper_segs.len(), 3);
+        assert!(board_segs.iter().all(|s| s.stroke_color == Some(DIEBOARD_RGB)));
+        for s in &board_segs {
+            if (s.p1.y + 120.).abs() < 1e-6 && (s.p2.y + 120.).abs() < 1e-6 {
+                assert!(s.p1.x.max(s.p2.x) <= -7.5 || s.p1.x.min(s.p2.x) >= 7.5);
+            }
+            assert_eq!(board_segs.iter().filter(|other| other.p1.dist(s.p2) < 1e-6).count(), 1);
+        }
         let mut gx_min = f64::INFINITY;
         let mut gx_max = f64::NEG_INFINITY;
         let mut gy_min = f64::INFINITY;

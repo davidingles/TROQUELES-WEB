@@ -952,3 +952,105 @@ fn cambiar_piezas_face_targeted_cards_prompt_for_area_first() {
     assert_eq!(app.parts.pending_kind, None);
     assert!(app.parts.draft_op.is_some());
 }
+
+#[test]
+fn repeat_move_shortcut_applies_one_exact_step_per_click_and_undo() {
+    for copy in [false, true] {
+        let mut app = CadApp::default();
+        app.replace_document(Document::new());
+        let id = app.doc.add_segment(Vec2::ZERO, Vec2::new(0., 20.), StrokeKind::Cut, None, None).unwrap();
+        app.set_tool(Tool::Move);
+        app.move_copy = copy;
+        app.selected.insert(id);
+        app.start_move_at(Vec2::ZERO);
+        let step = Vec2::new(-8.5, 3.);
+        app.handle_canvas_click(step, step, 0.1, false, false);
+        assert_eq!(app.doc.segments.last().unwrap().p1, step);
+        app.move_copy = !copy;
+        let ctx = egui::Context::default();
+        shortcut_frame(&mut app, &ctx, vec![egui::Event::Key {
+            key: Key::S, physical_key: None, pressed: true, repeat: false,
+            modifiers: egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
+        }]);
+        assert!(matches!(app.draft, Some(Draft::MoveRepeat(_))));
+        assert_eq!(app.move_copy, copy);
+        assert_eq!(app.doc.segments.len(), if copy { 2 } else { 1 });
+        for i in 2..=4 {
+            let at = Vec2::new(300., -200. * i as f64);
+            app.handle_canvas_click(at, at, 0.1, false, false);
+            assert_eq!(app.doc.segments.len(), if copy { i + 1 } else { 1 });
+            assert_eq!(app.doc.segments.last().unwrap().p1, step.scale(i as f64));
+        }
+        shortcut_frame(&mut app, &ctx, vec![key_down(Key::Escape)]);
+        assert!(app.draft.is_none());
+        assert!(app.doc.undo());
+        assert_eq!(app.doc.segments.last().unwrap().p1, step.scale(3.));
+    }
+}
+
+#[test]
+fn repeat_typed_move_preserves_guide_and_segment_displacement() {
+    let mut app = CadApp::default();
+    app.replace_document(Document::new());
+    let id = app.doc.add_segment(Vec2::ZERO, Vec2::new(10., 0.), StrokeKind::Fold, None, None).unwrap();
+    let guide = app.doc.add_guide(GuideOrientation::Horizontal(10.));
+    app.set_tool(Tool::Move);
+    app.selected.extend([id, guide]);
+    app.start_move_at(Vec2::ZERO);
+    app.move_use_dist = true;
+    app.move_dist_mm = 12.5;
+    app.last_world_mouse = Vec2::new(0., -100.);
+    app.confirm_active_draft_with_enter();
+    app.toggle_move_repeat();
+    app.handle_canvas_click(Vec2::ZERO, Vec2::ZERO, 1., false, false);
+    assert_eq!(app.doc.segments[0].p1.y, -25.);
+    assert_eq!(app.doc.guides[0].orientation, GuideOrientation::Horizontal(-15.));
+    app.toggle_move_repeat();
+    assert!(app.draft.is_none());
+    app.replace_document(Document::new());
+    app.toggle_move_repeat();
+    assert!(app.draft.is_none());
+}
+
+#[test]
+fn deleting_saved_stamp_keeps_placed_geometry() {
+    let mut app = CadApp::default();
+    app.replace_document(Document::new());
+    let mut stamp = Document::new();
+    stamp.add_segment(Vec2::ZERO, Vec2::new(12., 3.), StrokeKind::Cut, None, None).unwrap();
+    let path = std::env::temp_dir().join(format!("stamp-test-{}.estampa.json", std::process::id()));
+    let file = std::fs::File::create_new(&path).unwrap();
+    serde_json::to_writer(file, &stamp).unwrap();
+    app.saved_stamps = vec![("Prueba".into(), path.clone())];
+    app.stamp_cards = vec![StampPreviewCard {
+        name: "Prueba".into(), path: path.clone(), preview_segs: vec![],
+    }];
+    app.select_stamp_by_path("Prueba", &path);
+    app.place_active_stamp_at(Vec2::new(40., 20.));
+    let placed = app.doc.segments.clone();
+    app.delete_saved_stamp("Prueba", &path);
+    assert!(!path.exists());
+    assert!(app.active_stamp.is_none() && app.saved_stamps.is_empty() && app.stamp_cards.is_empty());
+    assert_eq!(placed.len(), 1);
+    assert_eq!(app.doc.segments, placed);
+}
+
+#[test]
+fn reapplying_troquel_replaces_legacy_board_after_reopening() {
+    let mut doc = templates::generate_b1_sin_retranqueos(200., 300., 150.);
+    let board = geometry::add_dieboard_template(&mut doc, &Default::default(), None).unwrap();
+    let count = doc.segments.len();
+    for s in &mut doc.segments {
+        if s.group_id == Some(board.group_id) {
+            s.stroke_color = Some([0xd9, 0x77, 0x06]);
+        }
+    }
+    let mut app = CadApp::default();
+    app.replace_document(doc);
+    assert_eq!(app.dieboard_group_id, Some(board.group_id));
+    app.apply_dieboard_template();
+    assert_eq!(app.doc.segments.len(), count);
+    assert!(!app.doc.segments.iter().any(|s| s.group_id == Some(board.group_id)));
+    assert!(app.doc.segments.iter().filter(|s| s.group_id == app.dieboard_group_id)
+        .all(|s| s.stroke_color == Some(geometry::DIEBOARD_RGB)));
+}

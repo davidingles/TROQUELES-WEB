@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::fold_3d::{Transform3D, Vec3};
-use crate::geometry::{DIEBOARD_GRIPPER_RGB, DIEBOARD_WOOD_RGB};
+use crate::geometry::DIEBOARD_RGB;
 use crate::model::{Document, Segment, StrokeKind, Vec2};
 use crate::palletize::{
     PALLET_BOX_0_RGB, PALLET_BOX_90_RGB, PALLET_SAMPLE_RGB, PALLET_SLAT_RGB, PALLET_WOOD_RGB,
@@ -13,7 +13,8 @@ use crate::palletize::{
 pub fn is_dieboard_segment(s: &Segment) -> bool {
     matches!(
         s.stroke_color,
-        Some(DIEBOARD_WOOD_RGB) | Some(DIEBOARD_GRIPPER_RGB)
+        // Also recognize the two orange colors used by older projects.
+        Some(DIEBOARD_RGB) | Some([0xd9, 0x77, 0x06]) | Some([0xea, 0x58, 0x0c])
     )
 }
 
