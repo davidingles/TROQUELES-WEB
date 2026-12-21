@@ -34,6 +34,7 @@ mod tests;
 mod ai;
 mod placement;
 mod toolbar;
+mod part_options;
 pub(crate) mod layers;
 use layers::{Kind as LayerKind, Layers};
 
@@ -957,6 +958,7 @@ pub struct CadApp {
     pub text_editing: Option<TextEditState>,
     pub mediatriz_mode: MediatrizMode,
     pub parts: PartsState,
+    part_placement: part_options::Placement,
     pub library: LibraryState,
     pub lib_add_open: bool,
     pub lib_add_name: String,
@@ -1226,6 +1228,7 @@ impl Default for CadApp {
             text_editing: None,
             mediatriz_mode: MediatrizMode::Guide,
             parts: PartsState::default(),
+            part_placement: Default::default(),
             library: LibraryState::default(),
             lib_add_open: false,
             lib_add_name: String::new(),
@@ -1347,6 +1350,7 @@ impl CadApp {
         apply_theme_visuals(&cc.egui_ctx, false);
 
         let mut app = Self::default();
+        app.part_placement = part_options::Placement::load();
         if let Some(rs) = &cc.wgpu_render_state {
             let info = rs.adapter.get_info();
             app.gpu_info = format!("{} ({:?})", info.name, info.backend);
@@ -21678,7 +21682,7 @@ impl CadApp {
         // Capture pristine base document on first part variation
         if self.parts.base_doc.is_none() {
             self.doc.push_undo();
-            self.parts.base_doc = Some(self.doc.clone());
+            self.parts.capture_base(&self.doc, &self.planar);
         }
 
         self.parts.active_kind = kind;
@@ -22565,7 +22569,7 @@ impl CadApp {
                             entry.num == num && entry.categories.iter().any(|c| c == "folding-box-dielines")
                         })
                     });
-                let cards = if carton { PartKind::CARTON } else { PartKind::cards(&self.planar) };
+                let cards = if carton { PartKind::CARTON } else { self.parts.cards(&self.planar) };
                 for &kind in cards {
                     let is_active = self.parts.active_kind == kind;
                     let desired = EguiVec2::new(card_w, 80.0);
@@ -22655,28 +22659,28 @@ impl CadApp {
         let mut do_commit = false;
         let mut do_cancel = false;
 
-        egui::Window::new(format!("Opciones · {}", draft_snapshot.kind.title()))
-            .id(egui::Id::new("cad_part_options_window"))
+        let dark = ctx.style().visuals.dark_mode;
+        let title = RichText::new(draft_snapshot.kind.title()).size(15.).strong()
+            .color(if dark { Color32::WHITE } else { Color32::from_rgb(15, 33, 54) });
+        let frame = egui::Frame::window(&ctx.style())
+            .inner_margin(egui::Margin::symmetric(14, 7))
+            .corner_radius(10.);
+        let window = egui::Window::new(title)
+            .id(egui::Id::new(part_options::WINDOW_ID))
             .collapsible(false)
             .resizable(false)
-            .default_pos(Pos2::new(264.0, 120.0))
-            .default_width(290.0)
+            .frame(frame)
+            .default_pos(self.part_placement.start())
+            .default_width(344.)
+            .constrain_to(ctx.screen_rect())
             .show(ctx, |ui| {
-                ui.label(
-                    RichText::new("Ajusta las medidas en tiempo real (2D y 3D):")
-                        .size(11.0)
-                        .color(Color32::from_rgb(0x94, 0xa3, 0xb8)),
-                );
-                ui.add_space(6.0);
-
+                part_options::style(ui);
                 match draft_snapshot.kind {
                     PartKind::ThumbNotch => {
                         ui.horizontal(|ui| {
                             ui.label("Número de uñeros:");
                             for c in [1usize, 2] {
-                                if ui
-                                    .selectable_label(params.count == c, if c == 1 { "Uno" } else { "Dos" })
-                                    .clicked()
+                                if part_options::choice(ui, params.count == c, if c == 1 { "Uno" } else { "Dos" }, 70.)
                                 {
                                     params.count = c;
                                     changed = true;
@@ -22735,11 +22739,11 @@ impl CadApp {
                     PartKind::Handle => {
                         ui.horizontal(|ui| {
                             ui.label("Orientación:");
-                            if ui.selectable_label(!params.rotate90, "0°").clicked() {
+                            if part_options::choice(ui, !params.rotate90, "0°", 76.) {
                                 params.rotate90 = false;
                                 changed = true;
                             }
-                            if ui.selectable_label(params.rotate90, "90°").clicked() {
+                            if part_options::choice(ui, params.rotate90, "90°", 76.) {
                                 params.rotate90 = true;
                                 changed = true;
                             }
@@ -22808,7 +22812,7 @@ impl CadApp {
                         ui.horizontal(|ui| {
                             ui.label("Encastres:");
                             for (c, lbl) in [(1usize, "Uno"), (2, "Dos"), (3, "Tres")] {
-                                if ui.selectable_label(params.count == c, lbl).clicked() {
+                                if part_options::choice(ui, params.count == c, lbl, 66.) {
                                     params.count = c;
                                     changed = true;
                                 }
@@ -22877,9 +22881,8 @@ impl CadApp {
                     }
                     PartKind::DoubleFlaps => {
                         ui.horizontal(|ui| {
-                            ui.label("Solapas:");
                             for (mode, lbl) in [(0usize, "Ambas"), (1, "Solo arriba"), (2, "Solo abajo")] {
-                                if ui.selectable_label(params.count == mode, lbl).clicked() {
+                                if part_options::choice(ui, params.count == mode, lbl, 109.) {
                                     params.count = mode;
                                     changed = true;
                                 }
@@ -22893,7 +22896,7 @@ impl CadApp {
                                         limits.clearance.0..=limits.clearance.1,
                                     )
                                     .step_by(0.5)
-                                    .text("Holgura (-mm)"),
+                                    .text("Holgura (mm)"),
                                 )
                                 .changed()
                             {
@@ -22903,7 +22906,7 @@ impl CadApp {
                         if ui
                             .add_enabled(
                                 params.count != 3,
-                                egui::Button::new("Volver a solapas normales"),
+                                egui::Button::new("Restaurar solapas normales").min_size(egui::vec2(344., 29.)),
                             )
                             .clicked()
                         {
@@ -22916,7 +22919,7 @@ impl CadApp {
                         ui.horizontal(|ui| {
                             ui.label("Ventanas:");
                             for (c, lbl) in [(1usize, "Una"), (2, "Dos"), (3, "Tres")] {
-                                if ui.selectable_label(params.count == c, lbl).clicked() {
+                                if part_options::choice(ui, params.count == c, lbl, 66.) {
                                     params.count = c;
                                     changed = true;
                                 }
@@ -23022,39 +23025,34 @@ impl CadApp {
                     PartKind::Original | PartKind::TearStrip => {}
                 }
 
+                ui.separator();
                 if let Some(err) = &self.parts.error_msg {
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(err)
-                            .size(11.0)
-                            .color(Color32::from_rgb(0xef, 0x44, 0x44)),
-                    );
+                    let red = if dark { Color32::from_rgb(255, 141, 141) } else { Color32::from_rgb(178, 30, 42) };
+                    ui.label(RichText::new(err).size(13.5).color(red));
                 } else if let Some(msg) = &self.parts.status_msg {
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(msg)
-                            .size(11.0)
-                            .color(Color32::from_rgb(0x38, 0xbd, 0xf8)),
-                    );
+                    let info = if dark { Color32::from_rgb(142, 210, 253) } else { Color32::from_rgb(3, 89, 143) };
+                    ui.label(RichText::new(msg).size(13.5).color(info));
                 }
 
-                ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("Listo").strong().color(Color32::WHITE))
-                                .fill(Color32::from_rgb(0x00, 0x5c, 0xc5))
-                                .corner_radius(5.0),
-                        )
-                        .clicked()
-                    {
-                        do_commit = true;
-                    }
-                    if ui.button("Cancelar").clicked() {
-                        do_cancel = true;
-                    }
+                    let size = egui::vec2(168., 34.);
+                    do_cancel = ui.add_sized(size, egui::Button::new("Cancelar")).clicked();
+                    let apply = egui::Button::new(RichText::new("Aplicar").strong().color(Color32::WHITE))
+                        .min_size(size)
+                        .fill(Color32::from_rgb(0, 101, 178))
+                        .corner_radius(6.);
+                    do_commit = ui.add_enabled(self.parts.error_msg.is_none(), apply).clicked();
                 });
+                ui.add_space(3.);
             });
+
+        if let Some(window) = window {
+            if window.response.drag_stopped() {
+                if let Err(err) = self.part_placement.remember(window.response.rect.min) {
+                    self.status = format!("No se pudo guardar la posición de las opciones de piezas ({err}).");
+                }
+            }
+        }
 
         if changed {
             if let Some(draft) = self.parts.draft_op.as_mut() {

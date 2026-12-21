@@ -232,6 +232,7 @@ pub fn find_faces_with_selected_exterior_edges(
 #[derive(Debug, Clone)]
 pub struct PartsState {
     pub base_doc: Option<Document>,
+    base_cards: &'static [PartKind],
     pub last_applied_rev: u64,
     pub applied_ops: Vec<AppliedPartOp>,
     pub draft_op: Option<AppliedPartOp>,
@@ -251,6 +252,7 @@ impl Default for PartsState {
     fn default() -> Self {
         Self {
             base_doc: None,
+            base_cards: &PartKind::ALL,
             last_applied_rev: 0,
             applied_ops: Vec::new(),
             draft_op: None,
@@ -269,6 +271,16 @@ impl Default for PartsState {
 }
 
 impl PartsState {
+    pub fn capture_base(&mut self, doc: &Document, graph: &PlanarGraph) {
+        self.base_doc = Some(doc.clone());
+        self.base_cards = PartKind::cards(graph);
+    }
+
+    // Temporary changes to a hinge during preview must not switch box families.
+    pub fn cards(&self, graph: &PlanarGraph) -> &'static [PartKind] {
+        if self.base_doc.is_some() { self.base_cards } else { PartKind::cards(graph) }
+    }
+
     #[allow(dead_code)]
     pub fn reset_all(&mut self) {
         self.base_doc = None;
@@ -1522,6 +1534,30 @@ fn double_flap_rows(planar: &PlanarGraph) -> Result<DoubleFlapRows<'_>, String> 
     Ok(DoubleFlapRows { layout, small_w, large_w, top: top_flaps, bottom: bot_flaps })
 }
 
+// Intersect the chamfer ray with the actual side of the flap. Narrowing a
+// flap rotates that side, and a rounded slot can end it before the fold.
+fn chamfer_side(
+    edge: &PartEdge, corner: Vec2, next: Vec2, sign: f64, size: f64, slope: f64,
+) -> Option<(PartEdge, f64)> {
+    let length = corner.dist(next);
+    if length < 1e-6 {
+        return None;
+    }
+    let dir = next.sub(corner).scale(1.0 / length);
+    let inward = dir.dot(Vec2::new(edge.nx, edge.ny));
+    let across = sign * dir.dot(Vec2::new(edge.tx, edge.ty));
+    if inward <= 1e-6 {
+        return None;
+    }
+    let rate = across + slope * inward;
+    let trim = if rate > 0.0 { (size / rate).min(length) } else { length };
+    let side = PartEdge {
+        a: corner, b: next, tx: dir.x, ty: dir.y, nx: -dir.y, ny: dir.x,
+        length, ..edge.clone()
+    };
+    Some((side, trim))
+}
+
 /// Applies a single structural part variation directly to `doc`.
 pub fn apply_single_part(
     doc: &mut Document,
@@ -2146,6 +2182,9 @@ pub fn apply_single_part(
                 return Err("No se encontró una solapa válida.".into());
             }
 
+            let mut preview = Document::new();
+            preview.segments = doc.segments.clone();
+            preview.next_id = doc.next_id;
             let mut applied_labels: Vec<String> = Vec::new();
             let mut last_size = params.size;
 
@@ -2154,53 +2193,29 @@ pub fn apply_single_part(
                     continue;
                 };
                 let size = params.size.min(edge.length * 0.49);
-                let dy = (size / params.angle.to_radians().tan()).min(edge.depth);
-                if size < 1.0 || dy < 1.0 {
+                let slope = params.angle.to_radians().tan();
+                if size < 1.0 || size / slope < 1.0 {
                     continue;
                 }
+                let vertices = &face.polygon;
+                let n = vertices.len();
+                let i = (0..n).find(|&i| vertices[i] == edge.a && vertices[(i + 1) % n] == edge.b)
+                    .expect("find_part_edge returns a polygon edge");
+                let Some((side_a, trim_a)) = chamfer_side(
+                    &edge, edge.a, vertices[(i + n - 1) % n], 1., size, slope,
+                ) else { continue };
+                let Some((side_b, trim_b)) = chamfer_side(
+                    &edge, edge.b, vertices[(i + 2) % n], -1., size, slope,
+                ) else { continue };
 
-                // Replace outer edge and clip the two adjacent side cut edges near edge.a and edge.b
-                let a_in = edge.at(0.0, dy);
-                let a_top = edge.at(size, 0.0);
-                let b_top = edge.at(edge.length - size, 0.0);
-                let b_in = edge.at(edge.length, dy);
-
-                remove_cut_along_edge(doc, &edge, 0.0, edge.length);
-
-                // Also clip side cut segments meeting edge.a or edge.b along inward normal (all the way to crease when dy == edge.depth)
-                let clip_dy = if dy >= edge.depth - 0.15 {
-                    edge.depth + 0.1
-                } else {
-                    dy
-                };
-                let side_a = PartEdge {
-                    face_id: face.id,
-                    a: edge.a,
-                    b: edge.at(0.0, edge.depth),
-                    tx: edge.nx,
-                    ty: edge.ny,
-                    nx: edge.tx,
-                    ny: edge.ty,
-                    length: edge.depth,
-                    depth: edge.length,
-                    is_fold: false,
-                };
-                let side_b = PartEdge {
-                    face_id: face.id,
-                    a: edge.b,
-                    b: edge.at(edge.length, edge.depth),
-                    tx: edge.nx,
-                    ty: edge.ny,
-                    nx: -edge.tx,
-                    ny: -edge.ty,
-                    length: edge.depth,
-                    depth: edge.length,
-                    is_fold: false,
-                };
-                remove_cut_along_edge(doc, &side_a, 0.0, clip_dy);
-                remove_cut_along_edge(doc, &side_b, 0.0, clip_dy);
-
-                add_polyline(doc, &[a_in, a_top, b_top, b_in], StrokeKind::Cut, false);
+                remove_cut_along_edge(&mut preview, &edge, 0.0, edge.length);
+                remove_cut_along_edge(&mut preview, &side_a, 0.0, trim_a);
+                remove_cut_along_edge(&mut preview, &side_b, 0.0, trim_b);
+                let points = [
+                    side_a.at(trim_a, 0.), edge.at(size, 0.),
+                    edge.at(edge.length - size, 0.), side_b.at(trim_b, 0.),
+                ];
+                add_polyline(&mut preview, &points, StrokeKind::Cut, false);
                 last_size = size;
                 applied_labels.push(face.label.clone());
             }
@@ -2210,6 +2225,18 @@ pub fn apply_single_part(
                     "El área seleccionada no tiene borde exterior libre para chaflanar.".into(),
                 );
             }
+
+            if b1::Layout::detect(&planar).is_some() {
+                preview.bezier_paths = doc.bezier_paths.clone();
+                let result = build_planar_graph_with_options(&preview, preferred_base_pt, true);
+                if result.solid_face_count() != planar.solid_face_count()
+                    || b1::Layout::detect(&result).is_none()
+                {
+                    return Err("El chaflán abre el contorno de la caja. Reduce el tamaño o cambia el ángulo.".into());
+                }
+            }
+            doc.segments = preview.segments;
+            doc.next_id = preview.next_id;
 
             if applied_labels.len() == 1 {
                 Ok(format!(
@@ -2345,7 +2372,7 @@ pub fn apply_single_part(
             };
             let actual_small_h = target_large_h.min(max_small_h);
             Ok(format!(
-                "Solapas dobles ({side_lbl}): grandes {target_large_h:.1} mm (máx. {max_large_h:.0}) · pequeñas {actual_small_h:.1} mm (máx. {max_small_h:.1})."
+                "Solapas {side_lbl}\nGrandes {target_large_h:.1} mm   ·   Pequeñas {actual_small_h:.1} mm"
             ))
         }
     }

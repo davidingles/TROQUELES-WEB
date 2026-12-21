@@ -329,6 +329,7 @@ impl CadApp {
             }
         });
         ui.horizontal(|ui| {
+            part_options::slider_style(ui);
             ui.spacing_mut().slider_width = 76.;
             ui.add_enabled_ui(self.layers.dims.editable(), |ui| {
                 let mut group_rect = Rect::NOTHING;

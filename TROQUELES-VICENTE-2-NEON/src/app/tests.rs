@@ -260,6 +260,23 @@ fn double_flaps_replace_previous_rows_and_highlight_only_the_chosen_side() {
 }
 
 #[test]
+fn b1_catalog_stays_with_base_until_external_edit() {
+    let mut app = CadApp::default();
+    app.load_template_doc(templates::generate_b1_sin_retranqueos(200., 300., 150.), "B1");
+    app.select_part_card(PartKind::NarrowFlaps);
+    app.commit_draft_part();
+    app.select_part_card(PartKind::Chamfer);
+    let incomplete = PlanarGraph::default();
+    let cards = app.parts.cards(&incomplete);
+    assert!(cards.contains(&PartKind::NarrowFlaps));
+    for kind in [PartKind::ThumbNotch, PartKind::TabLock, PartKind::SideLocks] {
+        assert!(!cards.contains(&kind));
+    }
+    app.parts.sync_external_doc_change(app.doc.revision + 1);
+    assert_eq!(app.parts.cards(&incomplete), PartKind::ALL);
+}
+
+#[test]
 fn b1_cards_preview_cancel_reedit_and_restore() {
     let mut app = CadApp::default();
     app.load_template_doc(templates::generate_b1_sin_retranqueos(69.2, 103.4, 76.1), "B1");

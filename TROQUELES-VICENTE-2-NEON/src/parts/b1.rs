@@ -471,6 +471,40 @@ mod tests {
     }
 
     #[test]
+    fn chamfer_narrow_flaps_keeps_cut_endpoints_connected_and_b1_cards() {
+        for mut doc in [
+            generate_b1_sin_retranqueos(200., 300., 150.),
+            generate_b1_box(&B1Params { slot_gap_mm: 0., setback_mm: 0., ..Default::default() }),
+        ] {
+            apply(&mut doc, PartKind::NarrowFlaps);
+            let graph = build_planar_graph(&doc, None);
+            let layout = Layout::detect(&graph).unwrap();
+            let targets: Vec<_> = layout.pair(true).iter().flat_map(|p| p.flaps).collect();
+            for (size, angle, count) in [(17., 15., 1), (12., 45., 4), (30., 5., 4)] {
+                let mut edited = doc.clone();
+                let op = AppliedPartOp {
+                    kind: PartKind::Chamfer,
+                    target_face_centroid: Some(targets[0].centroid),
+                    target_face_centroids: targets.iter().rev().take(count).map(|f| f.centroid).collect(),
+                    params: PartParams { size, angle, ..Default::default() },
+                };
+                apply_single_part(&mut edited, None, &op).unwrap();
+                let after = build_planar_graph(&edited, None);
+                assert_eq!((after.solid_face_count(), after.hinges.len()), (13, 12), "{size} mm, {angle}°");
+                assert_eq!(PartKind::cards(&after), PartKind::cards(&graph));
+                for face in targets.iter().rev().take(count) {
+                    let result = &after.faces[after.face_at_point(face.centroid).unwrap()];
+                    assert!(result.area_mm2 < face.area_mm2 - 1.);
+                    let edge = crate::parts::find_part_edge(&graph, face, false, false).unwrap();
+                    for tip in [edge.a, edge.b] {
+                        assert!(!edited.segments.iter().any(|s| s.p1.dist(tip) < 0.01 || s.p2.dist(tip) < 0.01));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn b1_double_flaps_constraints_and_normal_restore() {
         // Case 1: 200 x 300 x 160 -> large flaps = 198 (200 - 2), small flaps capped at 148 (300 / 2 - 2)
         let mut doc = generate_b1_sin_retranqueos(200.0, 300.0, 160.0);
