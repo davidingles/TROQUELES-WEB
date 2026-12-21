@@ -35,6 +35,7 @@ mod ai;
 mod folders;
 mod placement;
 mod toolbar;
+mod tray;
 mod part_options;
 pub(crate) mod layers;
 use layers::{Kind as LayerKind, Layers};
@@ -912,6 +913,7 @@ pub struct CadApp {
     // Fase 4: Catalog Database (5 categories), Parametric B1, Piezas & Artwork Overlay
     pub show_b1_modal: bool,
     carton: crate::carton::Wizard,
+    tray: tray::Wizard,
     pub b1_params: B1Params,
     pub quick_b1_active: bool,
     pub quick_b1_ancho: String,
@@ -1182,6 +1184,7 @@ impl Default for CadApp {
             mesh_3d_key: u64::MAX,
             show_b1_modal: false,
             carton: Default::default(),
+            tray: Default::default(),
             b1_params: B1Params::default(),
             quick_b1_active: false,
             quick_b1_ancho: String::new(),
@@ -14355,7 +14358,7 @@ impl eframe::App for CadApp {
             ctx.copy_text("TROQUELES_VICENTE_CLIPBOARD".to_owned());
             self.pending_os_clipboard_sync = false;
         }
-        if !self.carton.open {
+        if !self.carton.open && !self.tray.open {
             self.handle_shortcuts(ctx);
         }
 
@@ -15444,6 +15447,20 @@ impl eframe::App for CadApp {
                                     self.carton.start();
                                 }
                             }
+                            {
+                                let (r, response) = ui.allocate_exact_size(EguiVec2::new(68., 60.), egui::Sense::click());
+                                let accent = if light { Color32::from_rgb(0, 106, 145) } else { Color32::from_rgb(49, 201, 230) };
+                                let painter = ui.painter();
+                                painter.rect_filled(r, 8., if response.hovered() { btn_hover } else { card_bg });
+                                painter.rect_stroke(r, 8., (1., accent), egui::StrokeKind::Inside);
+                                let icon = Rect::from_center_size(r.center_top() + EguiVec2::new(0., 22.), EguiVec2::new(48., 30.));
+                                tray::icon(painter, icon, light);
+                                painter.text(r.center_bottom() - EguiVec2::new(0., 11.), Align2::CENTER_CENTER,
+                                    "Bandeja", FontId::proportional(12.5), text_primary);
+                                if response.on_hover_text("Crear bandeja automontable paso a paso").clicked() {
+                                    self.tray.start();
+                                }
+                            }
                             // Troquel button (wooden die-board frame around current carton/box)
                             {
                                 let has_board = self.dieboard_group_id.map_or(false, |gid| {
@@ -15559,11 +15576,11 @@ impl eframe::App for CadApp {
                             ui.add_space(4.0);
                             ui.separator();
                             ui.add_space(4.0);
-                            // Right: Library Category Cards (Estuches removed in favor of Estuche wizard card)
+                            // Right: Library Category Cards
                             ui.spacing_mut().item_spacing = EguiVec2::new(6.0, 0.0);
                             for cat in CatalogCategory::ALL
                                 .into_iter()
-                                .filter(|&c| c != CatalogCategory::Estuches)
+                                .filter(|&c| !matches!(c, CatalogCategory::Estuches | CatalogCategory::Bandejas))
                             {
                                 let lib_slug = match cat {
                                     CatalogCategory::Estuches => "folding-box-dielines",
@@ -21522,6 +21539,12 @@ impl eframe::App for CadApp {
         self.show_placement(ctx);
         self.show_ai_windows(ctx);
         self.show_fase4_modals(ctx);
+        if let Some(doc) = self.tray.show(ctx) {
+            if self.load_template_doc(doc, "Bandeja automontable") {
+                self.tray.open = false;
+                self.clean_project = None;
+            }
+        }
         if let Some(doc) = self.carton.show(ctx) {
             if self.carton.editing() {
                 if self.require_layer(LayerKind::Die) && self.carton.apply(&mut self.doc) {

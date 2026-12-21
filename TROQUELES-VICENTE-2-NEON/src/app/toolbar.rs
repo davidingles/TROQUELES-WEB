@@ -47,8 +47,8 @@ pub(super) struct ToolGrid {
 
 impl ToolGrid {
     const GAP: f32 = 3.;
-    const FIXED: f32 = 589.;
-    const CARDS: f32 = Self::FIXED + 5. * 66.;
+    const FIXED: f32 = 659.;
+    const CARDS: f32 = Self::FIXED + 4. * 66.;
 
     pub fn new(available: f32, count: usize) -> Self {
         let columns = count.div_ceil(2);
@@ -77,7 +77,7 @@ impl ToolGrid {
     }
 
     pub fn category_width(&self) -> f32 {
-        ((self.bar_width - self.size().x - Self::GAP - Self::FIXED) / 5.)
+        ((self.bar_width - self.size().x - Self::GAP - Self::FIXED) / 4.)
             .floor()
             .clamp(66., 98.)
     }
