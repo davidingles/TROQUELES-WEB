@@ -35,7 +35,7 @@ impl PartKind {
     }
 
     pub fn b1_adjustment(self) -> bool {
-        matches!(self, Self::NarrowFlaps | Self::Setbacks)
+        matches!(self, Self::NarrowFlaps | Self::Setbacks | Self::DoubleFlaps)
     }
 
     /// Returns `true` for every part variation that applies to a specific face/area
@@ -95,7 +95,7 @@ impl PartKind {
             PartKind::Handle => "Asa troquelada redondeada para transporte cómodo",
             PartKind::TearStrip => "Tira de rasgado con doble perforación paralela",
             PartKind::SideLocks => "Encastres laterales automontables con machos regulables y ranuras hembra redondeadas",
-            PartKind::DoubleFlaps => "Duplica la longitud (-holgura) de las 4 solapas superiores o inferiores (cajas B1)",
+            PartKind::DoubleFlaps => "Alarga las solapas de arriba, de abajo o de ambos lados. En las caras pequeñas el máximo es la mitad del largo menos 2 mm.",
             PartKind::Windows => "Ventana o ventanas troqueladas en el área seleccionada",
             PartKind::Chamfer => "Chaflana las esquinas libres de corte de la solapa seleccionada",
         }
@@ -1212,6 +1212,7 @@ pub fn affected_faces_for_hover(
     planar: &PlanarGraph,
     kind: PartKind,
     selected_centroid: Option<Vec2>,
+    params: Option<&PartParams>,
 ) -> Vec<usize> {
     match kind {
         PartKind::Original => Vec::new(),
@@ -1231,11 +1232,11 @@ pub fn affected_faces_for_hover(
             ids
         }
         PartKind::DoubleFlaps => {
-            let Some(face) = resolve_target_face(planar, selected_centroid) else {
-                return Vec::new();
-            };
-            let (_, faces) = find_b1_flap_row(planar, face);
-            faces.into_iter().map(|f| f.id).collect()
+            let Ok(rows) = double_flap_rows(planar) else { return Vec::new() };
+            let mode = params.map_or(0, |p| p.count);
+            rows.top.iter().filter(|_| mode != 2)
+                .chain(rows.bottom.iter().filter(|_| mode != 1))
+                .map(|f| f.id).collect()
         }
         _ => resolve_target_face(planar, selected_centroid)
             .map(|f| vec![f.id])
@@ -1420,44 +1421,105 @@ fn remove_vertical_segments(
     doc.segments = new_segs;
 }
 
-fn find_b1_flap_row<'a>(
-    planar: &'a PlanarGraph,
-    ref_face: &'a PlanarFace,
-) -> (bool, Vec<&'a PlanarFace>) {
-    let global_mid_y = planar
-        .bbox
-        .map(|(mn, mx)| (mn.y + mx.y) * 0.5)
-        .unwrap_or(0.0);
-    let is_top = ref_face.centroid.y >= global_mid_y;
+struct DoubleFlapRows<'a> {
+    layout: Option<b1::Layout<'a>>,
+    small_w: f64,
+    large_w: f64,
+    top: Vec<&'a PlanarFace>,
+    bottom: Vec<&'a PlanarFace>,
+}
 
-    let mut hinge_count: HashMap<usize, usize> = HashMap::new();
-    for h in &planar.hinges {
-        *hinge_count.entry(h.face_a).or_insert(0) += 1;
-        *hinge_count.entry(h.face_b).or_insert(0) += 1;
+// Use the same rows for the preview and the actual edit, including imported B1 dies.
+fn double_flap_rows(planar: &PlanarGraph) -> Result<DoubleFlapRows<'_>, String> {
+    // Auto-detect B1 American box geometry (works with ZERO selection required!)
+    if planar.faces.len() < 4 {
+        return Err("«Solapas dobles» requiere una caja tipo B1 americana con solapas.".into());
     }
+    let base_ref = planar
+        .faces
+        .iter()
+        .find(|f| Some(f.id) == planar.base_face_id)
+        .or_else(|| {
+            planar
+                .faces
+                .iter()
+                .max_by(|a, b| a.area_mm2.partial_cmp(&b.area_mm2).unwrap_or(std::cmp::Ordering::Equal))
+        })
+        .ok_or("No se encontró el cuerpo principal de la caja B1.")?;
 
-    let mut row: Vec<&PlanarFace> = planar
+    let body_min_y = base_ref.bbox_min.y;
+    let body_max_y = base_ref.bbox_max.y;
+    let body_h = (body_max_y - body_min_y).max(1.0);
+
+    // Collect main body panels in the same horizontal band as BASE (ignoring tiny inner holes & narrow glue tabs)
+    let mut body_panels: Vec<&PlanarFace> = planar
         .faces
         .iter()
         .filter(|f| {
-            let hc = hinge_count.get(&f.id).copied().unwrap_or(0);
-            if hc != 1 {
-                return false;
-            }
-            if is_top {
-                f.centroid.y > global_mid_y
-            } else {
-                f.centroid.y < global_mid_y
-            }
+            let fh = f.bbox_max.y - f.bbox_min.y;
+            (f.bbox_min.y - body_min_y).abs() < body_h * 0.25
+                && (f.bbox_max.y - body_max_y).abs() < body_h * 0.25
+                && fh > body_h * 0.6
         })
         .collect();
-    row.sort_by(|a, b| {
+    body_panels.sort_by(|a, b| {
         a.centroid
             .x
             .partial_cmp(&b.centroid.x)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
-    (is_top, row)
+
+    let mut panel_widths: Vec<f64> = body_panels
+        .iter()
+        .map(|f| f.bbox_max.x - f.bbox_min.x)
+        .collect();
+    if panel_widths.is_empty() {
+        return Err("No se detectaron paneles principales de caja B1.".into());
+    }
+    panel_widths.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let med_w = panel_widths[panel_widths.len() / 2];
+    let main_widths: Vec<f64> = body_panels
+        .iter()
+        .map(|f| f.bbox_max.x - f.bbox_min.x)
+        .filter(|&w| w >= med_w * 0.45)
+        .collect();
+
+    if main_widths.len() < 2 {
+        return Err("«Solapas dobles» solo aplica a cajas B1 americanas.".into());
+    }
+    // Box Width (small_w) and Length (large_w) from the alternating panel widths
+    let layout = b1::Layout::detect(planar);
+    let small_w = layout.as_ref().map(|b| b.box_width()).unwrap_or_else(|| {
+        main_widths.iter().copied().fold(f64::INFINITY, f64::min)
+    });
+    let large_w = layout.as_ref().map(|b| b.large_width()).unwrap_or_else(|| {
+        main_widths.iter().copied().fold(0.0_f64, f64::max)
+    });
+    // Collect top flap faces (above body_max_y) and bottom flap faces (below body_min_y)
+    let top_flaps = layout.as_ref().map(|b| b.flap_row(1)).unwrap_or_else(|| {
+        planar
+            .faces
+            .iter()
+            .filter(|f| {
+                let fh = f.bbox_max.y - f.bbox_min.y;
+                let fw = f.bbox_max.x - f.bbox_min.x;
+                f.bbox_min.y >= body_max_y - 2.0 && fh > 5.0 && fw >= med_w * 0.45
+            })
+            .collect()
+    });
+    let bot_flaps = layout.as_ref().map(|b| b.flap_row(0)).unwrap_or_else(|| {
+        planar
+            .faces
+            .iter()
+            .filter(|f| {
+                let fh = f.bbox_max.y - f.bbox_min.y;
+                let fw = f.bbox_max.x - f.bbox_min.x;
+                f.bbox_max.y <= body_min_y + 2.0 && fh > 5.0 && fw >= med_w * 0.45
+            })
+            .collect()
+    });
+
+    Ok(DoubleFlapRows { layout, small_w, large_w, top: top_flaps, bottom: bot_flaps })
 }
 
 /// Applies a single structural part variation directly to `doc`.
@@ -2166,105 +2228,21 @@ pub fn apply_single_part(
         }
 
         PartKind::DoubleFlaps => {
-            // Auto-detect B1 American box geometry (works with ZERO selection required!)
-            if planar.faces.len() < 4 {
-                return Err("«Solapas dobles» requiere una caja tipo B1 americana con solapas.".into());
-            }
-            let base_ref = planar
-                .faces
-                .iter()
-                .find(|f| Some(f.id) == planar.base_face_id)
-                .or_else(|| {
-                    planar
-                        .faces
-                        .iter()
-                        .max_by(|a, b| a.area_mm2.partial_cmp(&b.area_mm2).unwrap_or(std::cmp::Ordering::Equal))
-                })
-                .ok_or("No se encontró el cuerpo principal de la caja B1.")?;
-
-            let body_min_y = base_ref.bbox_min.y;
-            let body_max_y = base_ref.bbox_max.y;
-            let body_h = (body_max_y - body_min_y).max(1.0);
-
-            // Collect main body panels in the same horizontal band as BASE (ignoring tiny inner holes & narrow glue tabs)
-            let mut body_panels: Vec<&PlanarFace> = planar
-                .faces
-                .iter()
-                .filter(|f| {
-                    let fh = f.bbox_max.y - f.bbox_min.y;
-                    (f.bbox_min.y - body_min_y).abs() < body_h * 0.25
-                        && (f.bbox_max.y - body_max_y).abs() < body_h * 0.25
-                        && fh > body_h * 0.6
-                })
-                .collect();
-            body_panels.sort_by(|a, b| {
-                a.centroid
-                    .x
-                    .partial_cmp(&b.centroid.x)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-
-            let mut panel_widths: Vec<f64> = body_panels
-                .iter()
-                .map(|f| f.bbox_max.x - f.bbox_min.x)
-                .collect();
-            if panel_widths.is_empty() {
-                return Err("No se detectaron paneles principales de caja B1.".into());
-            }
-            panel_widths.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-            let med_w = panel_widths[panel_widths.len() / 2];
-            let main_widths: Vec<f64> = body_panels
-                .iter()
-                .map(|f| f.bbox_max.x - f.bbox_min.x)
-                .filter(|&w| w >= med_w * 0.45)
-                .collect();
-
-            if main_widths.len() < 2 {
-                return Err("«Solapas dobles» solo aplica a cajas B1 americanas.".into());
-            }
-            // Box Width (small_w) and Length (large_w) from the alternating panel widths
-            let layout = b1::Layout::detect(&planar);
-            let small_w = layout.as_ref().map(|b| b.box_width()).unwrap_or_else(|| {
-                main_widths.iter().copied().fold(f64::INFINITY, f64::min)
-            });
-            let large_w = layout.as_ref().map(|b| b.large_width()).unwrap_or_else(|| {
-                main_widths.iter().copied().fold(0.0_f64, f64::max)
-            });
+            let DoubleFlapRows { layout, small_w, large_w, top, bottom } = double_flap_rows(&planar)?;
             let normal_mode = params.count == 3;
             let max_large_h = (small_w - 2.0).max(10.0);
-            let max_small_h = (large_w * 0.5).max(10.0);
+            let max_small_h = large_w * 0.5 - 2.0;
+            if !normal_mode && max_small_h <= 0.0 {
+                return Err("El largo debe superar los 4 mm para dejar 2 mm de holgura.".into());
+            }
             let target_large_h = if normal_mode {
                 (small_w * 0.5).max(10.0)
             } else {
                 (small_w - params.clearance.max(2.0)).clamp(10.0, max_large_h)
             };
 
-            // Collect top flap faces (above body_max_y) and bottom flap faces (below body_min_y)
-            let top_flaps = layout.as_ref().map(|b| b.flap_row(1)).unwrap_or_else(|| {
-                planar
-                    .faces
-                    .iter()
-                    .filter(|f| {
-                        let fh = f.bbox_max.y - f.bbox_min.y;
-                        let fw = f.bbox_max.x - f.bbox_min.x;
-                        f.bbox_min.y >= body_max_y - 2.0 && fh > 5.0 && fw >= med_w * 0.45
-                    })
-                    .collect()
-            });
-            let bot_flaps = layout.as_ref().map(|b| b.flap_row(0)).unwrap_or_else(|| {
-                planar
-                    .faces
-                    .iter()
-                    .filter(|f| {
-                        let fh = f.bbox_max.y - f.bbox_min.y;
-                        let fw = f.bbox_max.x - f.bbox_min.x;
-                        f.bbox_max.y <= body_min_y + 2.0 && fh > 5.0 && fw >= med_w * 0.45
-                    })
-                    .collect()
-            });
-
-            let do_top = normal_mode || params.count == 0 || params.count == 1;
-            let do_bot = normal_mode || params.count == 0 || params.count == 2;
+            let do_top = params.count != 2;
+            let do_bot = params.count != 1;
 
             let is_small_flap = |f: &PlanarFace| -> bool {
                 if let Some(ref b) = layout {
@@ -2291,7 +2269,7 @@ pub fn apply_single_part(
                 for f in flaps {
                     let fold_y = if is_top { f.bbox_min.y } else { f.bbox_max.y };
                     let old_outer = if is_top { f.bbox_max.y } else { f.bbox_min.y };
-                    let target_outer = if is_small_flap(f) {
+                    let target_outer = if !normal_mode && is_small_flap(f) {
                         let desired_outer = ref_large_outer
                             .unwrap_or(fold_y + sign * target_large_h);
                         let cap_outer = fold_y + sign * max_small_h;
@@ -2305,7 +2283,7 @@ pub fn apply_single_part(
                     };
 
                     let shift_y = target_outer - old_outer;
-                    if shift_y.abs() < 0.05 {
+                    if shift_y.abs() < 1e-8 {
                         continue;
                     }
                     let xl = f.bbox_min.x - 0.5;
@@ -2343,10 +2321,10 @@ pub fn apply_single_part(
             };
 
             if do_top {
-                stretch_row(&top_flaps, true);
+                stretch_row(&top, true);
             }
             if do_bot {
-                stretch_row(&bot_flaps, false);
+                stretch_row(&bottom, false);
             }
 
             if normal_mode {
@@ -2367,7 +2345,7 @@ pub fn apply_single_part(
             };
             let actual_small_h = target_large_h.min(max_small_h);
             Ok(format!(
-                "Solapas dobles ({side_lbl}): grandes {target_large_h:.1} mm (máx. {max_large_h:.0}) · pequeñas {actual_small_h:.1} mm (máx. {max_small_h:.0})."
+                "Solapas dobles ({side_lbl}): grandes {target_large_h:.1} mm (máx. {max_large_h:.0}) · pequeñas {actual_small_h:.1} mm (máx. {max_small_h:.1})."
             ))
         }
     }
@@ -2379,7 +2357,7 @@ fn apply_part_op_multi(
     preferred_base_pt: Option<Vec2>,
     op: &AppliedPartOp,
 ) -> Result<String, String> {
-    if op.target_face_centroids.len() <= 1 || op.kind.b1_adjustment() || matches!(op.kind, PartKind::Chamfer | PartKind::DoubleFlaps) {
+    if op.target_face_centroids.len() <= 1 || op.kind.b1_adjustment() || op.kind == PartKind::Chamfer {
         return apply_single_part(doc, preferred_base_pt, op);
     }
     let mut ok_count = 0usize;

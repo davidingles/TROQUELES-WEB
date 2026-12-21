@@ -8,11 +8,11 @@ pub(super) const HEADER_HEIGHT: f32 = 12. + 34. + 4. + 60.;
 pub(super) fn draw_active_tool(
     painter: &egui::Painter,
     canvas: Rect,
-    tool: Tool,
-    light: bool,
+    app: &CadApp,
     obstacles: &[Rect],
 ) {
-    let (fill, text, accent) = if light {
+    let tool = app.tool;
+    let (fill, text, accent) = if app.light_canvas {
         (Color32::from_white_alpha(205), Color32::from_gray(62), darken_for_light(tool.accent()))
     } else {
         (Color32::from_rgba_unmultiplied(19, 29, 44, 185), Color32::from_gray(199), tool.accent())
@@ -28,9 +28,14 @@ pub(super) fn draw_active_tool(
         }
     }
     painter.rect_filled(badge, 6., fill);
-    painter.rect_stroke(badge, 6., Stroke::new(1., accent.gamma_multiply(0.35)), egui::StrokeKind::Inside);
+    painter.rect_stroke(badge, 6., Stroke::new(1.0_f32, accent.gamma_multiply(0.35)), egui::StrokeKind::Inside);
     let icon = Rect::from_center_size(badge.left_center() + vec2(15., 0.), vec2(16., 16.));
-    icons::draw_tool_icon(painter, icon, tool, accent);
+    if tool == Tool::Paint && !app.stroke_color_toggle_mode {
+        let [r, g, b] = app.active_rgb;
+        painter.circle(icon.center(), 6., Color32::from_rgb(r, g, b), Stroke::new(1.0_f32, text));
+    } else {
+        icons::draw_tool_icon(painter, icon, tool, accent);
+    }
     painter.galley(badge.left_center() + vec2(27., -label.size().y / 2.), label, text);
 }
 

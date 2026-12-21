@@ -225,6 +225,41 @@ fn imported_tray_folds_from_cached_2d_and_preserves_manual_reset() {
 }
 
 #[test]
+fn double_flaps_replace_previous_rows_and_highlight_only_the_chosen_side() {
+    let mut app = CadApp::default();
+    app.load_template_doc(templates::generate_b1_sin_retranqueos(200., 300., 150.), "B1");
+    let base = app.planar.faces[app.planar.base_face_id.unwrap()].clone();
+    for mode in [0, 1, 2, 0] {
+        app.select_part_card(PartKind::DoubleFlaps);
+        app.parts.draft_op.as_mut().unwrap().params.count = mode;
+        app.apply_parts_rebuild();
+        assert!(app.parts.error_msg.is_none(), "{:?}", app.parts.error_msg);
+        let draft = app.parts.draft_op.as_ref().unwrap();
+        let ids = parts::affected_faces_for_hover(&app.planar, draft.kind, None, Some(&draft.params));
+        assert_eq!(ids.len(), if mode == 0 { 8 } else { 4 });
+        let mut checked = 0;
+        for f in &app.planar.faces {
+            let active = if f.centroid.y > base.bbox_max.y {
+                mode != 2
+            } else if f.centroid.y < base.bbox_min.y {
+                mode != 1
+            } else {
+                continue;
+            };
+            assert_eq!(ids.contains(&f.id), active);
+            let expected = if !active { 100. } else if f.bbox_max.x - f.bbox_min.x < 250. { 148. } else { 198. };
+            assert!((f.bbox_max.y - f.bbox_min.y - expected).abs() < 0.01);
+            checked += 1;
+        }
+        assert_eq!(checked, 8);
+        let preview = app.doc.segments.clone();
+        app.commit_draft_part();
+        assert_eq!(app.parts.applied_ops.len(), 1);
+        assert_eq!(app.doc.segments, preview);
+    }
+}
+
+#[test]
 fn b1_cards_preview_cancel_reedit_and_restore() {
     let mut app = CadApp::default();
     app.load_template_doc(templates::generate_b1_sin_retranqueos(69.2, 103.4, 76.1), "B1");
@@ -814,6 +849,20 @@ fn corner_widgets_and_smart_tangents_are_independent() {
 }
 
 #[test]
+fn palette_paints_the_selection_and_switches_out_of_toggle_mode() {
+    let mut app = CadApp::default();
+    let id = app.doc.add_segment(Vec2::ZERO, Vec2::new(50., 0.), StrokeKind::Cut, None, None).unwrap();
+    app.selected.insert(id);
+    for (rgb, _) in PALETTE {
+        app.stroke_color_toggle_mode = true;
+        app.activate_paint(rgb);
+        assert_eq!(app.tool, Tool::Paint);
+        assert!(!app.stroke_color_toggle_mode);
+        assert_eq!(app.doc.segments[app.doc.find_segment_index(id).unwrap()].effective_rgb(), rgb);
+    }
+}
+
+#[test]
 fn select_empty_marquee_clears_selection_and_stroke_color_hits_from_any_distance() {
     let mut app = CadApp::default();
     app.doc = Document::new();
@@ -829,20 +878,22 @@ fn select_empty_marquee_clears_selection_and_stroke_color_hits_from_any_distance
     app.select_in_box(Vec2::new(500.0, 500.0), Vec2::new(600.0, 600.0), false);
     assert!(app.selected.is_empty(), "empty marquee should deselect all");
 
-    // 2. StrokeColor click far away (500 mm away) still paints nearest vector
-    app.tool = Tool::StrokeColor;
-    app.stroke_color_toggle_mode = false;
+    // 2. Paint click far away (500 mm away) still paints nearest vector
     let fold_rgb = StrokeKind::Fold.default_rgb();
-    app.set_active_color(fold_rgb, false);
+    app.activate_paint(fold_rgb);
+    assert_eq!(app.tool, Tool::Paint);
     let far = Vec2::new(50.0, 500.0);
     app.handle_canvas_click(far, far, 5.0, false, false);
     assert_eq!(app.doc.segments[0].kind, StrokeKind::Fold);
 
     // Paint it yellow from even farther away
     let yellow = [0xfa, 0xcc, 0x15];
-    app.set_active_color(yellow, false);
+    app.activate_paint(yellow);
     let very_far = Vec2::new(50.0, -900.0);
     app.handle_canvas_click(very_far, very_far, 5.0, false, false);
+    assert_eq!(app.doc.segments[0].effective_rgb(), yellow);
+    shortcut_frame(&mut app, &egui::Context::default(), vec![key_down(Key::Escape)]);
+    assert_eq!(app.tool, Tool::Select);
     assert_eq!(app.doc.segments[0].effective_rgb(), yellow);
 }
 

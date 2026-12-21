@@ -58,7 +58,7 @@ pub enum Tool {
     Circle,
     Triangle,
     Star,
-    StrokeColor,
+    Paint,
     Guide,
     Parallel,
     Mediatriz,
@@ -259,7 +259,7 @@ impl Tool {
             Tool::Circle => "Círculo",
             Tool::Triangle => "Triángulo",
             Tool::Star => "Estrella",
-            Tool::StrokeColor => "Trazo/Color",
+            Tool::Paint => "Pintar",
             Tool::Guide => "Guía",
             Tool::Parallel => "Contorno",
             Tool::Mediatriz => "Mediatriz",
@@ -304,7 +304,7 @@ impl Tool {
                 | Tool::Circle
                 | Tool::Triangle
                 | Tool::Star
-                | Tool::StrokeColor
+                | Tool::Paint
                 | Tool::Parallel
                 | Tool::Mediatriz
                 | Tool::Mirror
@@ -365,7 +365,7 @@ impl Tool {
             Tool::Circle => Color32::from_rgb(0xfb, 0x92, 0x3c),
             Tool::Triangle => Color32::from_rgb(0x38, 0xbd, 0xf8),
             Tool::Star => Color32::from_rgb(0xfb, 0xbf, 0x24),
-            Tool::StrokeColor => Color32::from_rgb(0xa7, 0x8b, 0xfa),
+            Tool::Paint => Color32::from_rgb(0xa7, 0x8b, 0xfa),
             Tool::Guide => Color32::from_rgb(0x2d, 0xd4, 0xbf),
             Tool::Parallel => Color32::from_rgb(0x81, 0x8c, 0xf8),
             Tool::Mediatriz => Color32::from_rgb(0x2d, 0xd4, 0xbf),
@@ -429,7 +429,7 @@ impl Tool {
             Tool::Circle => "Círculo (C×2)",
             Tool::Triangle => "Triángulo (C×3)",
             Tool::Star => "Estrella (C×4)",
-            Tool::StrokeColor => "Trazo/Color",
+            Tool::Paint => "Pintar",
             Tool::Guide => "Guía",
             Tool::Parallel => "Contorno",
             Tool::Mediatriz => "Mediatriz (W: guía · W×2: corte · W×3: hendido rojo)",
@@ -1425,8 +1425,8 @@ impl CadApp {
                 )
             };
         }
-        if next == Tool::StrokeColor {
-            self.status = "Trazo/Color: elige un color abajo (o arriba) y haz clic o arrastra un cuadro sobre los trazos · Shift+clic: cadena · Ctrl+clic: trazo suelto.".into();
+        if next == Tool::Paint {
+            self.status = "Pintar: clic o cuadro · Shift+clic: cadena · Ctrl+clic: trazo suelto · Esc o clic derecho para soltar.".into();
         }
         if next == Tool::Transform {
             if self.selected.is_empty() {
@@ -1538,6 +1538,13 @@ impl CadApp {
             None
         } else {
             Some(self.active_rgb)
+        }
+    }
+
+    fn activate_paint(&mut self, rgb: [u8; 3]) {
+        self.set_tool(Tool::Paint);
+        if self.tool == Tool::Paint {
+            self.set_active_color(rgb, true);
         }
     }
 
@@ -5136,7 +5143,7 @@ impl CadApp {
                         Tool::Extend => "Extender / Contraer (F): clic o F sobre un trazo para extenderlo o contraerlo automáticamente hasta las colisiones más cercanas a ambos lados del cursor.",
                         Tool::Chamfer => "Chaflán: teclea la medida (mm) y haz clic en el lienzo para aplicar el chaflán en la esquina más cercana al puntero · Esc: salir.",
                         Tool::Fillet => "Redondear esquina: teclea el radio (mm) y haz clic en el lienzo para redondear la esquina más cercana al puntero · Esc: salir.",
-                        Tool::StrokeColor => "Trazo/Color: clic o arrastra un cuadro para pintar trazos · Shift+clic: cadena conectada · Ctrl+clic: trazo suelto · Elige color o Alternar Corte/Hendido abajo.",
+                        Tool::Paint => "Pintar: clic o arrastra un cuadro para pintar trazos · Shift+clic: cadena conectada · Ctrl+clic: trazo suelto · Esc o clic derecho para soltar.",
                         _ => &self.status,
                     };
                     ui.add(egui::Label::new(RichText::new(hint).size(12.5).color(text_primary)).truncate());
@@ -6846,7 +6853,7 @@ impl CadApp {
                     }
                 }
             }
-            Tool::StrokeColor => {
+            Tool::Paint => {
                 if let Some(tid) = self.nearest_text_item(world_raw, hit_tol * 1.4) {
                     let target_rgb = if self.stroke_color_toggle_mode {
                         let cur = self
@@ -6918,9 +6925,9 @@ impl CadApp {
                     } else {
                         "Color"
                     };
-                    self.status = format!("Trazo/Color: {kind_lbl} aplicado a {n} trazo(s).");
+                    self.status = format!("Pintar: {kind_lbl} aplicado a {n} trazo(s).");
                 } else {
-                    self.status = "Trazo/Color: haz clic sobre un trazo (o arrastra un cuadro para pintar varios).".into();
+                    self.status = "Pintar: haz clic sobre un trazo (o arrastra un cuadro para pintar varios).".into();
                 }
             }
             Tool::Erase => {
@@ -7370,7 +7377,7 @@ impl CadApp {
             }
         }
         match self.tool {
-            Tool::StrokeColor if self.draft.is_none() => {
+            Tool::Paint if self.draft.is_none() => {
                 let raw_pt = self.last_world_mouse;
                 let mut best: Option<(f64, u64)> = None;
                 for seg in &self.doc.segments {
@@ -8728,7 +8735,7 @@ impl CadApp {
                         Color32::from_rgba_unmultiplied(96, 165, 250, 38),
                         Color32::from_rgb(96, 165, 250),
                     ),
-                    Tool::StrokeColor => (
+                    Tool::Paint => (
                         Color32::from_rgba_unmultiplied(active_col.r(), active_col.g(), active_col.b(), 42),
                         active_col,
                     ),
@@ -15066,7 +15073,7 @@ impl eframe::App for CadApp {
                     // 6-color palette
                     for (rgb, tip) in PALETTE {
                         let col = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
-                        let active = self.active_rgb == rgb;
+                        let active = self.tool == Tool::Paint && !self.stroke_color_toggle_mode && self.active_rgb == rgb;
                         let (rect, resp) = ui.allocate_exact_size(EguiVec2::splat(20.0), egui::Sense::click());
                         ui.painter().circle_filled(rect.center(), 8.0, col);
                         if active {
@@ -15076,8 +15083,8 @@ impl eframe::App for CadApp {
                                 Stroke::new(2.0_f32, if light { Color32::from_rgb(0x0f, 0x17, 0x2a) } else { Color32::WHITE }),
                             );
                         }
-                        if resp.on_hover_text(tip).clicked() {
-                            self.set_active_color(rgb, true);
+                        if resp.on_hover_text(format!("Pintar · {tip} · Esc o clic derecho para soltar")).clicked() {
+                            self.activate_paint(rgb);
                         }
                     }
 
@@ -15194,7 +15201,7 @@ impl eframe::App for CadApp {
                 ui.add_space(4.0);
                 let all_tools = [
                     Tool::Select, Tool::Transform, Tool::Move, Tool::Stretch, Tool::Dimension, Tool::Text, Tool::Line, Tool::Perpendicular,
-                    Tool::Pen, Tool::Pencil, Tool::Rect, Tool::StrokeColor, Tool::Parallel,
+                    Tool::Pen, Tool::Pencil, Tool::Rect, Tool::Parallel,
                     Tool::Mediatriz, Tool::Mirror, Tool::Array, Tool::Tangent, Tool::Group, Tool::SmartTrim, Tool::Intersect,
                     Tool::Extend, Tool::Chamfer, Tool::Fillet, Tool::Scale, Tool::Erase,
                     Tool::ErasePartial, Tool::Align, Tool::Zoom,
@@ -18016,38 +18023,8 @@ impl eframe::App for CadApp {
                                 );
                             }
                         }
-                        Tool::StrokeColor => {
-                            let ordered_colors = [
-                                (StrokeKind::Cut.default_rgb(), "Azul (Corte)"),
-                                (StrokeKind::Fold.default_rgb(), "Rojo (Hendido)"),
-                                ([0xfa, 0xcc, 0x15], "Amarillo"),
-                                ([0x22, 0xc5, 0x5e], "Verde"),
-                                ([0xff, 0xff, 0xff], "Blanco"),
-                                ([0xa8, 0x55, 0xf7], "Morado"),
-                            ];
-                            for (rgb, tip) in ordered_colors {
-                                let col = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
-                                let active = !self.stroke_color_toggle_mode && self.active_rgb == rgb;
-                                let (rect, resp) = ui.allocate_exact_size(EguiVec2::splat(26.0), egui::Sense::click());
-                                ui.painter().circle_filled(rect.center(), 10.0, col);
-                                if active {
-                                    ui.painter().circle_stroke(
-                                        rect.center(),
-                                        12.0,
-                                        Stroke::new(
-                                            2.0_f32,
-                                            if light { Color32::from_rgb(0x0f, 0x17, 0x2a) } else { Color32::WHITE },
-                                        ),
-                                    );
-                                }
-                                if resp.on_hover_text(tip).clicked() {
-                                    self.stroke_color_toggle_mode = false;
-                                    self.set_active_color(rgb, false);
-                                    self.status = format!(
-                                        "Trazo/Color: {tip} activo. Haz clic en el lienzo para pintar el vector más cercano."
-                                    );
-                                }
-                            }
+                        Tool::Paint => {
+                            ui.label("Clic o cuadro para pintar · Esc o clic derecho para soltar");
                             ui.separator();
                             if opt_mode_btn(
                                 ui,
@@ -18057,9 +18034,9 @@ impl eframe::App for CadApp {
                             ) {
                                 self.stroke_color_toggle_mode = !self.stroke_color_toggle_mode;
                                 self.status = if self.stroke_color_toggle_mode {
-                                    "Trazo/Color: modo Alternar Corte ↔ Hendido activado. Haz clic en el lienzo.".into()
+                                    "Pintar: modo Alternar Corte ↔ Hendido activado. Haz clic en el lienzo.".into()
                                 } else {
-                                    "Trazo/Color: modo color directo activado.".into()
+                                    "Pintar: modo color directo activado.".into()
                                 };
                             }
                             if !self.selected.is_empty() {
@@ -18071,7 +18048,7 @@ impl eframe::App for CadApp {
                                     self.doc.push_undo();
                                     let n = geometry::apply_color_to_segments(&mut self.doc, &ids, self.active_rgb);
                                     self.selected.clear();
-                                    self.status = format!("Trazo/Color: color aplicado a {n} trazo(s) seleccionados.");
+                                    self.status = format!("Pintar: color aplicado a {n} trazo(s) seleccionados.");
                                 }
                             }
                         }
@@ -18282,7 +18259,7 @@ impl eframe::App for CadApp {
                         self.mouse_over_3d = true;
                     }
                     toolbar::draw_active_tool(
-                        ui.painter(), ui.max_rect(), self.tool, self.light_canvas,
+                        ui.painter(), ui.max_rect(), self,
                         res.hud_bounds.as_slice(),
                     );
                     if let Some(crop) = res.jpg_crop_finished {
@@ -18715,7 +18692,10 @@ impl eframe::App for CadApp {
 
                 // Quick Right-Click: deselect live corner / keep placed dimensions in-place / release active draft / release tool to Select / re-pick last tool
                 if response.clicked_by(egui::PointerButton::Secondary) {
-                    if self.live_corner_drag.is_some() || !self.selected_live_corners.is_empty() {
+                    if self.tool == Tool::Paint {
+                        self.set_tool(Tool::Select);
+                        self.status = "Pintura desactivada.".into();
+                    } else if self.live_corner_drag.is_some() || !self.selected_live_corners.is_empty() {
                         self.live_corner_drag = None;
                         self.selected_live_corners.clear();
                         self.live_corner_input.clear();
@@ -19343,7 +19323,7 @@ impl eframe::App for CadApp {
                         Tool::Select
                             | Tool::Align
                             | Tool::Transform
-                            | Tool::StrokeColor
+                            | Tool::Paint
                             | Tool::Erase
                             | Tool::ErasePartial
                             | Tool::Zoom
@@ -19411,7 +19391,7 @@ impl eframe::App for CadApp {
                                     self.cam.center = Vec2::new(0.5 * (min.x + max.x), 0.5 * (min.y + max.y));
                                     self.status = format!("Zoom enfocado ({:.0}%).", (self.cam.zoom / 2.2) * 100.0);
                                 }
-                                Tool::StrokeColor => {
+                                Tool::Paint => {
                                     let raw_ids = self.spatial.segments_in_box(&self.doc, min, max);
                                     let mut expanded: HashSet<u64> = raw_ids.iter().copied().collect();
                                     let mut groups: HashSet<u64> = HashSet::new();
@@ -19483,9 +19463,9 @@ impl eframe::App for CadApp {
                                             self.doc.mark_changed();
                                         }
                                         self.status = match (n_segs, txt_ids.len()) {
-                                            (s, 0) => format!("Trazo/Color: color aplicado a {s} trazo(s)."),
-                                            (0, t) => format!("Trazo/Color: color aplicado a {t} texto(s)."),
-                                            (s, t) => format!("Trazo/Color: color aplicado a {s} trazo(s) y {t} texto(s)."),
+                                            (s, 0) => format!("Pintar: color aplicado a {s} trazo(s)."),
+                                            (0, t) => format!("Pintar: color aplicado a {t} texto(s)."),
+                                            (s, t) => format!("Pintar: color aplicado a {s} trazo(s) y {t} texto(s)."),
                                         };
                                     }
                                 }
@@ -20465,6 +20445,8 @@ impl eframe::App for CadApp {
                                 &self.planar,
                                 hk,
                                 self.parts.selected_face_centroid,
+                                self.parts.draft_op.as_ref().filter(|d| d.kind == hk)
+                                    .map(|d| &d.params).or_else(|| self.parts.last_params.get(&hk)),
                             )
                         }
                     } else if self.parts.draft_op.is_some() {
@@ -20482,6 +20464,7 @@ impl eframe::App for CadApp {
                                         &self.planar,
                                         d.kind,
                                         d.target_face_centroid,
+                                        Some(&d.params),
                                     )
                                 }
                             })
@@ -21475,7 +21458,7 @@ impl eframe::App for CadApp {
                 }
 
                 toolbar::draw_active_tool(
-                    &painter, draw_area_rect, self.tool, self.light_canvas,
+                    &painter, draw_area_rect, self,
                     &[dimensions_rect, prompt_rect, gizmo_rect],
                 );
 
@@ -22895,7 +22878,7 @@ impl CadApp {
                     PartKind::DoubleFlaps => {
                         ui.horizontal(|ui| {
                             ui.label("Solapas:");
-                            for (mode, lbl) in [(1usize, "Arriba"), (2, "Abajo"), (0, "Ambas")] {
+                            for (mode, lbl) in [(0usize, "Ambas"), (1, "Solo arriba"), (2, "Solo abajo")] {
                                 if ui.selectable_label(params.count == mode, lbl).clicked() {
                                     params.count = mode;
                                     changed = true;

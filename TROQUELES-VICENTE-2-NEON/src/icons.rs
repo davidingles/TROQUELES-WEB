@@ -185,7 +185,7 @@ pub fn draw_tool_icon(painter: &Painter, rect: Rect, tool: Tool, col: Color32) {
             }
             painter.add(egui::Shape::closed_line(pts, s));
         }
-        Tool::StrokeColor => {
+        Tool::Paint => {
             // Two overlapping swatches (Cut / Fold)
             let [cr, cg, cb] = crate::model::StrokeKind::Cut.default_rgb();
             let [fr, fg, fb] = crate::model::StrokeKind::Fold.default_rgb();

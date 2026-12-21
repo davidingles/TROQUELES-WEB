@@ -472,7 +472,7 @@ mod tests {
 
     #[test]
     fn b1_double_flaps_constraints_and_normal_restore() {
-        // Case 1: 200 x 300 x 160 -> large flaps = 198 (200 - 2), small flaps capped at 150 (300 / 2)
+        // Case 1: 200 x 300 x 160 -> large flaps = 198 (200 - 2), small flaps capped at 148 (300 / 2 - 2)
         let mut doc = generate_b1_sin_retranqueos(200.0, 300.0, 160.0);
         let op = AppliedPartOp {
             kind: PartKind::DoubleFlaps,
@@ -492,7 +492,7 @@ mod tests {
             if i % 2 == 1 {
                 assert!((top_h - 198.0).abs() < 0.1, "large flap got {top_h}");
             } else {
-                assert!((top_h - 150.0).abs() < 0.1, "small flap got {top_h}");
+                assert!((top_h - 148.0).abs() < 0.1, "small flap got {top_h}");
             }
         }
 
@@ -515,7 +515,7 @@ mod tests {
             assert!((top_h - 100.0).abs() < 0.1, "normal flap got {top_h}");
         }
 
-        // Case 2: 140 x 300 x 160 -> 140 - 2 = 138 <= 150 -> ALL 4 outer lines stay parallel flush at 138 mm!
+        // Case 2: 140 x 300 x 160 -> 140 - 2 = 138 <= 148 -> ALL 4 outer lines stay parallel flush at 138 mm!
         let mut doc2 = generate_b1_sin_retranqueos(140.0, 300.0, 160.0);
         apply_single_part(&mut doc2, None, &op).unwrap();
         let g2 = build_planar_graph(&doc2, None);

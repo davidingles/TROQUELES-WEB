@@ -147,10 +147,10 @@ pub(super) const LESSONS: &[Lesson] = &[
             "Con una B1 abierta, busca Solapas-Peq-Est en Cambiar piezas. Prueba 2 mm en Por cada lado. Cada una de las cuatro solapas pequeñas pierde 4 mm de ancho.",
             "En Retranqueos, usa Hendidos hacia fuera para desplazar los pliegues de las caras largas. Recorte por extremo acorta la primera y la última cara.",
         ], tip: "Amplía una ranura con Z y comprueba que el hendido llega al corte redondeado. Pulsa Q para ver el conjunto." },
-    Lesson { page: Drawing, picture: Icon(Tool::StrokeColor), title: "Distinguir corte, hendido y guía",
+    Lesson { page: Drawing, picture: Icon(Tool::Paint), title: "Distinguir corte, hendido y guía",
         steps: &[
             "Usa azul para los bordes que se cortan y rojo para las bisagras que se doblan. Con V, Tab cambia el color del próximo trazo.",
-            "Para corregir un trazo existente, abre Trazo/Color. Ctrl+clic pinta un segmento y Shift+clic recorre la cadena.",
+            "Elige un color arriba y haz clic o arrastra un cuadro para pintar. Ctrl+clic pinta un segmento y Shift+clic recorre la cadena. Suelta el color con Esc o clic derecho.",
         ], tip: "Para marcar una referencia auxiliar usa Guía. Espacio alterna entre horizontal y vertical." },
     Lesson { page: Drawing, picture: Icon(Tool::Dimension), title: "Medir sin llenar el plano de cotas",
         steps: &[
