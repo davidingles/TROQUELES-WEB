@@ -4,6 +4,36 @@ use egui::{vec2, Response, Sense, Ui};
 // Reserve both rows on the first frame, before egui measures the panel.
 pub(super) const HEADER_HEIGHT: f32 = 12. + 34. + 4. + 60.;
 
+// Paint only, so drags and clicks pass through to the drawing.
+pub(super) fn draw_active_tool(
+    painter: &egui::Painter,
+    canvas: Rect,
+    tool: Tool,
+    light: bool,
+    obstacles: &[Rect],
+) {
+    let (fill, text, accent) = if light {
+        (Color32::from_white_alpha(205), Color32::from_gray(62), darken_for_light(tool.accent()))
+    } else {
+        (Color32::from_rgba_unmultiplied(19, 29, 44, 185), Color32::from_gray(199), tool.accent())
+    };
+    let label = painter.layout_no_wrap(tool.label().into(), FontId::proportional(11.5), text);
+    let mut badge = Rect::from_center_size(
+        canvas.center_top() + vec2(0., 28.),
+        vec2(label.size().x + 36., 23.),
+    );
+    for obstacle in obstacles {
+        if badge.intersects(obstacle.expand(5.)) {
+            badge = badge.translate(vec2(0., obstacle.bottom() + 7. - badge.top()));
+        }
+    }
+    painter.rect_filled(badge, 6., fill);
+    painter.rect_stroke(badge, 6., Stroke::new(1., accent.gamma_multiply(0.35)), egui::StrokeKind::Inside);
+    let icon = Rect::from_center_size(badge.left_center() + vec2(15., 0.), vec2(16., 16.));
+    icons::draw_tool_icon(painter, icon, tool, accent);
+    painter.galley(badge.left_center() + vec2(27., -label.size().y / 2.), label, text);
+}
+
 pub(super) struct ToolGrid {
     pub bar_width: f32,
     pub button_width: f32,

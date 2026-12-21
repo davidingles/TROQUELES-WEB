@@ -18281,6 +18281,10 @@ impl eframe::App for CadApp {
                     if res.hovered_canvas {
                         self.mouse_over_3d = true;
                     }
+                    toolbar::draw_active_tool(
+                        ui.painter(), ui.max_rect(), self.tool, self.light_canvas,
+                        res.hud_bounds.as_slice(),
+                    );
                     if let Some(crop) = res.jpg_crop_finished {
                         self.action_export_jpg_3d(Some(crop));
                     } else if res.jpg_crop_cancelled {
@@ -20447,6 +20451,7 @@ impl eframe::App for CadApp {
                         self.dims_font_size,
                     );
                 }
+                let mut prompt_rect = Rect::NOTHING;
                 if self.layers.die.editable() {
                     let mut hover_faces: Vec<usize> = if let Some(hk) = self.parts.hover_kind {
                         if !hk.b1_adjustment() && !self.parts.selected_face_centroids.is_empty() {
@@ -20519,6 +20524,7 @@ impl eframe::App for CadApp {
                             canvas_rect.min.y + RULER_SIZE + 26.0,
                         );
                         let pill = Rect::from_center_size(center, sz);
+                        prompt_rect = pill;
                         painter.rect_filled(
                             pill,
                             8.0,
@@ -21105,6 +21111,8 @@ impl eframe::App for CadApp {
                     }
                 }
 
+                let mut gizmo_rect = Rect::NOTHING;
+                let mut dimensions_rect = Rect::NOTHING;
                 // Blender-style 2D Orientation / Rotation Gizmo in top-right corner of the 2D canvas
                 if self.layers.die.editable() {
                     let top = if canvas_rect.width() < 570.0 { 56.0 } else { 12.0 };
@@ -21125,7 +21133,7 @@ impl eframe::App for CadApp {
                         Color32::from_rgb(0xe2, 0xe8, 0xf0)
                     };
                     let mut gizmo_action: Option<(i32, bool, bool)> = None;
-                    egui::Area::new(egui::Id::new("canvas_2d_blender_gizmo"))
+                    gizmo_rect = egui::Area::new(egui::Id::new("canvas_2d_blender_gizmo"))
                         .order(egui::Order::Middle)
                         .pivot(Align2::RIGHT_TOP)
                         .fixed_pos(gizmo_anchor)
@@ -21238,7 +21246,7 @@ impl eframe::App for CadApp {
                                         });
                                     });
                                 });
-                        });
+                        }).response.rect;
                     if let Some((rot_cw, fh, fv)) = gizmo_action {
                         self.transform_dieline(rot_cw, fh, fv);
                     }
@@ -21313,7 +21321,7 @@ impl eframe::App for CadApp {
                     };
                     let mut trigger_param_apply = false;
 
-                    egui::Area::new(egui::Id::new("canvas_2d_parametric_dims_hud"))
+                    dimensions_rect = egui::Area::new(egui::Id::new("canvas_2d_parametric_dims_hud"))
                         .order(egui::Order::Middle)
                         .pivot(Align2::LEFT_TOP)
                         .fixed_pos(hud_anchor)
@@ -21459,12 +21467,17 @@ impl eframe::App for CadApp {
                                         }
                                     });
                                 });
-                        });
+                        }).response.rect;
 
                     if trigger_param_apply {
                         self.apply_parametric_hud_dimensions();
                     }
                 }
+
+                toolbar::draw_active_tool(
+                    &painter, draw_area_rect, self.tool, self.light_canvas,
+                    &[dimensions_rect, prompt_rect, gizmo_rect],
+                );
 
                 // Discreet single-line dieline metrics HUD directly on the bottom of the canvas (above tool options)
                 {

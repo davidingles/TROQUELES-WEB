@@ -58,6 +58,7 @@ pub struct NumberedFoldsUi<'a> {
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Viewport3DResult {
+    pub hud_bounds: Option<Rect>,
     pub object_delta: Option<(usize, Vec3, f64, bool)>,
     pub picked_face_id: Option<usize>,
     pub picked_hinge_idx: Option<usize>,
@@ -2865,7 +2866,7 @@ pub fn show_3d_viewport(
             mesh_3d.folded_count
         )
     };
-    hud_painter.text(
+    let mut hud_bounds = hud_painter.text(
         badge_pos,
         Align2::LEFT_TOP,
         hud_text,
@@ -2877,7 +2878,7 @@ pub fn show_3d_viewport(
         },
     );
     if let Some(banner) = pick_banner {
-        hud_painter.text(
+        hud_bounds = hud_bounds.union(hud_painter.text(
             Pos2::new(rect.min.x + 12.0, rect.min.y + 28.0),
             Align2::LEFT_TOP,
             banner,
@@ -2887,9 +2888,9 @@ pub fn show_3d_viewport(
             } else {
                 Color32::from_rgb(0xa5, 0xb4, 0xfc)
             },
-        );
+        ));
     } else if let Some(lbl) = support_label {
-        hud_painter.text(
+        hud_bounds = hud_bounds.union(hud_painter.text(
             Pos2::new(rect.min.x + 12.0, rect.min.y + 27.0),
             Align2::LEFT_TOP,
             format!("Apoyo en superficie: {lbl}"),
@@ -2899,8 +2900,12 @@ pub fn show_3d_viewport(
             } else {
                 Color32::from_rgb(0x81, 0x8c, 0xf8)
             },
-        );
+        ));
     }
+    if show_studio_overlay {
+        hud_bounds = hud_bounds.union(studio_panel_rect);
+    }
+    result.hud_bounds = Some(hud_bounds);
     painter.text(
         Pos2::new(rect.center().x, rect.max.y - 8.0),
         Align2::CENTER_BOTTOM,
