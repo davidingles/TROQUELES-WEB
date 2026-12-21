@@ -23,6 +23,7 @@ pub(crate) struct Carton {
     imported_base: bool,
     ear: usize,
     top_drop: f64,
+    front_offset: f64,
     bottom_drop: f64,
     latch: bool,
     latch_x: f64,
@@ -60,6 +61,7 @@ impl Default for Carton {
             imported_base: false,
             ear: 4,
             top_drop: 0.,
+            front_offset: 0.,
             bottom_drop: 0.,
             latch: false,
             latch_x: 9.,
@@ -205,7 +207,15 @@ impl Panel<'_> {
         let w_win = if c.snap_swap { c.faces[0] } else { c.faces[2] };
         let relief_win = 1.5_f64.min(w_win * 0.05).min(reach * 0.15);
         let notch_win = (tab + 1.5).min((w_win - 2. * relief_win - 2.).max(1.));
-        let window_shoulder_x = ((w_win - notch_win) * 0.5).max(relief_win + 1.);
+        // The shoulder and both side vertices share one dimension, even when
+        // a short flap or a rounded foot limits the available depth.
+        let side_h = (l * 0.5 - 1.).max(l * 0.45).min(reach) * if c.short { 0.8 } else { 1. };
+        let radius_limit = if c.round_lock { 3.0_f64.min(side_h * 0.25) } else { 0. };
+        let shoulder_limit = side_h - radius_limit - 1.5_f64.min(side_h * 0.2);
+        let shoulder_min = (relief_win + 1.).min(shoulder_limit);
+        let shoulder = ((w_win - notch_win) * 0.5 * if c.straight { 0.65 } else { 1. })
+            .clamp(shoulder_min, shoulder_limit);
+        let relief_win = relief_win.min(shoulder * 0.6);
         let role = if c.snap_swap && i % 2 == 0 { 2 - i } else { i };
         match role {
             0 => {
@@ -228,9 +238,8 @@ impl Panel<'_> {
                 self.cut(&path);
             }
             2 => {
-                let relief = 1.5_f64.min(w * 0.05).min(reach * 0.15);
-                let notch = (tab + 1.5).min((w - 2. * relief - 2.).max(1.));
-                let x = ((w - notch) * 0.5).max(relief + 1.);
+                let relief = relief_win;
+                let x = shoulder;
                 let r = if c.round_lock && !c.angled {
                     3.0_f64
                         .min((reach - mid) * 0.45)
@@ -258,8 +267,7 @@ impl Panel<'_> {
                 self.cut(&path);
             }
             _ => {
-                let h =
-                    (l * 0.5 - 1.).max(l * 0.45).min(reach) * if c.short { 0.8 } else { 1. };
+                let h = side_h;
                 let relief = 1.5_f64.min(w * 0.05).min(h * 0.15);
                 let foot_x = (w * if c.second_style { 0.42 } else { 0.491 })
                     .max(relief + 2.)
@@ -269,11 +277,6 @@ impl Panel<'_> {
                 } else {
                     0.
                 };
-                let max_step_y = (h - r - 1.5).max(2.0);
-                let mut step_y = window_shoulder_x.clamp(2.0, max_step_y);
-                if c.straight {
-                    step_y = (step_y * 0.65).max(2.0);
-                }
                 let mut path = Vec::new();
                 Self::push_arc(&mut path, 0., relief, relief, -FRAC_PI_2, 0., 5);
                 path.push((relief, h));
@@ -282,7 +285,7 @@ impl Panel<'_> {
                 } else {
                     path.push((foot_x, h));
                 }
-                path.push((foot_x, step_y));
+                path.push((foot_x, shoulder));
                 path.push((w, 0.));
                 if (i == 3) != c.snap_swap {
                     for p in &mut path {
@@ -351,7 +354,13 @@ impl Panel<'_> {
         let d = c.faces[1].min(c.faces[3]);
         let main = i % 2 == 0;
         if end == End::Open || (end == End::Tuck && main && (i == 2) != central) {
-            self.cut(&[(0., 0.), (w, 0.)]);
+            let offset = if self.sign > 0. { c.front_shift(i) } else { 0. };
+            if offset > 0. {
+                let bevel = offset.min(3.).min(w * 0.2);
+                self.cut(&[(0., 0.), (bevel, offset), (w - bevel, offset), (w, 0.)]);
+            } else {
+                self.cut(&[(0., offset), (w, offset)]);
+            }
             return;
         }
         if end == End::Tuck && !main {
@@ -516,6 +525,25 @@ impl Panel<'_> {
 }
 
 impl Carton {
+    // Panel opposite the top lid (A3 or A1). Positive raises the free edge.
+    fn front_shift(&self, i: usize) -> f64 {
+        let front = if self.central { 0 } else { 2 };
+        if self.top != End::Tuck || i != front {
+            return 0.;
+        }
+        let limit = self.faces.iter().copied().fold(self.height, f64::min) * 0.20;
+        self.front_offset.clamp(-limit, limit)
+    }
+
+    fn wall_top(&self, i: usize) -> f64 {
+        self.height + self.front_shift(i).min(0.)
+    }
+
+    fn crease_top(&self, i: usize) -> f64 {
+        let main = if i == 1 { 0 } else { 2 };
+        self.wall_top(main).min(self.height - self.drop_for(1.))
+    }
+
     fn drop_for(&self, sign: f64) -> f64 {
         let raw = if sign > 0. {
             if self.top == End::Tuck {
@@ -539,7 +567,7 @@ impl Carton {
         let bot = self.drop_for(-1.);
         let top = h - self.drop_for(1.);
         let g = self.glue;
-        let s_top = self.inset.clamp(0., h * 0.25);
+        let s_top = self.inset.clamp(0., h * 0.25).max(h - self.wall_top(0));
         let s_bot = self.inset_bottom.clamp(0., h * 0.25);
         let glue_h = (h - s_top - s_bot).max(2.);
         let b = self.bevel.min(glue_h * 0.45);
@@ -552,8 +580,8 @@ impl Carton {
         if s_bot > 0. {
             body.cut(&[(0., 0.), (0., s_bot)]);
         }
-        if s_top > 0. {
-            body.cut(&[(0., h - s_top), (0., h)]);
+        if h - s_top < self.wall_top(0) {
+            body.cut(&[(0., h - s_top), (0., self.wall_top(0))]);
         }
         body.fold(0., s_bot, 0., h - s_top);
         body.cut(&[
@@ -565,12 +593,14 @@ impl Carton {
         let mut x = 0.;
         for (i, width) in self.faces.into_iter().enumerate() {
             if i > 0 {
-                doc.add_segment(Vec2::new(x, bot), Vec2::new(x, top), Fold, None, None);
+                let joint = self.crease_top(i);
+                doc.add_segment(Vec2::new(x, bot), Vec2::new(x, joint), Fold, None, None);
                 if bot > 0. {
                     doc.add_segment(Vec2::new(x, 0.), Vec2::new(x, bot), Cut, None, None);
                 }
-                if top < h {
-                    doc.add_segment(Vec2::new(x, top), Vec2::new(x, h), Cut, None, None);
+                let upper = top.max(self.wall_top(if i == 1 { 0 } else { 2 }));
+                if joint < upper {
+                    doc.add_segment(Vec2::new(x, joint), Vec2::new(x, upper), Cut, None, None);
                 }
             }
             for (y, sign, end, central) in [
@@ -650,13 +680,13 @@ fn preview_focused(ui: &Ui, rect: Rect, c: Carton, dimensions: bool, focus: Prev
         }
         PreviewFocus::TopSetback => {
             let is_top = c.top == End::Tuck;
-            let x0 = c.faces[0];
-            let x1 = c.faces[0] + c.faces[1];
+            let x0 = if is_top && c.central { 0. } else { c.faces[0] };
+            let x1 = c.faces[0] + c.faces[1] + if is_top && !c.central { c.faces[2] } else { 0. };
             for seg in &doc.segments {
                 for p in [seg.p1, seg.p2] {
                     let in_x = p.x >= x0 - 10. && p.x <= x1 + 10.;
                     let in_y = if is_top {
-                        p.y >= c.height - 14.
+                        p.y >= c.height - 14_f64.max(c.front_offset.abs()).max(c.top_drop)
                     } else {
                         p.y <= 14.
                     };
@@ -680,7 +710,7 @@ fn preview_focused(ui: &Ui, rect: Rect, c: Carton, dimensions: bool, focus: Prev
                 "Alineada".into()
             };
             badge = Some(if is_top {
-                format!("Zoom · Retranqueo superior: {drop_txt}   ·   Holgura lateral: {gap_txt}")
+                format!("Orejas {drop_txt}   ·   Holgura lateral {gap_txt}   ·   Borde frontal {:+.2} mm", c.front_offset)
             } else {
                 format!("Zoom · Holgura lateral: {gap_txt}")
             });
@@ -1382,6 +1412,7 @@ impl Wizard {
         c.gap = c.gap.min(max_gap);
         let max_drop = c.faces.iter().copied().fold(c.height, f64::min) * 0.20;
         c.top_drop = c.top_drop.min(max_drop);
+        c.front_offset = c.front_offset.clamp(-max_drop, max_drop);
         c.bottom_drop = c.bottom_drop.min(max_drop);
         let sample = Carton {
             height: 55.,
@@ -1532,11 +1563,29 @@ impl Wizard {
                 });
             }
             Step::Retranqueos => {
-                ui.strong("Retranqueo superior y holgura lateral");
+                ui.strong("Retranqueos y holguras");
                 if c.top == End::Tuck {
                     separation(ui, &mut self.fields, Relief::Top, &mut c.top_drop, max_drop);
                 }
                 separation(ui, &mut self.fields, Relief::Side, &mut c.gap, max_gap);
+                if c.top == End::Tuck {
+                    ui.horizontal_wrapped(|ui| {
+                        let label = if c.central { "Borde frontal A1" } else { "Borde frontal A3" };
+                        ui.add_sized([144., 54.], egui::Label::new(egui::RichText::new(label).strong()));
+                        for (dir, text) in [(0., "Alineado"), (1., "Subir con chaflán"), (-1., "Bajar")] {
+                            let active = if dir == 0. { c.front_offset == 0. } else { c.front_offset * dir > 0. };
+                            if ui.add_sized([124., 40.], egui::Button::new(text).selected(active)).clicked() {
+                                let amount = if c.front_offset == 0. { 1. } else { c.front_offset.abs() };
+                                c.front_offset = dir * amount.min(max_drop);
+                            }
+                        }
+                        if c.front_offset != 0. {
+                            let mut distance = c.front_offset.abs();
+                            self.fields.mm(ui, "Desnivel (mm)", &mut distance, 0.3, max_drop);
+                            c.front_offset = distance.copysign(c.front_offset);
+                        }
+                    });
+                }
             }
             Step::Lengueta => {
                 let lid_w = if c.central { c.faces[2] } else { c.faces[0] };
@@ -2349,6 +2398,92 @@ mod tests {
         g_flush.ensure_updated(&doc_flush, None);
         assert_eq!(g_flush.solid_face_count(), 13);
         assert_eq!(g_flush.hinges.len(), 12);
+    }
+
+    #[test]
+    fn strip_spans_four_carton_walls_with_one_entry_and_intact_folds() {
+        use crate::parts::{apply_single_part, AppliedPartOp, PartKind, PartParams};
+        let c = Carton { top_drop: 1., front_offset: 2., ..Default::default() };
+        let mut doc = c.document();
+        let original = doc.segments.len();
+        let graph = crate::planar::build_planar_graph(&doc, None);
+        let centers = [270., 60., 330., 150.].into_iter().map(|x| {
+            graph.faces[graph.face_at_point(Vec2::new(x, 80.)).unwrap()].centroid
+        }).collect();
+        let op = AppliedPartOp {
+            kind: PartKind::TearStrip, target_face_centroid: None, target_face_centroids: centers,
+            params: PartParams { length: 10., clearance: 4., width: 11., depth: 4., ..Default::default() },
+        };
+        apply_single_part(&mut doc, None, &op).unwrap();
+        let cuts = &doc.segments[original..];
+        assert_eq!(cuts.len(), 2 + 25 * 2);
+        assert!(cuts[0].p1.x == 4. && cuts[1].p2.x == 4.);
+        assert!(cuts.last().unwrap().p2.x > 350.);
+        let after = crate::planar::build_planar_graph(&doc, None);
+        assert_eq!((after.solid_face_count(), after.hinges.len()), (13, 12));
+        for h in &graph.hinges {
+            assert!(after.hinges.iter().any(|j| (j.p1 == h.p1 && j.p2 == h.p2)
+                || (j.p1 == h.p2 && j.p2 == h.p1)));
+        }
+    }
+
+    #[test]
+    fn front_edge_tracks_lid_and_preserves_connected_walls_when_reedited() {
+        for central in [false, true] {
+            for top_drop in [0., 1.5] {
+                for front_offset in [-4., -1.5, -0.5, 0., 2.] {
+                    let c = Carton { central, top_drop, front_offset, ..Default::default() };
+                    let mut doc = c.document();
+                    let left = if central { 0. } else { 180. };
+                    let y = c.height + front_offset;
+                    let bevel = front_offset.max(0.);
+                    assert!(doc.segments.iter().any(|s| s.kind == Cut
+                        && s.p1 == Vec2::new(left + bevel, y)
+                        && s.p2 == Vec2::new(left + 120. - bevel, y)));
+                    if bevel > 0. {
+                        assert!(doc.segments.iter().any(|s| s.kind == Cut
+                            && s.p1 == Vec2::new(left, c.height)
+                            && s.p2 == Vec2::new(left + bevel, y)));
+                    }
+                    let mut graph = PlanarGraph::default();
+                    graph.ensure_updated(&doc, None);
+                    assert_eq!((graph.solid_face_count(), graph.hinges.len()), (13, 12), "{c:?}");
+                    let layout = layout::Layout::detect(&doc).unwrap();
+                    assert_eq!(layout.params, c);
+                    layout.apply(&mut doc, Carton { front_offset: 1., ..c }).unwrap();
+                    assert_eq!(doc.carton.unwrap().front_offset, 1.);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn snap_limits_match_on_both_sides_across_sizes_and_styles() {
+        for (l,d) in [(120.,60.), (60.,120.), (300.,40.), (90.,90.), (30.,20.)] {
+            for flags in 0..64 {
+                let c = Carton {
+                    faces: [l, d, l, d], snap_swap: flags & 1 != 0, short: flags & 2 != 0,
+                    straight: flags & 4 != 0, second_style: flags & 8 != 0,
+                    round_lock: flags & 16 != 0, angled: flags & 32 != 0,
+                    snap_scale: if flags % 3 == 0 { 0.4 } else { 1.7 },
+                    bottom_drop: 1., ..Default::default()
+                };
+                let doc = c.document();
+                let x = if c.snap_swap { 0. } else { l + d };
+                let inner = doc.segments.iter().find(|s| s.kind == Cut
+                    && (s.p1.y + d / 2.).abs() < 1e-6 && (s.p2.y - s.p1.y).abs() < 1e-6
+                    && s.p1.x > x && s.p2.x < x + l).unwrap();
+                let shoulder = inner.p1.x.min(inner.p2.x) - x;
+                for left in [l, 2. * l + d] {
+                    let mut sides = doc.segments.iter().filter(|s| s.kind == Cut && s.p1.y <= 1. && s.p2.y <= 1.
+                        && s.p1.x.min(s.p2.x) >= left - 1e-6 && s.p1.x.max(s.p2.x) <= left + d + 1e-6);
+                    let diag = sides.clone().find(|s| (s.p2.y - 1.).abs() < 1e-6
+                        && (s.p2.x - s.p1.x).abs() > d * 0.3).unwrap();
+                    assert!((1. - diag.p1.y - shoulder).abs() < 1e-6, "{c:?}");
+                    assert!(sides.all(|s| 1. - s.p1.y.min(s.p2.y) <= l * 0.5 + 1e-6), "{c:?}");
+                }
+            }
+        }
     }
 
     #[test]

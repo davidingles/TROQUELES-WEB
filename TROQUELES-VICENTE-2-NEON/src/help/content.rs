@@ -176,7 +176,7 @@ pub(super) const LESSONS: &[Lesson] = &[
         steps: &[
             "En Cambiar piezas, a la izquierda, señala el área del plano y elige una variante como Asa, Ventanas, Muesca para el dedo o Tira de apertura.",
             "Para reutilizar un dibujo completo, abre Estampas y pulsa Añadir. Haz clic para colocarla. Borrar quita la estampa seleccionada de la galería y conserva las copias del lienzo.",
-        ], tip: "Revisa la cara elegida en Área antes de cambiar una pestaña de cierre o añadir solapas dobles." },
+        ], tip: "En Tira de apertura, selecciona caras contiguas con varios clics. Elige la orientación y ajusta el ancho, los cortes y los espacios antes de pulsar Aplicar." },
     Lesson { page: Drawing, picture: Icon(Tool::Doctor), title: "Cuando una cara no se cierra",
         steps: &[
             "Amplía la esquina con Z. Si los extremos no se tocan, pulsa I en 2D y señala los dos trazos abiertos.",

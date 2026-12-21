@@ -22,7 +22,7 @@ impl Layout {
         }
         if let Some(params) = doc.carton {
             let b = params.drop_for(-1.);
-            let h = params.height - params.drop_for(1.) - b;
+            let h = params.crease_top(1) - b;
             let x = params.faces[0];
             for s in &doc.segments {
                 if s.kind != Fold
@@ -40,7 +40,7 @@ impl Layout {
                         && (e.p1.x - right).abs() < 0.001
                         && (e.p2.x - right).abs() < 0.001
                         && (e.p1.y.min(e.p2.y) - origin.y - b).abs() < 0.001
-                        && ((e.p1.y - e.p2.y).abs() - h).abs() < 0.001
+                        && ((e.p1.y - e.p2.y).abs() - (params.height - params.drop_for(1.) - b)).abs() < 0.001
                 }) {
                     continue;
                 }
@@ -51,7 +51,7 @@ impl Layout {
                         e.kind == Fold
                             && (e.p1.x - origin.x - next).abs() < 0.001
                             && (e.p2.x - e.p1.x).abs() < 0.001
-                            && ((e.p1.y - e.p2.y).abs() - h).abs() < 0.001
+                            && ((e.p1.y - e.p2.y).abs() - (params.crease_top(2) - b)).abs() < 0.001
                     })
                 }) {
                     return Some(Self { params, origin });

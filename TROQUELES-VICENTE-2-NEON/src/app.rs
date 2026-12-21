@@ -16223,6 +16223,12 @@ impl eframe::App for CadApp {
                                     self.parts.selected_face_centroids.clear();
                                     self.parts.selected_face_centroid = None;
                                     self.parts.picking_face = false;
+                                    if let Some(strip) = self.parts.draft_op.as_mut().filter(|d| d.kind == PartKind::TearStrip) {
+                                        strip.target_face_centroids.clear();
+                                        strip.target_face_centroid = None;
+                                        self.parts.picking_face = true;
+                                        self.apply_parts_rebuild();
+                                    }
                                     self.status = "Selección de áreas limpiada.".into();
                                 }
                             }
@@ -20198,8 +20204,13 @@ impl eframe::App for CadApp {
                                 self.status = "Haz clic dentro de una cara cerrada para fijar la BASE.".into();
                             }
                         } else if self.parts.picking_face {
-                            if let Some(fid) = self.planar.face_at_point(raw) {
-                                if let Some(face) = self.planar.faces.iter().find(|f| f.id == fid) {
+                            let graph = if self.parts.draft_op.as_ref().is_some_and(|d| d.kind == PartKind::TearStrip) {
+                                self.parts.pre_draft_planar.as_ref().unwrap_or(&self.planar)
+                            } else {
+                                &self.planar
+                            };
+                            if let Some(fid) = graph.face_at_point(raw) {
+                                if let Some(face) = graph.faces.iter().find(|f| f.id == fid) {
                                     let c = face.centroid;
                                     let lbl = face.label.clone();
                                     if let Some(pending) = self.parts.pending_kind.take() {
@@ -20224,6 +20235,7 @@ impl eframe::App for CadApp {
                                         if let Some(draft) = self.parts.draft_op.as_mut() {
                                             draft.target_face_centroid = self.parts.selected_face_centroid;
                                             draft.target_face_centroids = self.parts.selected_face_centroids.clone();
+                                            self.align_strip_to_faces();
                                             self.apply_parts_rebuild();
                                         }
                                         let n = self.parts.selected_face_centroids.len();
@@ -21556,6 +21568,9 @@ impl CadApp {
 
     fn commit_draft_part(&mut self) {
         if let Some(draft) = self.parts.draft_op.take() {
+            if draft.kind == PartKind::TearStrip {
+                self.finish_strip_selection();
+            }
             self.parts.pre_draft_planar = None;
             self.parts.last_params.insert(draft.kind, draft.params.clone());
             if self.parts.error_msg.is_none() && draft.kind != PartKind::Original {
@@ -21568,8 +21583,33 @@ impl CadApp {
         }
     }
 
+    fn align_strip_to_faces(&mut self) {
+        let Some(strip) = self.parts.draft_op.as_mut().filter(|d| d.kind == PartKind::TearStrip) else {
+            return;
+        };
+        // Infer the run when the user adds a second panel, even if the
+        // first one was taller than wide. The orientation remains editable.
+        if let [first, second, ..] = strip.target_face_centroids.as_slice() {
+            let delta = second.sub(*first);
+            let vertical = delta.y.abs() > delta.x.abs();
+            if strip.params.rotate90 != vertical {
+                strip.params.rotate90 = vertical;
+                strip.params.offset_y = 0.;
+            }
+        }
+    }
+
+    fn finish_strip_selection(&mut self) {
+        self.parts.picking_face = false;
+        self.parts.selected_face_centroids.clear();
+        self.parts.selected_face_centroid = None;
+    }
+
     fn cancel_draft_part(&mut self) {
-        if self.parts.draft_op.take().is_some() {
+        if let Some(draft) = self.parts.draft_op.take() {
+            if draft.kind == PartKind::TearStrip {
+                self.finish_strip_selection();
+            }
             self.parts.pre_draft_planar = None;
             if self.parts.applied_ops.is_empty() {
                 if let Some(base) = self.parts.base_doc.take() {
@@ -21644,6 +21684,11 @@ impl CadApp {
             return;
         }
 
+        if kind == PartKind::TearStrip && self.parts.selected_face_centroids.len() >= 2 {
+            self.parts.pending_kind = None;
+            self.apply_part_card_now(kind);
+            return;
+        }
         if kind.requires_face_pick() {
             self.parts.active_kind = kind;
             self.parts.pending_kind = Some(kind);
@@ -21705,16 +21750,11 @@ impl CadApp {
             params,
         };
 
-        if kind == PartKind::TearStrip {
-            self.parts.applied_ops.push(op);
-            self.parts.draft_op = None;
-            self.parts.pre_draft_planar = None;
-            self.apply_parts_rebuild();
-        } else {
-            self.parts.pre_draft_planar = Some(self.planar.clone());
-            self.parts.draft_op = Some(op);
-            self.apply_parts_rebuild();
-        }
+        self.parts.picking_face = kind == PartKind::TearStrip;
+        self.parts.pre_draft_planar = Some(self.planar.clone());
+        self.parts.draft_op = Some(op);
+        self.align_strip_to_faces();
+        self.apply_parts_rebuild();
     }
 
     fn load_library_entry(&mut self, entry_idx: usize) {
@@ -23013,7 +23053,44 @@ impl CadApp {
                         }
                     }
 
-                    PartKind::Original | PartKind::TearStrip => {}
+                    PartKind::TearStrip => {
+                        let count = draft_snapshot.target_face_centroids.len();
+                        let picking = self.parts.picking_face;
+                        if part_options::choice(ui, picking, &format!("Seleccionar caras ({count})"), 344.) {
+                            self.parts.picking_face = !picking;
+                        }
+                        ui.label("Haz clic en caras contiguas para añadirlas o quitarlas.");
+                        ui.horizontal(|ui| {
+                            for (vertical, name) in [(false, "Horizontal"), (true, "Vertical")] {
+                                if part_options::choice(ui, params.rotate90 == vertical, name, 168.) && params.rotate90 != vertical {
+                                    params.rotate90 = vertical;
+                                    params.offset_y = 0.;
+                                    changed = true;
+                                }
+                            }
+                        });
+                        let extent = draft_snapshot.target_face_centroids.iter()
+                            .filter_map(|&pt| parts::resolve_target_face(ref_planar, Some(pt)))
+                            .map(|f| f.bbox_max.sub(f.bbox_min))
+                            .map(|v| if params.rotate90 { v.x } else { v.y })
+                            .reduce(f64::min).unwrap_or(20.);
+                        let max_offset = (extent * 0.5).max(1.);
+                        for (value, range, label) in [
+                            (&mut params.width, limits.width, "Entre líneas"),
+                            (&mut params.length, limits.length, "Largo del corte"),
+                            (&mut params.clearance, limits.clearance, "Entre cortes"),
+                            (&mut params.depth, limits.depth, "Margen"),
+                            (&mut params.offset_y, (-max_offset, max_offset), "Posición"),
+                        ] {
+                            changed |= ui.add(egui::Slider::new(value, range.0..=range.1)
+                                .step_by(0.1).suffix(" mm").text(label)).changed();
+                        }
+                        ui.horizontal(|ui| {
+                            changed |= ui.checkbox(&mut params.strip_notch, "Entrada en V").changed();
+                            changed |= ui.checkbox(&mut params.strip_reverse, "Invertir sentido").changed();
+                        });
+                    }
+                    PartKind::Original => {}
                 }
 
                 ui.separator();

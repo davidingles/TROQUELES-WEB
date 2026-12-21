@@ -8,6 +8,7 @@ use crate::planar::{build_planar_graph_with_options, point_in_polygon, PlanarFac
 use crate::renderer_2d::draw_dashed_line;
 
 mod b1;
+mod tear_strip;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PartKind {
@@ -93,7 +94,7 @@ impl PartKind {
             PartKind::ThumbNotch => "Muesca semicircular en el borde exterior para facilitar la apertura con el dedo",
             PartKind::TabLock => "Pestaña de cierre con hendido que se inserta en la ranura frontal",
             PartKind::Handle => "Asa troquelada redondeada para transporte cómodo",
-            PartKind::TearStrip => "Tira de rasgado con doble perforación paralela",
+            PartKind::TearStrip => "Doble perforación continua. Haz clic en varias caras contiguas para añadirlas o quitarlas.",
             PartKind::SideLocks => "Encastres laterales automontables con machos regulables y ranuras hembra redondeadas",
             PartKind::DoubleFlaps => "Alarga las solapas de arriba, de abajo o de ambos lados. En las caras pequeñas el máximo es la mitad del largo menos 2 mm.",
             PartKind::Windows => "Ventana o ventanas troqueladas en el área seleccionada",
@@ -102,7 +103,7 @@ impl PartKind {
     }
 
     pub fn has_options(self) -> bool {
-        !matches!(self, PartKind::Original | PartKind::TearStrip)
+        self != PartKind::Original
     }
 }
 
@@ -117,6 +118,8 @@ pub struct PartParams {
     pub offset_x: f64,
     pub offset_y: f64,
     pub rotate90: bool,
+    pub strip_reverse: bool,
+    pub strip_notch: bool,
     pub angle: f64,
     pub size: f64,
     pub clearance: f64,
@@ -134,6 +137,8 @@ impl Default for PartParams {
             offset_x: 0.0,
             offset_y: 0.0,
             rotate90: false,
+            strip_reverse: false,
+            strip_notch: true,
             angle: 45.0,
             size: 12.0,
             clearance: 2.0,
@@ -990,7 +995,29 @@ pub fn compute_part_settings(
     let mut lim = PartLimits::default();
 
     match kind {
-        PartKind::Original | PartKind::TearStrip => return (p, lim),
+        PartKind::Original => return (p, lim),
+        PartKind::TearStrip => {
+            if raw.is_none() {
+                p.width = 11.;
+                p.length = 10.;
+                p.clearance = 4.;
+                p.depth = 4.;
+                if let Some(face) = resolve_target_face(planar, target_centroid) {
+                    let bounds = face.bbox_max.sub(face.bbox_min);
+                    p.rotate90 = bounds.y > bounds.x;
+                    p.width = p.width.min(bounds.x.min(bounds.y) * 0.5);
+                }
+            }
+            lim.width = (1., 80.);
+            lim.length = (0.5, 50.);
+            lim.clearance = (0.3, 30.);
+            lim.depth = (0.5, 50.);
+            p.width = p.width.clamp(lim.width.0, lim.width.1);
+            p.length = p.length.clamp(lim.length.0, lim.length.1);
+            p.clearance = p.clearance.clamp(lim.clearance.0, lim.clearance.1);
+            p.depth = p.depth.clamp(lim.depth.0, lim.depth.1);
+            return (p, lim);
+        }
         PartKind::NarrowFlaps | PartKind::Setbacks => {
             if raw.is_none() {
                 p.size = 2.0;
@@ -1698,87 +1725,7 @@ pub fn apply_single_part(
             ))
         }
 
-        PartKind::TearStrip => {
-            let face = resolve_target_face(&planar, op.target_face_centroid)
-                .ok_or("No se encontró un área válida.")?;
-            let w = face.bbox_max.x - face.bbox_min.x;
-            let h = face.bbox_max.y - face.bbox_min.y;
-            let is_horiz = w >= h;
-            let cx = (face.bbox_min.x + face.bbox_max.x) * 0.5;
-            let cy = (face.bbox_min.y + face.bbox_max.y) * 0.5;
-            let band_half = 5.5_f64.min((if is_horiz { h } else { w }) * 0.25);
-
-            if is_horiz {
-                let xl = face.bbox_min.x + 4.0;
-                let xr = face.bbox_max.x - 4.0;
-                if xr <= xl + 8.0 {
-                    return Err("El área seleccionada es demasiado estrecha para la tira de apertura.".into());
-                }
-                let dash_count = (((xr - xl) / 14.0).floor() as usize).max(6);
-                let step = (xr - xl) / (dash_count as f64);
-                for i in 0..dash_count {
-                    let sx = xl + (i as f64) * step + 1.5;
-                    let ex = sx + step * 0.68;
-                    add_polyline(
-                        doc,
-                        &[Vec2::new(sx, cy - band_half), Vec2::new(ex, cy - band_half)],
-                        StrokeKind::Cut,
-                        false,
-                    );
-                    add_polyline(
-                        doc,
-                        &[Vec2::new(sx, cy + band_half), Vec2::new(ex, cy + band_half)],
-                        StrokeKind::Cut,
-                        false,
-                    );
-                }
-                add_polyline(
-                    doc,
-                    &[
-                        Vec2::new(xl, cy - band_half),
-                        Vec2::new(xl + 8.0, cy),
-                        Vec2::new(xl, cy + band_half),
-                    ],
-                    StrokeKind::Cut,
-                    false,
-                );
-            } else {
-                let yb = face.bbox_min.y + 4.0;
-                let yt = face.bbox_max.y - 4.0;
-                if yt <= yb + 8.0 {
-                    return Err("El área seleccionada es demasiado corta para la tira de apertura.".into());
-                }
-                let dash_count = (((yt - yb) / 14.0).floor() as usize).max(6);
-                let step = (yt - yb) / (dash_count as f64);
-                for i in 0..dash_count {
-                    let sy = yb + (i as f64) * step + 1.5;
-                    let ey = sy + step * 0.68;
-                    add_polyline(
-                        doc,
-                        &[Vec2::new(cx - band_half, sy), Vec2::new(cx - band_half, ey)],
-                        StrokeKind::Cut,
-                        false,
-                    );
-                    add_polyline(
-                        doc,
-                        &[Vec2::new(cx + band_half, sy), Vec2::new(cx + band_half, ey)],
-                        StrokeKind::Cut,
-                        false,
-                    );
-                }
-                add_polyline(
-                    doc,
-                    &[
-                        Vec2::new(cx - band_half, yt),
-                        Vec2::new(cx, yt - 8.0),
-                        Vec2::new(cx + band_half, yt),
-                    ],
-                    StrokeKind::Cut,
-                    false,
-                );
-            }
-            Ok(format!("Tira de apertura aplicada en «{}».", face.label))
-        }
+        PartKind::TearStrip => tear_strip::apply(doc, &planar, op, &params),
 
         PartKind::SideLocks => {
             let sel_centroids: Vec<Vec2> = if !op.target_face_centroids.is_empty() {
@@ -2384,7 +2331,7 @@ fn apply_part_op_multi(
     preferred_base_pt: Option<Vec2>,
     op: &AppliedPartOp,
 ) -> Result<String, String> {
-    if op.target_face_centroids.len() <= 1 || op.kind.b1_adjustment() || op.kind == PartKind::Chamfer {
+    if op.target_face_centroids.len() <= 1 || op.kind.b1_adjustment() || matches!(op.kind, PartKind::Chamfer | PartKind::TearStrip) {
         return apply_single_part(doc, preferred_base_pt, op);
     }
     let mut ok_count = 0usize;

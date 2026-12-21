@@ -542,6 +542,7 @@ pub fn build_planar_graph_with_options(
     };
 
     let mut edge_map: HashMap<(usize, usize), StrokeKind> = HashMap::new();
+    let mut split_folds = HashMap::new();
     for i in 0..n {
         let s = &raw[i];
         let dir = s.p2 - s.p1;
@@ -557,6 +558,9 @@ pub fn build_planar_graph_with_options(
                 continue;
             }
             let key = if u < v { (u, v) } else { (v, u) };
+            if s.kind == StrokeKind::Fold && splits[i].len() > 2 {
+                split_folds.insert(key, i);
+            }
             edge_map
                 .entry(key)
                 .and_modify(|existing| {
@@ -691,6 +695,7 @@ pub fn build_planar_graph_with_options(
 
     // 5. Extract fold hinges (Fold edges shared by two distinct faces)
     let mut hinges: Vec<FoldHinge> = Vec::new();
+    let mut fragments = HashMap::<(usize, usize, usize), Vec<usize>>::new();
     for (ei, &(u, v, kind)) in edges.iter().enumerate() {
         if kind != StrokeKind::Fold {
             continue;
@@ -701,6 +706,9 @@ pub fn build_planar_graph_with_options(
             if a != b {
                 let p1 = verts[u];
                 let p2 = verts[v];
+                if let Some(&source) = split_folds.get(&(u, v)) {
+                    fragments.entry((source, a.min(b), a.max(b))).or_default().push(hinges.len());
+                }
                 hinges.push(FoldHinge {
                     id: hinges.len(),
                     p1,
@@ -712,6 +720,36 @@ pub fn build_planar_graph_with_options(
             }
         }
     }
+
+    // A perforation can cross a crease without separating the two panels.
+    // Rejoin only touching fragments of that same source fold and face pair.
+    for ((source, _, _), mut ids) in fragments {
+        if ids.len() < 2 { continue; }
+        let origin = raw[source].p1;
+        ids.sort_by(|&i, &j| {
+            let at = |h: &FoldHinge| origin.dist(h.p1).min(origin.dist(h.p2));
+            at(&hinges[i]).total_cmp(&at(&hinges[j]))
+        });
+        let mut first = ids[0];
+        for &idx in &ids[1..] {
+            let next = &hinges[idx];
+            let h = &hinges[first];
+            let extension = if next.p1 == h.p1 || next.p1 == h.p2 {
+                Some((next.p1, next.p2))
+            } else if next.p2 == h.p1 || next.p2 == h.p2 {
+                Some((next.p2, next.p1))
+            } else { None };
+            if let Some((joint, end)) = extension {
+                let h = &mut hinges[first];
+                if h.p1 == joint { h.p1 = end; } else { h.p2 = end; }
+                h.length_mm = h.p1.dist(h.p2);
+                hinges[idx].length_mm = 0.;
+            } else {
+                first = idx;
+            }
+        }
+    }
+    hinges.retain(|h| h.length_mm > 0.);
 
     // 5b. Detect punched-out holes / cutout waste islands ("agujeros / islas / hembras / ventanas"):
     //     These regions are bounded 100% by Cut edges (zero fold hinges) and have NO cardboard.

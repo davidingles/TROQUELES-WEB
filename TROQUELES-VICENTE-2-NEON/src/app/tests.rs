@@ -1054,3 +1054,81 @@ fn reapplying_troquel_replaces_legacy_board_after_reopening() {
     assert!(app.doc.segments.iter().filter(|s| s.group_id == app.dieboard_group_id)
         .all(|s| s.stroke_color == Some(geometry::DIEBOARD_RGB)));
 }
+
+#[test]
+fn continuous_strip_preview_preserves_pitch_across_folds_and_cancels_cleanly() {
+    let mut app = CadApp::default();
+    app.load_template_doc(templates::generate_b1_sin_retranqueos(120., 160., 150.), "B1");
+    let original = app.doc.segments.clone();
+    let origin = original[0].p1;
+    let centers: Vec<_> = [60., 200., 340.].into_iter().map(|x| {
+        let id = app.planar.face_at_point(origin.add(Vec2::new(x, 75.))).unwrap();
+        app.planar.faces[id].centroid
+    }).collect();
+    app.parts.selected_face_centroids = centers.clone();
+    app.select_part_card(PartKind::TearStrip);
+    assert!(app.parts.picking_face);
+    let draft = app.parts.draft_op.as_mut().unwrap();
+    assert!(!draft.params.rotate90);
+    draft.params.length = 9.;
+    draft.params.clearance = 3.;
+    draft.params.width = 8.;
+    draft.params.depth = 4.;
+    draft.params.offset_y = 5.;
+    app.apply_parts_rebuild();
+    assert!(app.parts.error_msg.is_none(), "{:?}", app.parts.error_msg);
+    let cuts = &app.doc.segments[original.len()..];
+    assert_eq!(cuts.len(), 2 + 2 * 32);
+    for (i,pair) in cuts[2..].chunks_exact(2).enumerate() {
+        let x = 6. + i as f64 * 12.;
+        assert!(pair[0].p1.dist(origin.add(Vec2::new(x, 76.))) < 1e-6);
+        assert!(pair[1].p2.dist(origin.add(Vec2::new(x + 9., 84.))) < 1e-6);
+    }
+    assert_eq!((app.planar.solid_face_count(), app.planar.hinges.len()), (13,12));
+    let ctx = egui::Context::default();
+    let _ = ctx.run(Default::default(), |ctx| app.show_part_options_window(ctx));
+    app.cancel_draft_part();
+    assert_eq!(app.doc.segments, original);
+    assert!(!app.parts.picking_face);
+    app.parts.selected_face_centroids = vec![centers[0], centers[2]];
+    app.select_part_card(PartKind::TearStrip);
+    assert!(app.parts.error_msg.is_some());
+    assert_eq!(app.doc.segments, original);
+    app.cancel_draft_part();
+    app.parts.selected_face_centroids = vec![centers[0], centers[1]];
+    app.select_part_card(PartKind::TearStrip);
+    let preview = app.doc.segments.clone();
+    assert!(preview.len() > original.len());
+    app.commit_draft_part();
+    assert!(!app.parts.picking_face);
+    assert_eq!(app.doc.segments, preview);
+}
+
+#[test]
+fn vertical_strip_runs_in_reverse_from_bottom_flap_across_wall() {
+    let mut app = CadApp::default();
+    app.load_template_doc(templates::generate_b1_sin_retranqueos(120., 160., 150.), "B1");
+    let n = app.doc.segments.len();
+    let origin = app.doc.segments[0].p1;
+    app.parts.selected_face_centroids = [-30., 75., 180.].into_iter().map(|y| {
+        let id = app.planar.face_at_point(origin.add(Vec2::new(60., y))).unwrap();
+        app.planar.faces[id].centroid
+    }).collect();
+    app.select_part_card(PartKind::TearStrip);
+    let draft = app.parts.draft_op.as_mut().unwrap();
+    assert!(draft.params.rotate90);
+    draft.params.strip_reverse = true;
+    draft.params.strip_notch = false;
+    draft.params.width = 12.;
+    draft.params.length = 6.;
+    draft.params.clearance = 2.;
+    app.apply_parts_rebuild();
+    assert!(app.parts.error_msg.is_none(), "{:?}", app.parts.error_msg);
+    let cuts = &app.doc.segments[n..];
+    assert_eq!(cuts[0].p1.y - origin.y, -56.);
+    assert!(cuts.last().unwrap().p2.y - origin.y > 195.);
+    for pair in cuts.chunks_exact(2) {
+        assert_eq!(pair[1].p1.x - pair[0].p1.x, 12.);
+        assert_eq!(pair[0].p2.y - pair[0].p1.y, 6.);
+    }
+}
