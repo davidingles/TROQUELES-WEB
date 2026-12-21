@@ -318,14 +318,13 @@ impl CadApp {
             if apply {
                 let mut path = src.path.clone();
                 if !path.is_file() {
-                    let Some(file) = rfd::FileDialog::new()
+                    let dialog = rfd::FileDialog::new()
                         .set_title("Localizar archivo original")
                         .add_filter(
                             if src.pdf { "PDF" } else { "Illustrator" },
                             &[if src.pdf { "pdf" } else { "ai" }],
-                        )
-                        .pick_file()
-                    else {
+                        );
+                    let Some(file) = self.folders.open(dialog) else {
                         return;
                     };
                     path = file;

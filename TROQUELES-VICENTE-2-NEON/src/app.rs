@@ -32,6 +32,7 @@ use crate::viewport_3d::{self, Camera3D};
 #[cfg(test)]
 mod tests;
 mod ai;
+mod folders;
 mod placement;
 mod toolbar;
 mod part_options;
@@ -869,6 +870,7 @@ pub struct CadApp {
     pub area_name_size: f32,
     pub pending_fit: bool,
     pub last_project_path: Option<PathBuf>,
+    folders: folders::Folders,
     clean_project: Option<u64>,
 
     // Fase 3: Real-time 3D Kinematic Folding & GLB/OBJ Export
@@ -1142,6 +1144,7 @@ impl Default for CadApp {
             area_name_size: 12.0,
             pending_fit: false,
             last_project_path: None,
+            folders: Default::default(),
             clean_project: None,
             view_mode: ViewMode::Mode2D,
             cam_3d: Camera3D::default(),
@@ -1349,6 +1352,7 @@ impl CadApp {
 
         let mut app = Self::default();
         app.part_placement = part_options::Placement::load();
+        app.folders = folders::Folders::load();
         if let Some(rs) = &cc.wgpu_render_state {
             let info = rs.adapter.get_info();
             app.gpu_info = format!("{} ({:?})", info.name, info.backend);
@@ -9727,16 +9731,15 @@ impl CadApp {
     }
 
     fn action_open_any(&mut self, ctx: &egui::Context) {
-        let Some(path) = self.project_dialog()
+        let dialog = self.project_dialog()
             .set_title("Abrir diseño (AI / PDF / SVG / DXF / JSON)")
             .add_filter("Todos los diseños (AI, PDF, SVG, DXF, JSON)", &["ai", "pdf", "svg", "dxf", "json"])
             .add_filter("Adobe Illustrator", &["ai"])
             .add_filter("PDF con capas", &["pdf"])
             .add_filter("SVG", &["svg"])
             .add_filter("DXF", &["dxf"])
-            .add_filter("Proyecto JSON", &["json"])
-            .pick_file()
-        else {
+            .add_filter("Proyecto JSON", &["json"]);
+        let Some(path) = self.folders.open(dialog) else {
             return;
         };
         self.open_recent_file(ctx, path);
@@ -9767,12 +9770,11 @@ impl CadApp {
             io_cad::PdfPageMode::Scale1to1 => "troquel_1a1.pdf",
             io_cad::PdfPageMode::FitA4 => "troquel_folio_A4.pdf",
         };
-        let Some(path) = rfd::FileDialog::new()
+        let dialog = rfd::FileDialog::new()
             .set_title("Guardar PDF")
             .set_file_name(default_name)
-            .add_filter("PDF vectorial", &["pdf"])
-            .save_file()
-        else {
+            .add_filter("PDF vectorial", &["pdf"]);
+        let Some(path) = self.folders.save(dialog) else {
             return;
         };
         match std::fs::write(&path, pdf_bytes) {
@@ -9891,12 +9893,11 @@ public class MapiHelper {{\n\
 
     fn action_export_svg(&mut self) {
         if self.layers.die.hidden { self.status = "Muestra la capa «Troquel» para exportar SVG.".into(); return; }
-        let Some(path) = rfd::FileDialog::new()
+        let dialog = rfd::FileDialog::new()
             .set_title("Exportar SVG 1:1 en milímetros")
             .set_file_name("troquel.svg")
-            .add_filter("SVG 1:1 mm", &["svg"])
-            .save_file()
-        else {
+            .add_filter("SVG 1:1 mm", &["svg"]);
+        let Some(path) = self.folders.save(dialog) else {
             return;
         };
         let svg = io_cad::export_svg_1to1(&self.visible_export());
@@ -9912,12 +9913,11 @@ public class MapiHelper {{\n\
 
     fn action_export_dxf(&mut self) {
         if self.layers.die.hidden { self.status = "Muestra la capa «Troquel» para exportar DXF.".into(); return; }
-        let Some(path) = rfd::FileDialog::new()
+        let dialog = rfd::FileDialog::new()
             .set_title("Exportar DXF 1:1 en milímetros (ArtiosCAD / AutoCAD)")
             .set_file_name("troquel.dxf")
-            .add_filter("DXF R12 (mm)", &["dxf"])
-            .save_file()
-        else {
+            .add_filter("DXF R12 (mm)", &["dxf"]);
+        let Some(path) = self.folders.save(dialog) else {
             return;
         };
         let dxf = io_cad::export_dxf_1to1(&self.visible_export());
@@ -10017,7 +10017,7 @@ public class MapiHelper {{\n\
             .set_title("Guardar proyecto Troqueles Vicente 2.0")
             .set_file_name(suggested)
             .add_filter("Proyecto Troqueles Vicente 2.0", &["json"]);
-        let Some(path) = dialog.save_file() else { return false };
+        let Some(path) = self.folders.save(dialog) else { return false };
         match project::save(&path, &self.project()) {
             Ok(_) => {
                 let name = path
@@ -11838,12 +11838,11 @@ public class MapiHelper {{\n\
             .and_then(|s| s.to_str())
             .map(|s| format!("{s}.glb"))
             .unwrap_or_else(|| "troquel_3d.glb".into());
-        let Some(path) = rfd::FileDialog::new()
+        let dialog = rfd::FileDialog::new()
             .set_title("Exportar modelo 3D glTF Binary (.glb) con texturas y animación")
             .set_file_name(&default_name)
-            .add_filter("glTF 2.0 Binary", &["glb"])
-            .save_file()
-        else {
+            .add_filter("glTF 2.0 Binary", &["glb"]);
+        let Some(path) = self.folders.save(dialog) else {
             return;
         };
         match std::fs::write(&path, &bytes) {
@@ -11880,12 +11879,11 @@ public class MapiHelper {{\n\
             .and_then(|s| s.to_str())
             .map(|s| format!("{s}.blend"))
             .unwrap_or_else(|| "troquel_3d.blend".into());
-        let Some(path) = rfd::FileDialog::new()
+        let dialog = rfd::FileDialog::new()
             .set_title("Guardar escena de Blender (.blend)")
             .set_file_name(&default_name)
-            .add_filter("Blender Scene", &["blend"])
-            .save_file()
-        else {
+            .add_filter("Blender Scene", &["blend"]);
+        let Some(path) = self.folders.save(dialog) else {
             return;
         };
         let (tx, rx) = mpsc::channel();
@@ -12074,12 +12072,11 @@ public class MapiHelper {{\n\
             .and_then(|s| s.to_str())
             .map(|s| format!("{s}_render3d.jpg"))
             .unwrap_or_else(|| "troquel_3d_render.jpg".into());
-        let Some(path) = rfd::FileDialog::new()
+        let dialog = rfd::FileDialog::new()
             .set_title("Guardar render fotorrealista 3D (.jpg)")
             .set_file_name(&default_name)
-            .add_filter("Imagen JPEG", &["jpg", "jpeg"])
-            .save_file()
-        else {
+            .add_filter("Imagen JPEG", &["jpg", "jpeg"]);
+        let Some(path) = self.folders.save(dialog) else {
             return;
         };
 
@@ -12150,12 +12147,11 @@ public class MapiHelper {{\n\
             self.status = "No hay caras cerradas para exportar en 3D.".into();
             return;
         }
-        let Some(path) = rfd::FileDialog::new()
+        let dialog = rfd::FileDialog::new()
             .set_title("Exportar modelo 3D Wavefront (.obj)")
             .set_file_name("troquel_3d.obj")
-            .add_filter("Wavefront OBJ", &["obj"])
-            .save_file()
-        else {
+            .add_filter("Wavefront OBJ", &["obj"]);
+        let Some(path) = self.folders.save(dialog) else {
             return;
         };
         let obj = fold_3d::export_obj(&self.cached_mesh_3d);
@@ -12189,11 +12185,10 @@ public class MapiHelper {{\n\
 
     fn action_load_artwork(&mut self, ctx: &egui::Context) {
         if !self.require_layer(LayerKind::Print) {return;}
-        let Some(path) = rfd::FileDialog::new()
+        let dialog = rfd::FileDialog::new()
             .set_title("Colocar imagen de gráfica / referencia (PNG / JPG)")
-            .add_filter("Imágenes (PNG / JPG)", &["png", "jpg", "jpeg"])
-            .pick_file()
-        else {
+            .add_filter("Imágenes (PNG / JPG)", &["png", "jpg", "jpeg"]);
+        let Some(path) = self.folders.open(dialog) else {
             return;
         };
         let bytes = match std::fs::read(&path) {
