@@ -5174,12 +5174,13 @@ impl CadApp {
         ui.label(RichText::new(label).strong().size(12.5).color(accent));
         let id = egui::Id::new("corner_tool_val_input");
         let (enter, cancel) = ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
-        let field = ui.add(
-            egui::TextEdit::singleline(&mut self.corner_input_buf)
-                .id(id)
-                .desired_width(74.0)
-                .hint_text("Ej. 5"),
-        );
+        let mut out = egui::TextEdit::singleline(&mut self.corner_input_buf)
+            .id(id)
+            .desired_width(74.0)
+            .hint_text("Ej. 5")
+            .show(ui);
+        crate::numeric::text(&mut out, &mut self.corner_input_buf, 0.05..=5000.0, 0.1);
+        let field = out.response;
         if field.changed() {
             self.typed_buf.clear();
             let norm = self.corner_input_buf.trim().replace(',', ".");
@@ -5213,15 +5214,21 @@ impl CadApp {
         let id = egui::Id::new("selection_offset_xy");
         let (enter, cancel) = ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
         ui.strong("Desplazar X Y (mm)");
-        let field = ui.add_enabled(enabled, egui::TextEdit::singleline(&mut *input).id(id)
-            .desired_width(160.0).hint_text("12,5 -3.25"));
+        let mut out = ui.add_enabled_ui(enabled, |ui| {
+            egui::TextEdit::singleline(input).id(id)
+                .desired_width(160.0).hint_text("12,5 -3.25").show(ui)
+        }).inner;
+        if enabled && crate::numeric::text(&mut out, input, f64::MIN..=f64::MAX, 1.0) {
+            out.response.request_focus();
+        }
+        let field = out.response;
         if !enabled {
             field.surrender_focus();
             self.selection_offset_input = None;
             return;
         }
         if !editing {
-            if !field.has_focus() {
+            if !field.changed() && !field.has_focus() {
                 self.selection_offset_input = None;
             }
             return;
@@ -9159,73 +9166,28 @@ fn opt_action_btn(ui: &mut egui::Ui, label: &str, bg: Color32) -> bool {
     ui.add(btn).clicked()
 }
 
-/// Wheel-enabled numeric DragValue/input helper: hovering & rolling the mouse wheel adjusts value!
-/// Enforces 0.5 mm quantization on millimeter fields.
+/// Keep the half-millimeter grid for tools that require it.
 fn wheel_f64(ui: &mut egui::Ui, label: &str, val: &mut f64, step: f64, min: f64, max: f64) -> bool {
     let is_mm = label.contains("(mm)");
-    let eff_min = if is_mm { min.max(0.5) } else { min };
-    let mut changed = false;
+    let min = if is_mm { min.max(0.5) } else { min };
     ui.horizontal(|ui| {
         ui.label(RichText::new(label).color(Color32::from_rgb(0xcb, 0xd5, 0xe1)).size(12.5));
-        let resp = ui.add(
-            egui::DragValue::new(val)
-                .speed(if is_mm { 0.5 } else { step * 0.25 })
-                .range(eff_min..=max)
-                .max_decimals(if is_mm { 1 } else { 2 }),
-        );
-        if resp.changed() {
-            if is_mm {
-                *val = geometry::quantize_positive_half_mm(*val).clamp(eff_min, max);
-            }
-            changed = true;
+        let resp = ui.add(crate::numeric::drag(val, min..=max, if is_mm {step.max(0.5)} else {step}, |d| {
+            d.speed(if is_mm { 0.5 } else { step * 0.25 })
+                .max_decimals(if is_mm { 1 } else { 2 })
+        }));
+        if resp.changed() && is_mm {
+            *val = geometry::quantize_positive_half_mm(*val).clamp(min, max);
         }
-        if resp.hovered() {
-            let (scroll_y, shift, alt) = ui.input(|i| (i.smooth_scroll_delta.y, i.modifiers.shift, i.modifiers.alt));
-            if scroll_y.abs() > 0.5 {
-                let dir = if scroll_y > 0.0 { 1.0 } else { -1.0 };
-                let s = if shift {
-                    step * 10.0
-                } else if alt {
-                    if is_mm { 0.5 } else { (step * 0.1).max(0.05) }
-                } else if is_mm {
-                    step.max(0.5)
-                } else {
-                    step
-                };
-                *val = (*val + dir * s).clamp(eff_min, max);
-                *val = if is_mm {
-                    geometry::quantize_positive_half_mm(*val).clamp(eff_min, max)
-                } else {
-                    (*val * 1000.0).round() / 1000.0
-                };
-                changed = true;
-            }
-        }
-    });
-    changed
+        resp.changed()
+    }).inner
 }
 
 fn wheel_usize(ui: &mut egui::Ui, label: &str, val: &mut usize, min: usize, max: usize) -> bool {
-    let mut changed = false;
     ui.horizontal(|ui| {
         ui.label(RichText::new(label).color(Color32::from_rgb(0xcb, 0xd5, 0xe1)).size(12.5));
-        let resp = ui.add(egui::DragValue::new(val).speed(0.2).range(min..=max));
-        if resp.changed() {
-            changed = true;
-        }
-        if resp.hovered() {
-            let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll_y.abs() > 0.5 {
-                if scroll_y > 0.0 {
-                    *val = (*val + 1).min(max);
-                } else {
-                    *val = val.saturating_sub(1).max(min);
-                }
-                changed = true;
-            }
-        }
-    });
-    changed
+        ui.add(crate::numeric::drag(val, min..=max, 1., |d| d.speed(0.2))).changed()
+    }).inner
 }
 
 impl SpatialIndex {
@@ -13302,7 +13264,7 @@ public class MapiHelper {{\n\
         }
 
         let light = self.light_mode;
-        let parsed = parse_triple(&self.quick_b1_ancho);
+        let mut parsed = None;
         let screen_rect = ctx.screen_rect();
         let canvas_rect = self.last_canvas_rect.unwrap_or(screen_rect);
 
@@ -13350,13 +13312,15 @@ public class MapiHelper {{\n\
                         ui.add_space(10.0);
 
                         let input_id = egui::Id::new("quick_b1_triple_input");
-                        let out = egui::TextEdit::singleline(&mut self.quick_b1_ancho)
+                        let mut out = egui::TextEdit::singleline(&mut self.quick_b1_ancho)
                             .id(input_id)
                             .desired_width(MODAL_W - 24.0)
                             .font(FontId::proportional(20.0))
                             .margin(egui::Margin::symmetric(12, 10))
                             .hint_text("ej: 200 300 150")
                             .show(ui);
+                        crate::numeric::text(&mut out, &mut self.quick_b1_ancho, 10.0..=5000.0, 1.0);
+                        parsed = parse_triple(&self.quick_b1_ancho);
                         if self.quick_b1_focus_first {
                             out.response.request_focus();
                             let mut state = out.state;
@@ -14231,6 +14195,10 @@ public class MapiHelper {{\n\
 }
 
 impl eframe::App for CadApp {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        crate::numeric::route(ctx, input);
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if ctx.input(|i| i.viewport().close_requested()) {
             if !self.confirm_all_tabs() {
@@ -15258,7 +15226,7 @@ impl eframe::App for CadApp {
                                         }
                                     });
                                     if !self.layers.print.editable() {ui.disable();}
-                                    ui.add(egui::Slider::new(&mut art.opacity, 0.05..=1.0).text("Opacidad"));
+                                    ui.add(crate::numeric::slider(&mut art.opacity, 0.05..=1.0, 0.01, |s| s.text("Opacidad")));
                                     let old_w = art.width_mm.max(1.0);
                                     let mut new_w = old_w;
                                     if wheel_f64(ui, "Ancho mm", &mut new_w, 5.0, 10.0, 4000.0) {
@@ -16100,12 +16068,13 @@ impl eframe::App for CadApp {
 
                                 ui.separator();
                                 ui.label(RichText::new("Medida (mm):").size(12.5).strong().color(text_primary));
-                                let med_resp = ui.add(
-                                    egui::TextEdit::singleline(&mut self.live_corner_input)
-                                        .desired_width(60.0)
-                                        .font(FontId::proportional(13.0))
-                                        .hint_text("ej: 10"),
-                                );
+                                let mut out = egui::TextEdit::singleline(&mut self.live_corner_input)
+                                    .desired_width(60.0)
+                                    .font(FontId::proportional(13.0))
+                                    .hint_text("ej: 10")
+                                    .show(ui);
+                                crate::numeric::text(&mut out, &mut self.live_corner_input, 0.1..=f64::MAX, 0.1);
+                                let med_resp = out.response;
                                 let mut do_apply_corner = med_resp.lost_focus()
                                     && ui.input(|i| i.key_pressed(Key::Enter));
 
@@ -16447,8 +16416,7 @@ impl eframe::App for CadApp {
                             ui.label(RichText::new("Color").size(13.5).strong().color(Color32::from_rgb(0x86, 0xef, 0xac)));
                             ui.scope(|ui| {
                                 ui.spacing_mut().interact_size = EguiVec2::new(36.0, 27.0);
-                                if ui
-                                    .color_edit_button_srgb(&mut self.dim_color)
+                                if crate::numeric::color_button(ui, &mut self.dim_color)
                                     .on_hover_text("Haz clic para elegir el color de las cotas (actualiza las existentes)")
                                     .changed()
                                 {
@@ -16469,30 +16437,27 @@ impl eframe::App for CadApp {
                             ui.label(RichText::new("Tamaño").size(13.0).strong().color(Color32::from_rgb(0x7d, 0xd3, 0xfc)));
                             let size_changed = ui
                                 .add(
-                                    egui::Slider::new(&mut self.dim_scale, 0.4..=4.0)
-                                        .step_by(0.1)
+                                    crate::numeric::slider(&mut self.dim_scale, 0.4..=4.0, 0.1, |s| s.step_by(0.1)
                                         .show_value(true)
-                                        .suffix("×"),
+                                        .suffix("×")),
                                 )
                                 .on_hover_text("Tamaño de texto de la cota")
                                 .changed();
                             ui.label(RichText::new("Flechas").size(13.0).strong().color(Color32::from_rgb(0x86, 0xef, 0xac)));
                             let arrow_changed = ui
                                 .add(
-                                    egui::Slider::new(&mut self.dim_arrow_scale, 0.3..=3.0)
-                                        .step_by(0.1)
+                                    crate::numeric::slider(&mut self.dim_arrow_scale, 0.3..=3.0, 0.1, |s| s.step_by(0.1)
                                         .show_value(true)
-                                        .suffix("×"),
+                                        .suffix("×")),
                                 )
                                 .on_hover_text("Tamaño de las flechas de cota")
                                 .changed();
                             ui.label(RichText::new("Extensión").size(13.0).strong().color(Color32::from_rgb(0x86, 0xef, 0xac)));
                             let ext_changed = ui
                                 .add(
-                                    egui::Slider::new(&mut self.dim_ext_scale, 0.0..=3.0)
-                                        .step_by(0.1)
+                                    crate::numeric::slider(&mut self.dim_ext_scale, 0.0..=3.0, 0.1, |s| s.step_by(0.1)
                                         .show_value(true)
-                                        .suffix("×"),
+                                        .suffix("×")),
                                 )
                                 .on_hover_text("Longitud de las líneas de extensión (0 = ocultas)")
                                 .changed();
@@ -16662,12 +16627,13 @@ impl eframe::App for CadApp {
                                         .strong()
                                         .color(if light { Color32::from_rgb(0x03, 0x69, 0xa1) } else { Color32::from_rgb(0x7d, 0xd3, 0xfc) }),
                                 );
-                                let te = ui.add(
-                                    egui::TextEdit::singleline(&mut self.xy_dim_input)
-                                        .desired_width(130.0)
-                                        .font(FontId::proportional(14.0))
-                                        .hint_text("ej: 100 50"),
-                                );
+                                let mut out = egui::TextEdit::singleline(&mut self.xy_dim_input)
+                                    .desired_width(130.0)
+                                    .font(FontId::proportional(14.0))
+                                    .hint_text("ej: 100 50")
+                                    .show(ui);
+                                crate::numeric::text(&mut out, &mut self.xy_dim_input, f64::MIN..=f64::MAX, 1.0);
+                                let te = out.response;
                                 if self.xy_dim_focus {
                                     te.request_focus();
                                     self.xy_dim_focus = false;
@@ -16723,12 +16689,13 @@ impl eframe::App for CadApp {
                                         .strong()
                                         .color(if light { Color32::from_rgb(0x04, 0x78, 0x57) } else { Color32::from_rgb(0x6e, 0xe7, 0xb7) }),
                                 );
-                                let te = ui.add(
-                                    egui::TextEdit::singleline(&mut self.xy_dim_input)
-                                        .desired_width(150.0)
-                                        .font(FontId::proportional(14.5))
-                                        .hint_text("ej: 120 80"),
-                                );
+                                let mut out = egui::TextEdit::singleline(&mut self.xy_dim_input)
+                                    .desired_width(150.0)
+                                    .font(FontId::proportional(14.5))
+                                    .hint_text("ej: 120 80")
+                                    .show(ui);
+                                crate::numeric::text(&mut out, &mut self.xy_dim_input, f64::MIN..=f64::MAX, 1.0);
+                                let te = out.response;
                                 if self.xy_dim_focus {
                                     te.request_focus();
                                     self.xy_dim_focus = false;
@@ -16772,12 +16739,13 @@ impl eframe::App for CadApp {
                                         .strong()
                                         .color(if light { Color32::from_rgb(0x03, 0x69, 0xa1) } else { Color32::from_rgb(0x7d, 0xd3, 0xfc) }),
                                 );
-                                let te = ui.add(
-                                    egui::TextEdit::singleline(&mut self.xy_dim_input)
-                                        .desired_width(150.0)
-                                        .font(FontId::proportional(14.5))
-                                        .hint_text("ej: 100 80"),
-                                );
+                                let mut out = egui::TextEdit::singleline(&mut self.xy_dim_input)
+                                    .desired_width(150.0)
+                                    .font(FontId::proportional(14.5))
+                                    .hint_text("ej: 100 80")
+                                    .show(ui);
+                                crate::numeric::text(&mut out, &mut self.xy_dim_input, f64::MIN..=f64::MAX, 1.0);
+                                let te = out.response;
                                 if self.xy_dim_focus {
                                     te.request_focus();
                                     self.xy_dim_focus = false;
@@ -16820,12 +16788,16 @@ impl eframe::App for CadApp {
                                     .strong()
                                     .color(if light { Color32::from_rgb(0x33, 0x41, 0x55) } else { Color32::from_rgb(0xcb, 0xd5, 0xe1) }),
                             );
-                            let star_te = ui.add(
-                                egui::TextEdit::singleline(&mut self.star_points_input)
-                                    .desired_width(48.0)
-                                    .font(FontId::proportional(14.0))
-                                    .hint_text("3-128"),
-                            );
+                            let mut out = egui::TextEdit::singleline(&mut self.star_points_input)
+                                .desired_width(48.0)
+                                .font(FontId::proportional(14.0))
+                                .hint_text("3-128")
+                                .show(ui);
+                            let mut count = self.star_points;
+                            if crate::numeric::field(&mut out.response, &mut count, Self::STAR_POINTS_MIN..=Self::STAR_POINTS_MAX, 1.0) {
+                                self.star_points_input = count.to_string();
+                            }
+                            let star_te = out.response;
                             if star_te.changed() {
                                 self.star_points_input.retain(|c| c.is_ascii_digit());
                                 if self.star_points_input.len() > 3 {
@@ -16848,10 +16820,6 @@ impl eframe::App for CadApp {
                                 if self.star_points_input != expected {
                                     self.star_points_input = expected;
                                 }
-                            }
-                            if star_te.hovered() && !star_te.has_focus() {
-                                let raw_y = ui.input(|i| i.raw_scroll_delta.y);
-                                self.apply_star_wheel_delta(raw_y);
                             }
                             ui.label(
                                 RichText::new("Rueda o teclea nº (3–128) · 2º clic: tamaño · mueve el hilo y 3º clic: puntas")
@@ -16892,8 +16860,7 @@ impl eframe::App for CadApp {
                             );
                             ui.scope(|ui| {
                                 ui.spacing_mut().interact_size = EguiVec2::new(36.0, 27.0);
-                                if ui
-                                    .color_edit_button_srgb(&mut self.text_color)
+                                if crate::numeric::color_button(ui, &mut self.text_color)
                                     .on_hover_text("Elige el color del texto")
                                     .changed()
                                 {
@@ -16926,10 +16893,9 @@ impl eframe::App for CadApp {
                             );
                             if ui
                                 .add(
-                                    egui::Slider::new(&mut self.text_size_mm, 3.0..=120.0)
-                                        .step_by(0.5)
+                                    crate::numeric::slider(&mut self.text_size_mm, 3.0..=120.0, 0.5, |s| s.step_by(0.5)
                                         .show_value(true)
-                                        .suffix(" mm"),
+                                        .suffix(" mm")),
                                 )
                                 .on_hover_text("Tamaño del texto en milímetros")
                                 .changed()
@@ -17536,9 +17502,7 @@ impl eframe::App for CadApp {
                                                 };
                                                 let mut f = (tr.keyframes[ki].t * total_f).round() as u32;
                                                 ui.label(RichText::new(label).size(12.0).color(text_muted));
-                                                let response = ui.add_enabled(min <= max, egui::DragValue::new(&mut f)
-                                                    .range(min..=max.max(min)).clamp_existing_to_range(false)
-                                                    .speed(1.0).prefix("F"))
+                                                let response = ui.add_enabled(min <= max, crate::numeric::drag(&mut f, min..=max.max(min), 1., |d| d.clamp_existing_to_range(false).speed(1.0).prefix("F")))
                                                     .on_hover_text("Ajusta el fotograma sin cruzar las claves vecinas");
                                                 edit.fold_edit_started |= viewport_3d::edit_started(&response);
                                                 if response.changed() {
@@ -17548,8 +17512,7 @@ impl eframe::App for CadApp {
                                         }
                                         let mut cur_deg = tr.eval_deg(cur_t);
                                         ui.label(RichText::new("Áng").size(12.0).color(text_muted));
-                                        let response = ui.add(egui::DragValue::new(&mut cur_deg)
-                                            .range(-180.0..=180.0).speed(5.0).max_decimals(1).suffix("°"))
+                                        let response = ui.add(crate::numeric::drag(&mut cur_deg, -180.0..=180.0, 5., |d| d.speed(5.0).max_decimals(1).suffix("°")))
                                             .on_hover_text("Ángulo sobre el eje en el fotograma actual");
                                         edit.fold_edit_started |= viewport_3d::edit_started(&response);
                                         if response.changed() { edit.set_active_step_signed_angle = Some(cur_deg); }
@@ -18045,12 +18008,13 @@ impl eframe::App for CadApp {
                                         .strong()
                                         .color(Color32::from_rgb(0x5e, 0xea, 0xd4)),
                                 );
-                                let te = ui.add(
-                                    egui::TextEdit::singleline(&mut self.stretch_xy_input)
-                                        .desired_width(150.0)
-                                        .font(FontId::proportional(14.5))
-                                        .hint_text("ej: 10 -25"),
-                                );
+                                let mut out = egui::TextEdit::singleline(&mut self.stretch_xy_input)
+                                    .desired_width(150.0)
+                                    .font(FontId::proportional(14.5))
+                                    .hint_text("ej: 10 -25")
+                                    .show(ui);
+                                crate::numeric::text(&mut out, &mut self.stretch_xy_input, f64::MIN..=f64::MAX, 1.0);
+                                let te = out.response;
                                 if self.stretch_focus_input {
                                     te.request_focus();
                                     self.stretch_focus_input = false;
@@ -18082,9 +18046,8 @@ impl eframe::App for CadApp {
                             ui.scope(|ui| {
                                 ui.spacing_mut().slider_width = 185.0;
                                 ui.add(
-                                    egui::Slider::new(&mut self.cam.zoom, 0.10..=40.0)
-                                        .logarithmic(true)
-                                        .show_value(false),
+                                    crate::numeric::slider(&mut self.cam.zoom, 0.10..=40.0, 0.1, |s| s.logarithmic(true)
+                                        .show_value(false)),
                                 )
                                 .on_hover_text("Desliza para alejar o acercar el lienzo");
                             });
@@ -21113,7 +21076,7 @@ impl eframe::App for CadApp {
                                                     self.texture_marker_eraser = false;
                                                 }
                                             }
-                                            ui.color_edit_button_srgb(&mut self.texture_marker_rgb);
+                                            crate::numeric::color_button(ui, &mut self.texture_marker_rgb);
 
                                             ui.separator();
 
@@ -21121,41 +21084,18 @@ impl eframe::App for CadApp {
                                             ui.scope(|ui| {
                                                 ui.spacing_mut().slider_width = 76.0;
                                                 ui.add(
-                                                    egui::Slider::new(&mut self.texture_marker_radius_mm, 0.5..=30.0)
-                                                        .show_value(false)
-                                                        .trailing_fill(true),
+                                                    crate::numeric::slider(&mut self.texture_marker_radius_mm, 0.5..=30.0, 0.5, |s| s.show_value(false)
+                                                        .trailing_fill(true)),
                                                 )
                                                 .on_hover_text("Tamaño del pincel / rotulador / contorno (0.5 – 30 mm)");
                                             });
-                                            let size_dv = ui
+                                            ui
                                                 .add(
-                                                    egui::DragValue::new(&mut self.texture_marker_radius_mm)
-                                                        .range(0.5..=30.0)
-                                                        .speed(0.5)
+                                                    crate::numeric::drag(&mut self.texture_marker_radius_mm, 0.5..=30.0, 0.5, |d| d.speed(0.5)
                                                         .max_decimals(1)
-                                                        .suffix(" mm"),
+                                                        .suffix(" mm")),
                                                 )
                                                 .on_hover_text("Grosor (usa la rueda del ratón encima, arrastra o escribe)");
-                                            if size_dv.hovered() {
-                                                let (sy, sh, al) = ui.input(|i| {
-                                                    let y = if i.smooth_scroll_delta.y.abs() > 0.1 {
-                                                        i.smooth_scroll_delta.y
-                                                    } else {
-                                                        i.raw_scroll_delta.y
-                                                    };
-                                                    (y, i.modifiers.shift, i.modifiers.alt)
-                                                });
-                                                if sy.abs() > 0.5 {
-                                                    let step = if al { 0.1 } else if sh { 2.0 } else { 0.5 };
-                                                    let dir = if sy > 0.0 { 1.0 } else { -1.0 };
-                                                    self.texture_marker_radius_mm =
-                                                        ((self.texture_marker_radius_mm + dir * step) * 10.0).round() / 10.0;
-                                                    self.texture_marker_radius_mm =
-                                                        self.texture_marker_radius_mm.clamp(0.5, 30.0);
-                                                    ui.ctx().request_repaint();
-                                                }
-                                            }
-
                                             // Delete selected item/photo button (when an object is selected with Mover)
                                             if self.paint_selection.is_some() {
                                                 let (r, resp) = ui.allocate_exact_size(EguiVec2::splat(26.0), egui::Sense::click());
@@ -21211,27 +21151,10 @@ impl eframe::App for CadApp {
                                                         .desired_width(180.0),
                                                 );
                                                 ui.label(RichText::new("Alto:").size(11.0).color(dock_text));
-                                                let h_dv = ui.add(
-                                                    egui::DragValue::new(&mut self.paint_text_height_mm)
-                                                        .range(4.0..=120.0)
-                                                        .speed(1.0)
-                                                        .suffix(" mm"),
+                                                ui.add(
+                                                    crate::numeric::drag(&mut self.paint_text_height_mm, 4.0..=120.0, 1., |d| d.speed(1.0)
+                                                        .suffix(" mm")),
                                                 );
-                                                if h_dv.hovered() {
-                                                    let sy = ui.input(|i| {
-                                                        if i.smooth_scroll_delta.y.abs() > 0.1 {
-                                                            i.smooth_scroll_delta.y
-                                                        } else {
-                                                            i.raw_scroll_delta.y
-                                                        }
-                                                    });
-                                                    if sy.abs() > 0.5 {
-                                                        self.paint_text_height_mm = (self.paint_text_height_mm
-                                                            + if sy > 0.0 { 1.0 } else { -1.0 })
-                                                        .clamp(4.0, 120.0);
-                                                        ui.ctx().request_repaint();
-                                                    }
-                                                }
                                                 ui.label(
                                                     RichText::new("Clic en cualquier zona del lienzo (incluso fuera del troquel); usa Mover para escalar/girar/borrar.")
                                                         .size(10.5)
@@ -21496,7 +21419,7 @@ impl eframe::App for CadApp {
                                                     .strong()
                                                     .color(if enabled { col } else { h_muted }),
                                             );
-                                            let out = ui.add_enabled_ui(enabled, |ui| {
+                                            let mut out = ui.add_enabled_ui(enabled, |ui| {
                                                 egui::TextEdit::singleline(buf)
                                                     .id(id)
                                                     .desired_width(if compact_dims { 42.0 } else { 54.0 })
@@ -21504,6 +21427,9 @@ impl eframe::App for CadApp {
                                                     .hint_text("—")
                                                     .show(ui)
                                             }).inner;
+                                            if enabled && crate::numeric::text(&mut out, buf, 5.0..=50000.0, 1.0) {
+                                                trigger_param_apply = true;
+                                            }
                                             let resp = out.response;
                                             if enabled {
                                                 let wants_select_all = target_focus == Some(id) || resp.gained_focus();
@@ -21528,23 +21454,6 @@ impl eframe::App for CadApp {
                                                     && ui.input(|i| i.key_pressed(Key::Enter))
                                                 {
                                                     trigger_param_apply = true;
-                                                }
-                                                // Mouse-wheel smooth adjustment when hovering field
-                                                if resp.hovered() {
-                                                    let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
-                                                    if scroll_y.abs() > 1.0 {
-                                                        let step = if ui.input(|i| i.modifiers.shift) {
-                                                            5.0
-                                                        } else {
-                                                            1.0
-                                                        };
-                                                        if let Some(cur) = Self::parse_param_mm(buf) {
-                                                            let next = (cur + if scroll_y > 0.0 { step } else { -step })
-                                                                .max(5.0);
-                                                            *buf = Self::format_param_mm(next);
-                                                            trigger_param_apply = true;
-                                                        }
-                                                    }
                                                 }
                                             }
                                             resp
@@ -22887,9 +22796,7 @@ impl CadApp {
                         });
                         if ui
                             .add(
-                                egui::Slider::new(&mut params.radius, limits.radius.0..=limits.radius.1)
-                                    .step_by(0.5)
-                                    .text("Radio (mm)"),
+                                crate::numeric::measure(&mut params.radius, limits.radius.0..=limits.radius.1, 0.5, "Radio (mm)"),
                             )
                             .changed()
                         {
@@ -22898,12 +22805,7 @@ impl CadApp {
                         if params.count >= 2
                             && ui
                                 .add(
-                                    egui::Slider::new(
-                                        &mut params.distance,
-                                        limits.distance.0..=limits.distance.1,
-                                    )
-                                    .step_by(0.5)
-                                    .text("Distancia (mm)"),
+                                    crate::numeric::measure(&mut params.distance, limits.distance.0..=limits.distance.1, 0.5, "Distancia (mm)"),
                                 )
                                 .changed()
                         {
@@ -22914,9 +22816,7 @@ impl CadApp {
                     PartKind::TabLock => {
                         if ui
                             .add(
-                                egui::Slider::new(&mut params.length, limits.length.0..=limits.length.1)
-                                    .step_by(0.5)
-                                    .text("Ancho (mm)"),
+                                crate::numeric::measure(&mut params.length, limits.length.0..=limits.length.1, 0.5, "Ancho (mm)"),
                             )
                             .changed()
                         {
@@ -22924,9 +22824,7 @@ impl CadApp {
                         }
                         if ui
                             .add(
-                                egui::Slider::new(&mut params.depth, limits.depth.0..=limits.depth.1)
-                                    .step_by(0.5)
-                                    .text("Fondo (mm)"),
+                                crate::numeric::measure(&mut params.depth, limits.depth.0..=limits.depth.1, 0.5, "Fondo (mm)"),
                             )
                             .changed()
                         {
@@ -22948,9 +22846,7 @@ impl CadApp {
                         });
                         if ui
                             .add(
-                                egui::Slider::new(&mut params.length, limits.length.0..=limits.length.1)
-                                    .step_by(0.5)
-                                    .text("Largo (mm)"),
+                                crate::numeric::measure(&mut params.length, limits.length.0..=limits.length.1, 0.5, "Largo (mm)"),
                             )
                             .changed()
                         {
@@ -22958,9 +22854,7 @@ impl CadApp {
                         }
                         if ui
                             .add(
-                                egui::Slider::new(&mut params.width, limits.width.0..=limits.width.1)
-                                    .step_by(0.5)
-                                    .text("Ancho (mm)"),
+                                crate::numeric::measure(&mut params.width, limits.width.0..=limits.width.1, 0.5, "Ancho (mm)"),
                             )
                             .changed()
                         {
@@ -22968,9 +22862,7 @@ impl CadApp {
                         }
                         if ui
                             .add(
-                                egui::Slider::new(&mut params.radius, limits.radius.0..=limits.radius.1)
-                                    .step_by(0.5)
-                                    .text("Radio (mm)"),
+                                crate::numeric::measure(&mut params.radius, limits.radius.0..=limits.radius.1, 0.5, "Radio (mm)"),
                             )
                             .changed()
                         {
@@ -22979,12 +22871,7 @@ impl CadApp {
                         if limits.offset_x.1 > limits.offset_x.0
                             && ui
                                 .add(
-                                    egui::Slider::new(
-                                        &mut params.offset_x,
-                                        limits.offset_x.0..=limits.offset_x.1,
-                                    )
-                                    .step_by(0.5)
-                                    .text("Posición X (mm)"),
+                                    crate::numeric::measure(&mut params.offset_x, limits.offset_x.0..=limits.offset_x.1, 0.5, "Posición X (mm)"),
                                 )
                                 .changed()
                         {
@@ -22993,12 +22880,7 @@ impl CadApp {
                         if limits.offset_y.1 > limits.offset_y.0
                             && ui
                                 .add(
-                                    egui::Slider::new(
-                                        &mut params.offset_y,
-                                        limits.offset_y.0..=limits.offset_y.1,
-                                    )
-                                    .step_by(0.5)
-                                    .text("Posición Y (mm)"),
+                                    crate::numeric::measure(&mut params.offset_y, limits.offset_y.0..=limits.offset_y.1, 0.5, "Posición Y (mm)"),
                                 )
                                 .changed()
                         {
@@ -23018,9 +22900,7 @@ impl CadApp {
                         });
                         if ui
                             .add(
-                                egui::Slider::new(&mut params.length, limits.length.0..=limits.length.1)
-                                    .step_by(0.5)
-                                    .text("Largo (mm)"),
+                                crate::numeric::measure(&mut params.length, limits.length.0..=limits.length.1, 0.5, "Largo (mm)"),
                             )
                             .changed()
                         {
@@ -23029,12 +22909,7 @@ impl CadApp {
                         if params.count >= 2
                             && ui
                                 .add(
-                                    egui::Slider::new(
-                                        &mut params.distance,
-                                        limits.distance.0..=limits.distance.1,
-                                    )
-                                    .step_by(0.5)
-                                    .text("Distancia (mm)"),
+                                    crate::numeric::measure(&mut params.distance, limits.distance.0..=limits.distance.1, 0.5, "Distancia (mm)"),
                                 )
                                 .changed()
                         {
@@ -23042,9 +22917,7 @@ impl CadApp {
                         }
                         if ui
                             .add(
-                                egui::Slider::new(&mut params.radius, limits.radius.0..=limits.radius.1)
-                                    .step_by(0.5)
-                                    .text("Radio (mm)"),
+                                crate::numeric::measure(&mut params.radius, limits.radius.0..=limits.radius.1, 0.5, "Radio (mm)"),
                             )
                             .changed()
                         {
@@ -23052,9 +22925,7 @@ impl CadApp {
                         }
                         if ui
                             .add(
-                                egui::Slider::new(&mut params.depth, limits.depth.0..=limits.depth.1)
-                                    .step_by(0.5)
-                                    .text("Saliente (mm)"),
+                                crate::numeric::measure(&mut params.depth, limits.depth.0..=limits.depth.1, 0.5, "Saliente (mm)"),
                             )
                             .changed()
                         {
@@ -23070,11 +22941,9 @@ impl CadApp {
                         } else {
                             "Cuatro solapas pequeñas, arriba y abajo"
                         });
-                        changed |= ui.add(egui::Slider::new(&mut params.size, limits.size.0..=limits.size.1)
-                            .step_by(0.1).suffix(" mm").text(label)).changed();
+                        changed |= ui.add(crate::numeric::slider(&mut params.size, limits.size.0..=limits.size.1, 0.1, |s| s.step_by(0.1).suffix(" mm").text(label))).changed();
                         if setbacks {
-                            changed |= ui.add(egui::Slider::new(&mut params.clearance, limits.clearance.0..=limits.clearance.1)
-                                .step_by(0.1).suffix(" mm").text("Recorte por extremo")).changed();
+                            changed |= ui.add(crate::numeric::slider(&mut params.clearance, limits.clearance.0..=limits.clearance.1, 0.1, |s| s.step_by(0.1).suffix(" mm").text("Recorte por extremo"))).changed();
                         }
                     }
                     PartKind::DoubleFlaps => {
@@ -23089,12 +22958,7 @@ impl CadApp {
                         ui.add_enabled_ui(params.count != 3, |ui| {
                             if ui
                                 .add(
-                                    egui::Slider::new(
-                                        &mut params.clearance,
-                                        limits.clearance.0..=limits.clearance.1,
-                                    )
-                                    .step_by(0.5)
-                                    .text("Holgura (mm)"),
+                                    crate::numeric::measure(&mut params.clearance, limits.clearance.0..=limits.clearance.1, 0.5, "Holgura (mm)"),
                                 )
                                 .changed()
                             {
@@ -23125,9 +22989,7 @@ impl CadApp {
                         });
                         if ui
                             .add(
-                                egui::Slider::new(&mut params.length, limits.length.0..=limits.length.1)
-                                    .step_by(0.5)
-                                    .text("Ancho (mm)"),
+                                crate::numeric::measure(&mut params.length, limits.length.0..=limits.length.1, 0.5, "Ancho (mm)"),
                             )
                             .changed()
                         {
@@ -23135,9 +22997,7 @@ impl CadApp {
                         }
                         if ui
                             .add(
-                                egui::Slider::new(&mut params.width, limits.width.0..=limits.width.1)
-                                    .step_by(0.5)
-                                    .text("Alto (mm)"),
+                                crate::numeric::measure(&mut params.width, limits.width.0..=limits.width.1, 0.5, "Alto (mm)"),
                             )
                             .changed()
                         {
@@ -23145,9 +23005,7 @@ impl CadApp {
                         }
                         if ui
                             .add(
-                                egui::Slider::new(&mut params.radius, limits.radius.0..=limits.radius.1)
-                                    .step_by(0.5)
-                                    .text("Radio (mm)"),
+                                crate::numeric::measure(&mut params.radius, limits.radius.0..=limits.radius.1, 0.5, "Radio (mm)"),
                             )
                             .changed()
                         {
@@ -23156,12 +23014,7 @@ impl CadApp {
                         if params.count >= 2
                             && ui
                                 .add(
-                                    egui::Slider::new(
-                                        &mut params.distance,
-                                        limits.distance.0..=limits.distance.1,
-                                    )
-                                    .step_by(0.5)
-                                    .text("Distancia (mm)"),
+                                    crate::numeric::measure(&mut params.distance, limits.distance.0..=limits.distance.1, 0.5, "Distancia (mm)"),
                                 )
                                 .changed()
                         {
@@ -23170,12 +23023,7 @@ impl CadApp {
                         if limits.offset_x.1 > limits.offset_x.0
                             && ui
                                 .add(
-                                    egui::Slider::new(
-                                        &mut params.offset_x,
-                                        limits.offset_x.0..=limits.offset_x.1,
-                                    )
-                                    .step_by(0.5)
-                                    .text("Posición X (mm)"),
+                                    crate::numeric::measure(&mut params.offset_x, limits.offset_x.0..=limits.offset_x.1, 0.5, "Posición X (mm)"),
                                 )
                                 .changed()
                         {
@@ -23184,12 +23032,7 @@ impl CadApp {
                         if limits.offset_y.1 > limits.offset_y.0
                             && ui
                                 .add(
-                                    egui::Slider::new(
-                                        &mut params.offset_y,
-                                        limits.offset_y.0..=limits.offset_y.1,
-                                    )
-                                    .step_by(0.5)
-                                    .text("Posición Y (mm)"),
+                                    crate::numeric::measure(&mut params.offset_y, limits.offset_y.0..=limits.offset_y.1, 0.5, "Posición Y (mm)"),
                                 )
                                 .changed()
                         {
@@ -23200,9 +23043,7 @@ impl CadApp {
                     PartKind::Chamfer => {
                         if ui
                             .add(
-                                egui::Slider::new(&mut params.angle, limits.angle.0..=limits.angle.1)
-                                    .step_by(1.0)
-                                    .text("Ángulo (°)"),
+                                crate::numeric::measure(&mut params.angle, limits.angle.0..=limits.angle.1, 1.0, "Ángulo (°)"),
                             )
                             .changed()
                         {
@@ -23210,9 +23051,7 @@ impl CadApp {
                         }
                         if ui
                             .add(
-                                egui::Slider::new(&mut params.size, limits.size.0..=limits.size.1)
-                                    .step_by(0.5)
-                                    .text("Tamaño (mm)"),
+                                crate::numeric::measure(&mut params.size, limits.size.0..=limits.size.1, 0.5, "Tamaño (mm)"),
                             )
                             .changed()
                         {
@@ -23249,8 +23088,7 @@ impl CadApp {
                             (&mut params.depth, limits.depth, "Margen"),
                             (&mut params.offset_y, (-max_offset, max_offset), "Posición"),
                         ] {
-                            changed |= ui.add(egui::Slider::new(value, range.0..=range.1)
-                                .step_by(0.1).suffix(" mm").text(label)).changed();
+                            changed |= ui.add(crate::numeric::slider(value, range.0..=range.1, 0.1, |s| s.step_by(0.1).suffix(" mm").text(label))).changed();
                         }
                         ui.horizontal(|ui| {
                             changed |= ui.checkbox(&mut params.strip_notch, "Entrada en V").changed();

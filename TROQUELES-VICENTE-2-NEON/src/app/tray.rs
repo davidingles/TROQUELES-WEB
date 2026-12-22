@@ -171,11 +171,9 @@ fn field(ui: &mut egui::Ui, label: &str, value: &mut f64, min: f64, max: f64) {
         ui.label(RichText::new(label).size(14.));
         ui.add_sized(
             [116., 32.],
-            egui::DragValue::new(value)
-                .speed(0.1)
-                .range(min..=max)
-                .suffix(" mm")
-                .max_decimals(2),
+            crate::numeric::drag(value, min..=max, 0.1, |d| {
+                d.speed(0.1).suffix(" mm").max_decimals(2)
+            }),
         );
     });
 }

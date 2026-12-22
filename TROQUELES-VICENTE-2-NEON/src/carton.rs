@@ -1085,29 +1085,36 @@ impl Fields {
                     )));
                 out.state.store(ui.ctx(), id);
             }
-            let mut err_msg = None;
+            let mut invalid = false;
             if out.response.changed() || out.response.has_focus() || out.response.lost_focus() {
-                if let Some(n) = buffer
-                    .trim()
-                    .replace(',', ".")
-                    .parse::<f64>()
-                    .ok()
+                if let Some(n) = buffer.trim().replace(',', ".").parse::<f64>().ok()
                     .filter(|n| n.is_finite() && (min..=max).contains(n))
                 {
                     *value = n;
                 } else {
-                    self.invalid = true;
-                    err_msg = Some(format!("{min} – {max:.2} mm"));
+                    invalid = true;
                 }
             }
-            let err_h = ui.text_style_height(&egui::TextStyle::Body);
-            if let Some(msg) = err_msg {
-                ui.add_sized(
-                    [136., err_h],
-                    egui::Label::new(egui::RichText::new(msg).color(RED)),
-                );
-            } else {
-                ui.allocate_space(vec2(136., err_h));
+
+            let step = if max - min > 200. { 1. } else { 0.1 };
+            let wheel = crate::numeric::field(&mut out.response, value, min..=max, step);
+            ui.spacing_mut().slider_width = 132.;
+            ui.spacing_mut().slider_rail_height = 6.;
+            ui.visuals_mut().widgets.inactive.bg_fill = Color32::from_rgb(79, 103, 133);
+            ui.visuals_mut().selection.bg_fill = Color32::from_rgb(14, 155, 201);
+            let slider = ui.add_enabled(max > min, crate::numeric::slider(value, min..=max, step, |s| {
+                s.show_value(false)
+                    .trailing_fill(true)
+                    .logarithmic(min > 0. && max / min >= 100.)
+                    .clamping(egui::SliderClamping::Edits)
+                    .max_decimals(2)
+            }));
+            if wheel || slider.changed() {
+                *buffer = format!("{value:.2}");
+                ui.ctx().request_repaint();
+            } else if invalid {
+                self.invalid = true;
+                ui.colored_label(RED, format!("{min} – {max:.2} mm"));
             }
         });
         *value != before
@@ -2236,6 +2243,50 @@ mod tests {
         let mut graph = PlanarGraph::default();
         graph.ensure_updated(&doc, None);
         assert_eq!(graph.solid_face_count(), 15);
+    }
+
+    #[test]
+    fn wheel_and_slider_keep_the_carton_fields_in_sync() {
+        use egui::{Event,Modifiers,MouseWheelUnit,PointerButton};
+        let ctx = egui::Context::default();
+        let mut wizard=Wizard::default();
+        wizard.start();
+        wizard.step=Step::Lengueta;
+        wizard.carton.latch=true;
+        let run=|wizard:&mut Wizard,events| {
+            let mut raw=egui::RawInput{
+                screen_rect:Some(Rect::from_min_size(pos2(0.,0.),vec2(1600.,1000.))),
+                events,..Default::default()
+            };
+            crate::numeric::route(&ctx,&mut raw);
+            let _=ctx.run(raw, |ctx| {wizard.show(ctx);});
+            assert_eq!(ctx.input(|i|i.smooth_scroll_delta.y),0.);
+        };
+        for _ in 0..3 {run(&mut wizard,vec![]);}
+        let id=wizard.fields.ids[1];
+        let input=ctx.read_response(id).unwrap().rect;
+        let turn=|p,delta| vec![Event::PointerMoved(p),Event::MouseWheel{
+            unit:MouseWheelUnit::Line,delta:vec2(0.,delta),modifiers:Modifiers::NONE}];
+        run(&mut wizard,turn(input.center(),1.));
+        assert_eq!(wizard.carton.tongue_radius,12.1);
+        assert_eq!(wizard.fields.text[&id],"12.10");
+        assert_eq!(wizard.carton.tongue,18.);
+        let rail=input.center_bottom()+vec2(0.,12.);
+        run(&mut wizard,turn(rail,-1.));
+        assert_eq!(wizard.carton.tongue_radius,12.);
+        let click=|pos,pressed| Event::PointerButton{pos,button:PointerButton::Primary,pressed,modifiers:Modifiers::NONE};
+        run(&mut wizard,vec![Event::PointerMoved(rail),click(rail,true)]);
+        let left=rail-vec2(48.,0.);
+        run(&mut wizard,vec![Event::PointerMoved(left)]);
+        run(&mut wizard,vec![click(left,false)]);
+        assert!(wizard.carton.tongue_radius<5.);
+        assert_eq!(wizard.fields.text[&id],format!("{:.2}",wizard.carton.tongue_radius));
+        wizard.step=Step::Medidas;
+        for _ in 0..2 {run(&mut wizard,vec![]);}
+        let p=ctx.read_response(wizard.fields.ids[0]).unwrap().rect.center();
+        run(&mut wizard,turn(p,-1.));
+        run(&mut wizard,vec![]);
+        assert_eq!(wizard.carton.faces,[119.,60.,119.,60.]);
     }
 
     #[test]

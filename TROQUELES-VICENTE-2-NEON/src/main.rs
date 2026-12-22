@@ -10,6 +10,7 @@ mod illustrator;
 mod io_cad;
 mod library;
 mod model;
+mod numeric;
 mod palletize;
 mod parametric;
 mod parts;

@@ -255,9 +255,8 @@ impl CadApp {
                 }
                 if choice.pages > 1 {
                     ui.add(
-                        egui::Slider::new(&mut choice.page, 0..=choice.pages - 1)
-                            .custom_formatter(|n, _| format!("{}", n as usize + 1))
-                            .text(if pdf { "Página" } else { "Mesa de trabajo" }),
+                        crate::numeric::slider(&mut choice.page, 0..=choice.pages - 1, 1., |s| s.custom_formatter(|n, _| format!("{}", n as usize + 1))
+                            .text(if pdf { "Página" } else { "Mesa de trabajo" })),
                     );
                 }
                 ui.label("Elige la capa que contiene solo el troquel.");

@@ -2330,7 +2330,7 @@ pub fn show_3d_viewport(
                 );
                 let mut depth_pct = (studio.crease_depth * 100.0).clamp(0.0, 92.0);
                 let r = ui
-                    .add(egui::Slider::new(&mut depth_pct, 0.0..=92.0).show_value(false))
+                    .add(crate::numeric::slider(&mut depth_pct, 0.0..=92.0, 1., |s| s.show_value(false)))
                     .on_hover_text("Profundidad con la que se hunden las líneas de hendido en el cartón 3D");
                 if r.changed() {
                     studio.crease_depth = (depth_pct / 100.0).clamp(0.0, 0.92);
@@ -2351,7 +2351,7 @@ pub fn show_3d_viewport(
                 );
                 let mut w_scale = studio.crease_width_scale.clamp(0.25, 3.0);
                 let r = ui
-                    .add(egui::Slider::new(&mut w_scale, 0.25..=3.0).show_value(false))
+                    .add(crate::numeric::slider(&mut w_scale, 0.25..=3.0, 0.05, |s| s.show_value(false)))
                     .on_hover_text("Amplitud / anchura del surco chafado del hendido en 3D");
                 if r.changed() {
                     studio.crease_width_scale = w_scale.clamp(0.25, 3.0);
@@ -2372,7 +2372,7 @@ pub fn show_3d_viewport(
                 );
                 let mut int_pct = (studio.light_intensity * 100.0).clamp(40.0, 200.0);
                 let r = ui
-                    .add(egui::Slider::new(&mut int_pct, 40.0..=200.0).show_value(false))
+                    .add(crate::numeric::slider(&mut int_pct, 40.0..=200.0, 1., |s| s.show_value(false)))
                     .on_hover_text("Intensidad / potencia de la iluminación de estudio (Foto-realismo y render JPG)");
                 if r.changed() {
                     studio.light_intensity = (int_pct / 100.0).clamp(0.4, 2.0);
@@ -2392,7 +2392,7 @@ pub fn show_3d_viewport(
                 );
                 let mut sharp_pct = (studio.light_sharpness * 100.0).clamp(0.0, 100.0);
                 let r = ui
-                    .add(egui::Slider::new(&mut sharp_pct, 0.0..=100.0).show_value(false))
+                    .add(crate::numeric::slider(&mut sharp_pct, 0.0..=100.0, 1., |s| s.show_value(false)))
                     .on_hover_text("0% = iluminación envolvente difusa · 100% = luz direccional fuerte con alto contraste");
                 if r.changed() {
                     studio.light_sharpness = (sharp_pct / 100.0).clamp(0.0, 1.0);
@@ -2412,7 +2412,7 @@ pub fn show_3d_viewport(
                 );
                 let mut soft_pct = (studio.shadow_softness * 100.0).clamp(0.0, 100.0);
                 let r = ui
-                    .add(egui::Slider::new(&mut soft_pct, 0.0..=100.0).show_value(false))
+                    .add(crate::numeric::slider(&mut soft_pct, 0.0..=100.0, 1., |s| s.show_value(false)))
                     .on_hover_text("Tamaño del foco: 0% = sombra dura y muy definida · 100% = foco grande con sombra muy blanda y difusa");
                 if r.changed() {
                     studio.shadow_softness = (soft_pct / 100.0).clamp(0.0, 1.0);
@@ -3034,10 +3034,10 @@ pub fn show_3d_viewport(
         let right_w = if narrow { 84.0 } else if wrap_step { 201.0 } else { 526.0 };
         let sl_w = (s_ui.available_width() - right_w).max(36.0);
         s_ui.spacing_mut().slider_width = sl_w;
-        let mut sl = egui::Slider::new(&mut ang_val, -180.0..=180.0).show_value(false);
-        if *fold_step_5deg {
-            sl = sl.step_by(5.0);
-        }
+        let sl = crate::numeric::slider(&mut ang_val, -180.0..=180.0, if *fold_step_5deg {5.} else {1.}, |s| {
+            let s = s.show_value(false);
+            if *fold_step_5deg {s.step_by(5.)} else {s}
+        });
         let sl_resp = s_ui
             .add(sl)
             .on_hover_text("Ángulo de rotación sobre el eje (-180° a +180°) en el fotograma actual");
@@ -3084,30 +3084,12 @@ pub fn show_3d_viewport(
         let dv_resp = s_ui
             .add_sized(
                 egui::vec2(58.0, 28.0),
-                egui::DragValue::new(&mut num_deg)
-                    .range(-180.0..=180.0)
-                    .speed(if *fold_step_5deg { 5.0 } else { 1.0 })
+                crate::numeric::drag(&mut num_deg, -180.0..=180.0, if *fold_step_5deg {5.} else {1.}, |d| d.speed(if *fold_step_5deg { 5.0 } else { 1.0 })
                     .max_decimals(1)
-                    .suffix("°"),
+                    .suffix("°")),
             )
             .on_hover_text("Escribe los grados exactos (-180° a +180°) o usa la rueda del ratón");
         result.fold_edit_started |= edit_started(&dv_resp);
-        if dv_resp.hovered() {
-            let sy = s_ui.input(|i| {
-                if i.smooth_scroll_delta.y.abs() > 0.1 {
-                    i.smooth_scroll_delta.y
-                } else {
-                    i.raw_scroll_delta.y
-                }
-            });
-            if sy.abs() > 0.5 {
-                let inc = if *fold_step_5deg { 5.0 } else { 1.0 };
-                let next = (st.current_angle_deg + if sy > 0.0 { inc } else { -inc }).clamp(-180.0, 180.0);
-                result.fold_edit_started = true;
-                result.set_active_step_signed_angle = Some(next);
-                s_ui.ctx().request_repaint();
-            }
-        }
         if dv_resp.changed() {
             result.set_active_step_signed_angle = Some(num_deg.clamp(-180.0, 180.0));
         }
@@ -3720,10 +3702,9 @@ pub fn show_3d_viewport(
         bar_ui.spacing_mut().slider_width = slider_w;
         let sl_resp = bar_ui
             .add(
-                egui::Slider::new(&mut f_val, 0.0..=max_f)
-                    .step_by(1.0)
+                crate::numeric::slider(&mut f_val, 0.0..=max_f, 1.0, |s| s.step_by(1.0)
                     .show_value(false)
-                    .trailing_fill(true),
+                    .trailing_fill(true)),
             )
             .on_hover_text("Avanza o retrocede por los fotogramas para solapar dobleces y fijar claves");
         if sl_resp.changed() || sl_resp.dragged() {
@@ -3742,12 +3723,10 @@ pub fn show_3d_viewport(
         let slider_w = (bar_ui.available_width() - right_controls_w).max(44.0);
         bar_ui.spacing_mut().slider_width = slider_w;
         let mut deg_val = (*fold_progress * 90.0).clamp(0.0, 180.0);
-        let mut slider = egui::Slider::new(&mut deg_val, 0.0..=180.0)
-            .show_value(false)
-            .trailing_fill(true);
-        if *fold_step_5deg {
-            slider = slider.step_by(5.0);
-        }
+        let slider = crate::numeric::slider(&mut deg_val, 0.0..=180.0, if *fold_step_5deg {5.} else {1.}, |s| {
+            let s = s.show_value(false).trailing_fill(true);
+            if *fold_step_5deg {s.step_by(5.)} else {s}
+        });
         let slider_resp = bar_ui.add(slider);
         if slider_resp.changed() || slider_resp.dragged() {
             *fold_animating = false;
@@ -3820,10 +3799,8 @@ pub fn show_3d_viewport(
         let dv_cur = bar_ui
             .add_sized(
                 egui::vec2(56.0, 28.0),
-                egui::DragValue::new(&mut cur_f_num)
-                    .range(0..=*total_frames)
-                    .speed(1.0)
-                    .prefix("F"),
+                crate::numeric::drag(&mut cur_f_num, 0..=*total_frames, 1., |d| d.speed(1.0)
+                    .prefix("F")),
             )
             .on_hover_text("Fotograma actual");
         if dv_cur.changed() {
@@ -3836,10 +3813,8 @@ pub fn show_3d_viewport(
         let frames_response = bar_ui
             .add_sized(
                 egui::vec2(54.0, 28.0),
-                egui::DragValue::new(&mut tot_f_num)
-                    .range(20..=600)
-                    .speed(1.0)
-                    .suffix("f"),
+                crate::numeric::drag(&mut tot_f_num, 20..=600, 1., |d| d.speed(1.0)
+                    .suffix("f")),
             )
             .on_hover_text("Duración total de la línea de tiempo en fotogramas");
         result.fold_edit_started |= edit_started(&frames_response);
@@ -3851,30 +3826,11 @@ pub fn show_3d_viewport(
         let dv_resp = bar_ui
             .add_sized(
                 egui::vec2(64.0, 28.0),
-                egui::DragValue::new(&mut manual_deg)
-                    .range(0.0..=180.0)
-                    .speed(if *fold_step_5deg { 5.0 } else { 1.0 })
+                crate::numeric::drag(&mut manual_deg, 0.0..=180.0, if *fold_step_5deg {5.} else {1.}, |d| d.speed(if *fold_step_5deg { 5.0 } else { 1.0 })
                     .max_decimals(0)
-                    .suffix("°"),
+                    .suffix("°")),
             )
             .on_hover_text("Haz clic para escribir los grados (0° – 180°) o usa la rueda del ratón");
-        if dv_resp.hovered() {
-            let sy = bar_ui.input(|i| {
-                if i.smooth_scroll_delta.y.abs() > 0.1 {
-                    i.smooth_scroll_delta.y
-                } else {
-                    i.raw_scroll_delta.y
-                }
-            });
-            if sy.abs() > 0.5 {
-                let step = if *fold_step_5deg { 5.0 } else { 1.0 };
-                let next = (manual_deg + if sy > 0.0 { step } else { -step }).clamp(0.0, 180.0);
-                *fold_animating = false;
-                *fold_progress = (next / 90.0).clamp(0.0, 2.0);
-                result.master_timeline_interacted = true;
-                bar_ui.ctx().request_repaint();
-            }
-        }
         if dv_resp.changed() {
             *fold_animating = false;
             *fold_progress = (manual_deg.clamp(0.0, 180.0) / 90.0).clamp(0.0, 2.0);

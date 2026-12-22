@@ -448,7 +448,7 @@ impl CadApp {
                 ui.add_space(2.);
                 ui.add_enabled(
                     self.dims_mode != DimsMode::Hidden,
-                    egui::Slider::new(&mut self.dims_font_size, 8.0..=22.0).show_value(false),
+                    crate::numeric::slider(&mut self.dims_font_size, 8.0..=22.0, 0.5, |s| s.show_value(false)),
                 )
                 .on_hover_text(format!("Tamaño de las cotas · {:.1}", self.dims_font_size));
             });
@@ -464,9 +464,8 @@ impl CadApp {
             }
             ui.add_enabled(
                 self.show_area_names,
-                egui::Slider::new(&mut self.area_name_size, 8.0..=24.0)
-                    .show_value(false)
-                    .max_decimals(0),
+                crate::numeric::slider(&mut self.area_name_size, 8.0..=24.0, 1., |s| s.show_value(false)
+                    .max_decimals(0)),
             )
             .on_hover_text(format!(
                 "Tamaño de los nombres · {:.0}",

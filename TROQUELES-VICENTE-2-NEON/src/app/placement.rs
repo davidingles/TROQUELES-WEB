@@ -98,7 +98,7 @@ impl CadApp {
                         ui.horizontal(|ui|{
                             for (axis,value) in ["X","Y","Z"].into_iter().zip(values) {
                                 ui.label(axis);
-                                let response=ui.add_sized([68.,22.],egui::DragValue::new(value).speed(0.5).max_decimals(3));
+                                let response=ui.add_sized([68.,22.],crate::numeric::drag(value, f64::MIN..=f64::MAX, 0.5, |d| d.speed(0.5).max_decimals(3)));
                                 start |= viewport_3d::edit_started(&response);
                             }
                         });

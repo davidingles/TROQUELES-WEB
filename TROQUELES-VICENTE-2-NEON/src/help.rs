@@ -262,7 +262,7 @@ impl Guide {
             ui.horizontal(|ui|{
                 ui.spacing_mut().slider_width=(ui.available_width()-322.).max(90.);
                 ui.strong("Plegado");
-                ui.add(egui::Slider::new(&mut self.angle,0.0..=90.0).integer().suffix("°"));
+                ui.add(crate::numeric::slider(&mut self.angle, 0.0..=90.0, 1., |s| s.integer().suffix("°")));
                 for (title,value) in [("Plano",0.),("A mitad",45.),("Montado",90.)] {
                     if ui.button(title).clicked() { self.angle=value; ui.ctx().request_repaint(); }
                 }
