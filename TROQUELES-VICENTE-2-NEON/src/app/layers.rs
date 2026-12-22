@@ -33,6 +33,15 @@ pub(super) enum Kind {
     Notes,
 }
 
+const ROWS: [Kind; 4] = [Kind::Die, Kind::Dims, Kind::Print, Kind::Notes];
+
+#[derive(Clone, Copy)]
+pub(super) struct Sweep {
+    visibility: bool,
+    target: bool,
+    last_row: usize,
+}
+
 impl Kind {
     fn label(self) -> &'static str {
         match self {
@@ -88,8 +97,8 @@ impl Layers {
 
     pub(super) fn paint_editable(self, selection: PaintSelection) -> bool {
         match selection {
-            PaintSelection::Photo => self.print.editable(),
-            PaintSelection::Item(_) => self.notes.editable(),
+            PaintSelection::Photo | PaintSelection::Print => self.print.editable(),
+            PaintSelection::Item(_) | PaintSelection::Notes => self.notes.editable(),
         }
     }
 }
@@ -339,6 +348,90 @@ impl CadApp {
         d
     }
 
+    fn select_layer(&mut self, kind: Kind) {
+        self.active_layer = Some(kind);
+        self.clear_all_selection();
+        self.paint_selection = None;
+        self.paint_transform_drag = None;
+        self.picking_base = false;
+        self.picking_support = false;
+        self.fold_pick_mode = FoldPickMode::None;
+        self.texture_marker_active = false;
+        self.editing_artwork = false;
+        self.set_tool(Tool::Select);
+        if !self.require_layer(kind) {
+            return;
+        }
+        let count = match kind {
+            Kind::Die => {
+                self.select_all();
+                for dim in &self.doc.dimensions {
+                    self.selected.remove(&dim.id);
+                }
+                self.selected
+                    .extend(self.doc.fills.iter().map(|fill| fill.id));
+                self.selected.len()
+            }
+            Kind::Dims => {
+                self.select_all_dimensions();
+                self.selected.len()
+            }
+            Kind::Print | Kind::Notes => {
+                let Some(art) = &mut self.artwork else {
+                    self.status = format!("Capa «{}» vacía.", kind.label());
+                    return;
+                };
+                let (selection, count) = if kind == Kind::Notes {
+                    (PaintSelection::Notes, art.items.len())
+                } else {
+                    let background = art.board_fill.is_some();
+                    (
+                        if background {
+                            PaintSelection::Print
+                        } else {
+                            PaintSelection::Photo
+                        },
+                        usize::from(background) + usize::from(art.photo.is_some()),
+                    )
+                };
+                if count > 0 {
+                    art.visible = true;
+                    self.set_tool(Tool::Texture);
+                    self.paint_tool = PaintTool::Move;
+                    self.texture_marker_active = true;
+                    self.texture_marker_eraser = false;
+                    self.paint_shape_start = None;
+                    self.paint_active_stroke_idx = None;
+                    self.paint_selection = Some(selection);
+                }
+                count
+            }
+        };
+        self.status = format!("Capa «{}» · Selección de {count} elementos.", kind.label());
+    }
+
+    fn extend_sweep(&mut self, row: usize) {
+        let Some(sweep) = self.layer_sweep else {
+            return;
+        };
+        // Include intermediate rows even if the pointer skipped them in one frame.
+        for &kind in &ROWS[row.min(sweep.last_row)..=row.max(sweep.last_row)] {
+            let layer = *self.layers.get_mut(kind);
+            let current = if sweep.visibility {
+                layer.hidden
+            } else {
+                layer.locked
+            };
+            if current != sweep.target {
+                self.change_layer(kind, sweep.visibility);
+            }
+        }
+        self.layer_sweep = Some(Sweep {
+            last_row: row,
+            ..sweep
+        });
+    }
+
     pub(super) fn show_layers(&mut self, ui: &mut egui::Ui) {
         let light = self.light_mode;
         let ink = if light {
@@ -363,12 +456,25 @@ impl CadApp {
         };
         ui.label(RichText::new("CAPAS").strong().size(12.0).color(ink));
         ui.add_space(2.);
-        for kind in [Kind::Die, Kind::Dims, Kind::Print, Kind::Notes] {
+        let (pressed, down, released, pos) = ui.input(|i| {
+            (
+                i.pointer.primary_pressed(),
+                i.pointer.primary_down(),
+                i.pointer.primary_released(),
+                i.pointer.interact_pos(),
+            )
+        });
+        if pressed || !(down || released) {
+            self.layer_sweep = None;
+        }
+        let mut rows = [Rect::NOTHING; 4];
+        for (row, kind) in ROWS.into_iter().enumerate() {
             let layer = *self.layers.get_mut(kind);
             let (r, _) = ui.allocate_exact_size(
                 EguiVec2::new(ui.available_width(), 27.),
                 egui::Sense::hover(),
             );
+            rows[row] = r;
             let p = ui.painter();
             let y = r.center().y;
             let x = r.left();
@@ -381,6 +487,10 @@ impl CadApp {
                     normal
                 },
             );
+            if self.active_layer == Some(kind) {
+                p.rect_filled(r, 4., kind.color().gamma_multiply(0.16));
+                p.rect_stroke(r, 4., (1., kind.color()), egui::StrokeKind::Inside);
+            }
             p.rect_filled(
                 Rect::from_center_size(Pos2::new(x + 60., y), EguiVec2::new(4., 15.)),
                 2.,
@@ -394,22 +504,35 @@ impl CadApp {
                 if layer.hidden { muted } else { ink },
             );
             let id = ui.id().with(("layer", kind.label()));
-            ui.interact(
-                Rect::from_min_max(
-                    Pos2::new(x + 55., r.top()),
-                    Pos2::new(r.right() - 28., r.bottom()),
-                ),
-                id.with("name"),
-                egui::Sense::hover(),
-            )
-            .on_hover_text(kind.detail());
+            if ui
+                .interact(
+                    Rect::from_min_max(
+                        Pos2::new(x + 55., r.top()),
+                        Pos2::new(r.right() - 28., r.bottom()),
+                    ),
+                    id.with("name"),
+                    egui::Sense::click(),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(format!(
+                    "Seleccionar «{}» · {}",
+                    kind.label(),
+                    kind.detail()
+                ))
+                .clicked()
+            {
+                self.select_layer(kind);
+                ui.ctx().request_repaint();
+            }
             for (i, cx) in [x + 14., x + 40., r.right() - 15.].into_iter().enumerate() {
                 let enabled = i != 2 || layer.editable();
                 let button = Rect::from_center_size(Pos2::new(cx, y), EguiVec2::splat(24.));
                 let resp = ui.interact(
                     button,
                     id.with(i),
-                    if enabled {
+                    if i < 2 {
+                        egui::Sense::click_and_drag()
+                    } else if enabled {
                         egui::Sense::click()
                     } else {
                         egui::Sense::hover()
@@ -501,23 +624,56 @@ impl CadApp {
                         }
                     }
                 };
-                if enabled && resp.clicked() {
-                    match i {
-                        0 | 1 => self.change_layer(kind, i == 0),
-                        _ => {
-                            let confirmed = rfd::MessageDialog::new()
-                                .set_title(format!("Vaciar «{}»",kind.label()))
-                                .set_description(format!("¿Borrar el contenido de «{}»?\n{}\nLas otras capas se conservarán.",kind.label(),kind.detail()))
-                                .set_buttons(rfd::MessageButtons::YesNo)
-                                .set_level(rfd::MessageLevel::Warning).show();
-                            if confirmed == rfd::MessageDialogResult::Yes {
-                                self.clear_layer(kind);
-                            }
-                        }
+                if i < 2
+                    && self.layer_sweep.is_none()
+                    && ((pressed && resp.is_pointer_button_down_on()) || resp.clicked())
+                {
+                    self.layer_sweep = Some(Sweep {
+                        visibility: i == 0,
+                        target: if i == 0 { !layer.hidden } else { !layer.locked },
+                        last_row: row,
+                    });
+                    self.extend_sweep(row);
+                    ui.ctx().request_repaint();
+                }
+                if i == 2 && enabled && resp.clicked() {
+                    let confirmed = rfd::MessageDialog::new()
+                        .set_title(format!("Vaciar «{}»", kind.label()))
+                        .set_description(format!(
+                            "¿Borrar el contenido de «{}»?\n{}\nLas otras capas se conservarán.",
+                            kind.label(),
+                            kind.detail()
+                        ))
+                        .set_buttons(rfd::MessageButtons::YesNo)
+                        .set_level(rfd::MessageLevel::Warning)
+                        .show();
+                    if confirmed == rfd::MessageDialogResult::Yes {
+                        self.clear_layer(kind);
                     }
                 }
-                resp.on_hover_text(format!("{tip} «{}»", kind.label()));
+                let hint = if i < 2 {
+                    " · Arrastra para aplicar a varias capas"
+                } else {
+                    ""
+                };
+                resp.on_hover_text(format!("{tip} «{}»{hint}", kind.label()));
             }
+        }
+        if let (Some(sweep), Some(pos)) = (self.layer_sweep, pos) {
+            let cx = rows[0].left() + if sweep.visibility { 14. } else { 40. };
+            if (pos.x - cx).abs() <= 13. {
+                let row = rows
+                    .iter()
+                    .position(|r| pos.y <= r.bottom())
+                    .unwrap_or(rows.len() - 1);
+                if row != sweep.last_row {
+                    self.extend_sweep(row);
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+        if !down {
+            self.layer_sweep = None;
         }
         ui.add_space(3.);
         ui.separator();

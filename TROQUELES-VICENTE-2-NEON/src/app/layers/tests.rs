@@ -128,6 +128,21 @@ fn photo_and_notes_can_be_picked_hidden_and_cleared_independently() {
         rgba: [255, 0, 0, 255],
         rotation_deg: 0.,
     });
+    app.select_layer(Kind::Print);
+    assert_eq!(app.paint_selection, Some(PaintSelection::Photo));
+    assert_eq!(app.tool, Tool::Texture);
+    let art = app.artwork.as_mut().unwrap();
+    art.items.push(art.items[0].clone());
+    app.select_layer(Kind::Notes);
+    assert!(app.selected.is_empty());
+    assert_eq!(app.paint_selection, Some(PaintSelection::Notes));
+    app.delete_selected_paint_target();
+    assert!(app.artwork.as_ref().unwrap().items.is_empty());
+    assert!(app.artwork.as_ref().unwrap().photo.is_some());
+    app.undo_artwork(&ctx);
+    let art = app.artwork.as_mut().unwrap();
+    assert_eq!(art.items.len(), 2);
+    art.items.pop();
     let pick = |app: &CadApp| {
         app.layers
             .pick_paint(app.artwork.as_ref().unwrap(), Vec2::ZERO, 0.2)
@@ -175,34 +190,70 @@ fn eye_and_lock_are_distinct_targets_in_the_left_column() {
             egui::SidePanel::left("dock")
                 .exact_width(248.)
                 .show(ctx, |ui| {
-                    let id = ui.id().with(("layer", "Troquel"));
                     app.show_layers(ui);
-                    row = Some([
-                        ctx.read_response(id.with(0usize)).unwrap().rect,
-                        ctx.read_response(id.with(1usize)).unwrap().rect,
-                    ]);
+                    row = Some(ROWS.map(|kind| {
+                        let id = ui.id().with(("layer", kind.label()));
+                        [id.with(0usize), id.with(1usize), id.with("name")]
+                            .map(|id| ctx.read_response(id).unwrap().rect.center())
+                    }));
                 });
         });
         row.unwrap()
     };
     let buttons = render(&mut app, vec![]);
-    for rect in buttons {
-        let pos = rect.center();
-        for pressed in [true, false] {
-            render(
-                &mut app,
-                vec![
-                    egui::Event::PointerMoved(pos),
-                    egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: Default::default(),
-                    },
-                ],
-            );
+    let pointer = |app: &mut CadApp, pos: Pos2, pressed: Option<bool>| {
+        let mut events = vec![egui::Event::PointerMoved(pos)];
+        if let Some(pressed) = pressed {
+            events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
         }
-    }
+        render(app, events);
+    };
+    let click = |app: &mut CadApp, pos| {
+        pointer(app, pos, Some(true));
+        pointer(app, pos, Some(false));
+    };
+    click(&mut app, buttons[0][2]);
+    assert!(app.active_layer == Some(Kind::Die));
+    assert!(app
+        .doc
+        .segments
+        .iter()
+        .all(|s| app.selected.contains(&s.id)));
+    assert!(app.doc.texts.iter().all(|s| app.selected.contains(&s.id)));
+    assert!(!app.selected.contains(&app.doc.dimensions[0].id));
+    click(&mut app, buttons[1][2]);
+    assert!(app.active_layer == Some(Kind::Dims));
+    assert_eq!(
+        app.selected,
+        app.doc.dimensions.iter().map(|d| d.id).collect()
+    );
+    click(&mut app, buttons[0][0]);
+    click(&mut app, buttons[0][1]);
     assert!(app.layers.die.hidden && app.layers.die.locked);
     assert!(app.layers.dims.editable());
+    click(&mut app, buttons[0][2]);
+    assert!(app.selected.is_empty());
+    assert!(app.layers.die.hidden && app.layers.die.locked);
+
+    for col in [0, 1] {
+        let flag = |layer: Layer| if col == 0 { layer.hidden } else { layer.locked };
+        pointer(&mut app, buttons[3][col], Some(true));
+        assert!(flag(app.layers.notes));
+        pointer(&mut app, buttons[0][col], None);
+        pointer(&mut app, buttons[2][col], None);
+        pointer(&mut app, buttons[2][col], Some(false));
+        assert!(ROWS.iter().all(|&k| flag(*app.layers.get_mut(k))));
+        pointer(&mut app, buttons[0][col], Some(true));
+        pointer(&mut app, buttons[3][col], Some(false));
+        assert!(ROWS.iter().all(|&k| !flag(*app.layers.get_mut(k))));
+        if col == 0 {
+            assert!(app.layers.die.locked && !app.layers.notes.locked);
+        }
+    }
+    assert!(app.layers == Layers::default());
 }

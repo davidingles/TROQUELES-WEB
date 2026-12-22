@@ -133,6 +133,8 @@ pub struct PhotoLayerSnapshot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaintSelection {
     Photo,
+    Print,
+    Notes,
     Item(usize),
 }
 
@@ -781,6 +783,8 @@ pub struct CadApp {
     tab_number: usize,
     tab_label: String,
     layers: Layers,
+    active_layer: Option<LayerKind>,
+    layer_sweep: Option<layers::Sweep>,
     pub doc: Document,
     pub spatial: SpatialIndex,
     pub cam: Camera2D,
@@ -1067,6 +1071,8 @@ impl Default for CadApp {
             tab_label: String::new(),
             doc: Document::new(),
             layers: Layers::default(),
+            active_layer: None,
+            layer_sweep: None,
             spatial: SpatialIndex::default(),
             cam: Camera2D::default(),
             tool: Tool::Select,
@@ -2609,6 +2615,8 @@ impl CadApp {
             let before_b = self.doc.bezier_paths.len();
             let before_d = self.doc.dimensions.len();
             let before_t = self.doc.texts.len();
+            let before_f = self.doc.fills.len();
+            self.doc.fills.retain(|f| !self.selected.contains(&f.id));
             self.doc.segments.retain(|s| !self.selected.contains(&s.id));
             self.doc.guides.retain(|g| !self.selected.contains(&g.id));
             self.doc.bezier_paths.retain(|b| !self.selected.contains(&b.id));
@@ -2618,7 +2626,8 @@ impl CadApp {
                 + (before_g - self.doc.guides.len())
                 + (before_b - self.doc.bezier_paths.len())
                 + (before_d - self.doc.dimensions.len())
-                + (before_t - self.doc.texts.len());
+                + (before_t - self.doc.texts.len())
+                + (before_f - self.doc.fills.len());
             self.selected.clear();
             self.last_f_seg = None;
             self.doc.mark_changed();
@@ -3640,6 +3649,8 @@ impl CadApp {
             self.selected_live_corners.clear();
             self.live_corner_input.clear();
             self.deselect_mode = false;
+            self.paint_selection = None;
+            self.paint_transform_drag = None;
             self.tool = Tool::Select;
             self.status = "Herramienta soltada (Seleccionar).".into();
             return;
@@ -3742,25 +3753,7 @@ impl CadApp {
         if ctx.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace))
             && !self.selected.is_empty()
         {
-            self.doc.push_undo();
-            let before_s = self.doc.segments.len();
-            let before_g = self.doc.guides.len();
-            let before_b = self.doc.bezier_paths.len();
-            let before_d = self.doc.dimensions.len();
-            let before_t = self.doc.texts.len();
-            self.doc.segments.retain(|s| !self.selected.contains(&s.id));
-            self.doc.guides.retain(|g| !self.selected.contains(&g.id));
-            self.doc.bezier_paths.retain(|b| !self.selected.contains(&b.id));
-            self.doc.dimensions.retain(|d| !self.selected.contains(&d.id));
-            self.doc.texts.retain(|t| !self.selected.contains(&t.id));
-            let removed = (before_s - self.doc.segments.len())
-                + (before_g - self.doc.guides.len())
-                + (before_b - self.doc.bezier_paths.len())
-                + (before_d - self.doc.dimensions.len())
-                + (before_t - self.doc.texts.len());
-            self.selected.clear();
-            self.doc.mark_changed();
-            self.status = format!("{removed} elemento(s) borrado(s).");
+            self.delete_selected_or_at(Vec2::ZERO, "Borrar");
             return;
         }
 
@@ -5293,6 +5286,11 @@ impl CadApp {
         for guide in &mut self.doc.guides {
             if selected.contains(&guide.id) {
                 guide.orientation = geometry::translate_guide(guide.orientation, delta.x, delta.y);
+            }
+        }
+        for fill in &mut self.doc.fills {
+            if selected.contains(&fill.id) {
+                for pt in &mut fill.polygon { *pt = *pt + delta; }
             }
         }
         for text in &mut self.doc.texts {
@@ -9582,6 +9580,8 @@ impl CadApp {
 
     fn reset_document_state(&mut self) {
         self.layers = Layers::default();
+        self.active_layer = None;
+        self.layer_sweep = None;
         self.tool = Tool::Select;
         self.texture_marker_active = false;
         self.ai = ai::Panel::default();
@@ -10494,6 +10494,16 @@ public class MapiHelper {{\n\
         self.push_artwork_undo();
         if let Some(art) = &mut self.artwork {
             match sel {
+                PaintSelection::Print => {
+                    art.photo = None;
+                    art.board_fill = None;
+                    self.ai = ai::Panel::default();
+                    self.status = "Arte Final eliminado (Ctrl+Z para deshacer).".into();
+                }
+                PaintSelection::Notes => {
+                    art.items.clear();
+                    self.status = "Apuntes eliminados (Ctrl+Z para deshacer).".into();
+                }
                 PaintSelection::Photo => {
                     art.photo = None;
                     self.status = "Imagen eliminada de la textura (Ctrl+Z para deshacer).".into();
@@ -19730,6 +19740,8 @@ impl eframe::App for CadApp {
                     // Validate paint_selection bounds
                     if let Some(sel) = self.paint_selection {
                         let valid = match (sel, &self.artwork) {
+                            (PaintSelection::Notes, Some(art)) => !art.items.is_empty(),
+                            (PaintSelection::Print, Some(art)) => art.board_fill.is_some() || art.photo.is_some(),
                             (PaintSelection::Photo, Some(art)) => art.photo.is_some(),
                             (PaintSelection::Item(idx), Some(art)) => idx < art.items.len(),
                             _ => false,
@@ -19746,7 +19758,8 @@ impl eframe::App for CadApp {
                                 // Helper to extract transform box of a PaintSelection
                                 let get_sel_box = |art: &ArtworkOverlay, sel: PaintSelection, zoom: f64| -> Option<([Vec2; 4], [Vec2; 4], Vec2, Vec2, f64, f64, f64)> {
                                     match sel {
-                                        PaintSelection::Photo => art.photo.as_ref().map(|ph| {
+                                        PaintSelection::Notes => None,
+                                        PaintSelection::Photo | PaintSelection::Print => art.photo.as_ref().map(|ph| {
                                             (
                                                 ph.world_corners(),
                                                 ph.world_edge_mids(),
@@ -19811,7 +19824,8 @@ impl eframe::App for CadApp {
                                                     None
                                                 };
                                                 hit_sel_inside = match sel {
-                                                    PaintSelection::Photo => art.photo.as_ref().map_or(false, |ph| ph.contains_world(w_pt)),
+                                                    PaintSelection::Notes => false,
+                                                    PaintSelection::Photo | PaintSelection::Print => art.photo.as_ref().map_or(false, |ph| ph.contains_world(w_pt)),
                                                     PaintSelection::Item(idx) => art.items.get(idx).map_or(false, |it| it.hit_test_world(w_pt, tol_mm)),
                                                 };
                                                 sel_box_cache = Some(bx);
@@ -19842,7 +19856,7 @@ impl eframe::App for CadApp {
                                                 if hit_rot || hit_corner.is_some() || hit_edge.is_some() {
                                                     let orig_item = match sel {
                                                         PaintSelection::Item(idx) => art.items.get(idx).cloned(),
-                                                        PaintSelection::Photo => None,
+                                                        PaintSelection::Photo | PaintSelection::Print | PaintSelection::Notes => None,
                                                     };
                                                     let drag_kind = if hit_rot {
                                                         let ang = (w_pt.y - center.y).atan2(w_pt.x - center.x).to_degrees();
@@ -19886,12 +19900,12 @@ impl eframe::App for CadApp {
                                                         .map(PaintSelection::Item)
                                                         .unwrap_or(sel);
                                                     let chosen_center = match chosen {
-                                                        PaintSelection::Photo => art.photo.as_ref().map(|p| p.center).unwrap_or(w_pt),
+                                                        PaintSelection::Photo | PaintSelection::Print | PaintSelection::Notes => art.photo.as_ref().map(|p| p.center).unwrap_or(w_pt),
                                                         PaintSelection::Item(i) => art.items.get(i).map(|it| it.unrotated_bounds().0).unwrap_or(w_pt),
                                                     };
                                                     let orig_item = match chosen {
                                                         PaintSelection::Item(i) => art.items.get(i).cloned(),
-                                                        PaintSelection::Photo => None,
+                                                        PaintSelection::Photo | PaintSelection::Print | PaintSelection::Notes => None,
                                                     };
                                                     self.paint_selection = Some(chosen);
                                                     self.push_artwork_undo();
@@ -19909,12 +19923,12 @@ impl eframe::App for CadApp {
                                                     self.paint_selection = picked;
                                                     if let Some(chosen) = picked {
                                                         let chosen_center = match chosen {
-                                                            PaintSelection::Photo => art.photo.as_ref().map(|p| p.center).unwrap_or(w_pt),
+                                                            PaintSelection::Photo | PaintSelection::Print | PaintSelection::Notes => art.photo.as_ref().map(|p| p.center).unwrap_or(w_pt),
                                                             PaintSelection::Item(i) => art.items.get(i).map(|it| it.unrotated_bounds().0).unwrap_or(w_pt),
                                                         };
                                                         let orig_item = match chosen {
                                                             PaintSelection::Item(i) => art.items.get(i).cloned(),
-                                                            PaintSelection::Photo => None,
+                                                            PaintSelection::Photo | PaintSelection::Print | PaintSelection::Notes => None,
                                                         };
                                                         self.push_artwork_undo();
                                                         self.paint_transform_drag = Some(PaintTransformDrag {
@@ -19928,17 +19942,20 @@ impl eframe::App for CadApp {
                                                     }
                                                 }
                                             } else {
-                                                // Nothing selected yet: pick item first, else independent photo!
-                                                let picked = self.layers.pick_paint(art, w_pt, tol_mm);
+                                                // Keep a layer selection together when dragging any of its notes.
+                                                let picked = match (self.paint_selection, self.layers.pick_paint(art, w_pt, tol_mm)) {
+                                                    (Some(PaintSelection::Notes), Some(PaintSelection::Item(_))) => Some(PaintSelection::Notes),
+                                                    (_, target) => target,
+                                                };
                                                 self.paint_selection = picked;
                                                 if let Some(chosen) = picked {
                                                     let chosen_center = match chosen {
-                                                        PaintSelection::Photo => art.photo.as_ref().map(|p| p.center).unwrap_or(w_pt),
+                                                        PaintSelection::Photo | PaintSelection::Print | PaintSelection::Notes => art.photo.as_ref().map(|p| p.center).unwrap_or(w_pt),
                                                         PaintSelection::Item(i) => art.items.get(i).map(|it| it.unrotated_bounds().0).unwrap_or(w_pt),
                                                     };
                                                     let orig_item = match chosen {
                                                         PaintSelection::Item(i) => art.items.get(i).cloned(),
-                                                        PaintSelection::Photo => None,
+                                                        PaintSelection::Photo | PaintSelection::Print | PaintSelection::Notes => None,
                                                     };
                                                     self.push_artwork_undo();
                                                     self.paint_transform_drag = Some(PaintTransformDrag {
@@ -20022,7 +20039,17 @@ impl eframe::App for CadApp {
                                         };
 
                                         match tdrag.target {
-                                            PaintSelection::Photo => {
+                                            PaintSelection::Notes => {
+                                                if let ArtworkDrag::Move { start_world, .. } = tdrag.drag {
+                                                    if let Some(Some(original)) = self.artwork_undo.last() {
+                                                        for (item, source) in art.items.iter_mut().zip(&original.items) {
+                                                            item.clone_from(source);
+                                                            item.translate(w_pt - start_world);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            PaintSelection::Photo | PaintSelection::Print => {
                                                 if let Some(ref mut ph) = art.photo {
                                                     match tdrag.drag {
                                                         ArtworkDrag::Move { start_world, orig_center } => {
@@ -20489,8 +20516,20 @@ impl eframe::App for CadApp {
                 if self.tool == Tool::Texture && !self.any_face_pick_active() {
                     if let (Some(art), Some(sel)) = (&self.artwork, self.paint_selection) {
                         if art.visible {
+                            let outline = |corners: [Vec2; 4], color| {
+                                let points = corners.map(|p| self.cam.world_to_screen(canvas_rect, p));
+                                painter.add(egui::Shape::closed_line(points.to_vec(), Stroke::new(1.5_f32, color)));
+                            };
                             match sel {
-                                PaintSelection::Photo => {
+                                PaintSelection::Notes => {
+                                    for item in &art.items {
+                                        outline(item.world_corners(), Color32::from_rgb(245,165,48));
+                                    }
+                                }
+                                PaintSelection::Photo | PaintSelection::Print => {
+                                    if sel == PaintSelection::Print && art.board_fill.is_some() {
+                                        outline(art.world_corners(), Color32::from_rgb(176,117,249));
+                                    }
                                     if let Some(ref ph) = art.photo {
                                         renderer_2d::draw_box_handles(
                                             &painter,

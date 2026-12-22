@@ -2696,7 +2696,8 @@ pub fn draw_cad_entities(
                 fill.color[2],
                 fill.color[3],
             );
-            p.add(egui::Shape::convex_polygon(pts, col, Stroke::NONE));
+            let border = if selected_ids.contains(&fill.id) { Stroke::new(1.5_f32, sel_col) } else { Stroke::NONE };
+            p.add(egui::Shape::convex_polygon(pts, col, border));
         }
     }
 
