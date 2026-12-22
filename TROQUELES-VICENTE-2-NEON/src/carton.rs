@@ -1,4 +1,6 @@
 mod layout;
+mod lock;
+use lock::FrontLock;
 use crate::model::{
     Document,
     StrokeKind::{Cut, Fold},
@@ -25,6 +27,10 @@ pub(crate) struct Carton {
     top_drop: f64,
     front_offset: f64,
     bottom_drop: f64,
+    front_lock: FrontLock,
+    // Pre-arc projects must still match their original cuts when edited.
+    #[serde(default)]
+    snap_arcs: bool,
     latch: bool,
     latch_x: f64,
     latch_y: f64,
@@ -63,6 +69,8 @@ impl Default for Carton {
             top_drop: 0.,
             front_offset: 0.,
             bottom_drop: 0.,
+            front_lock: FrontLock::default(),
+            snap_arcs: true,
             latch: false,
             latch_x: 9.,
             latch_y: 2.,
@@ -196,6 +204,15 @@ impl Panel<'_> {
         }
     }
 
+    // A circular relief from the fold intersection to the tangent point
+    // of the sloping cut. Both sides of the joint use the same centre.
+    fn root_arc(x: f64, y: f64, radius: f64) -> Vec<(f64, f64)> {
+        let mut path = vec![(0., 0.)];
+        let angle = (y-radius).atan2(x) - (radius/x.hypot(y-radius)).clamp(0.,1.).acos();
+        Self::push_arc(&mut path,0.,radius,radius,-std::f64::consts::FRAC_PI_2,angle,10);
+        path
+    }
+
     fn snap(&mut self, i: usize, d: f64, l: f64, c: &Carton) {
         use std::f64::consts::{FRAC_PI_2, PI};
         let w = self.width;
@@ -205,7 +222,8 @@ impl Panel<'_> {
         let base_tab = l * if c.second_style { 0.36 } else { 0.485 };
         let tab = (base_tab * scale).clamp(l * 0.16, (l - 6.).max(l * 0.25));
         let w_win = if c.snap_swap { c.faces[0] } else { c.faces[2] };
-        let relief_win = 1.5_f64.min(w_win * 0.05).min(reach * 0.15);
+        let root = 1.5_f64.min(d.min(l)*0.05).min(reach*0.15).min(l*0.045);
+        let relief_win = if c.snap_arcs { root } else { 1.5_f64.min(w_win * 0.05).min(reach * 0.15) };
         let notch_win = (tab + 1.5).min((w_win - 2. * relief_win - 2.).max(1.));
         // The shoulder and both side vertices share one dimension, even when
         // a short flap or a rounded foot limits the available depth.
@@ -225,7 +243,9 @@ impl Panel<'_> {
                 } else {
                     0.
                 };
-                let mut path = vec![(0., 0.), (x, mid)];
+                let start = if c.snap_arcs { Self::root_arc(x,mid,root) } else { vec![(0.,0.)] };
+                let mut path = start.clone();
+                path.push((x,mid));
                 if r > 0.05 {
                     Self::push_arc(&mut path, x + r, reach - r, r, PI, FRAC_PI_2, 6);
                     Self::push_arc(&mut path, w - x - r, reach - r, r, FRAC_PI_2, 0., 6);
@@ -234,7 +254,7 @@ impl Panel<'_> {
                     path.push((w - x, reach));
                 }
                 path.push((w - x, mid));
-                path.push((w, 0.));
+                path.extend(start.into_iter().rev().map(|(u,v)| (w-u,v)));
                 self.cut(&path);
             }
             2 => {
@@ -268,7 +288,7 @@ impl Panel<'_> {
             }
             _ => {
                 let h = side_h;
-                let relief = 1.5_f64.min(w * 0.05).min(h * 0.15);
+                let relief = if c.snap_arcs { root } else { 1.5_f64.min(w * 0.05).min(h * 0.15) };
                 let foot_x = (w * if c.second_style { 0.42 } else { 0.491 })
                     .max(relief + 2.)
                     .min(w - 2.);
@@ -286,7 +306,11 @@ impl Panel<'_> {
                     path.push((foot_x, h));
                 }
                 path.push((foot_x, shoulder));
-                path.push((w, 0.));
+                if c.snap_arcs {
+                    path.extend(Self::root_arc(w-foot_x,shoulder,root).into_iter().rev().map(|(u,v)| (w-u,v)));
+                } else {
+                    path.push((w, 0.));
+                }
                 if (i == 3) != c.snap_swap {
                     for p in &mut path {
                         p.0 = w - p.0;
@@ -355,6 +379,10 @@ impl Panel<'_> {
         let main = i % 2 == 0;
         if end == End::Open || (end == End::Tuck && main && (i == 2) != central) {
             let offset = if self.sign > 0. { c.front_shift(i) } else { 0. };
+            if end == End::Tuck && self.sign > 0. && c.front_lock.enabled {
+                self.male(c,offset);
+                return;
+            }
             if offset > 0. {
                 let bevel = offset.min(3.).min(w * 0.2);
                 self.cut(&[(0., 0.), (bevel, offset), (w - bevel, offset), (w, 0.)]);
@@ -391,6 +419,7 @@ impl Panel<'_> {
                     }
                 }
                 let mut split_y = 0.;
+                let mut inset = 0.;
                 if c.latch && self.sign > 0. {
                     let a = c.latch_x.clamp(0.5, (w * 0.35).max(0.5));
                     let depth = c.latch_y.clamp(0., (d * 0.35).max(0.));
@@ -404,7 +433,15 @@ impl Panel<'_> {
                     let ly = d + offset;
                     let bot_y = ly - depth;
 
+                    if c.front_lock.enabled && offset >= 0.1 {
+                        inset = c.lock_profile().tongue_inset;
+                    }
                     let mut left = vec![(0., ly)];
+                    if inset > 0.05 {
+                        left.push((inset,ly));
+                        self.cut(&[(0.,d),(0.,ly)]);
+                        self.cut(&[(w,d),(w,ly)]);
+                    }
                     let fold_x;
                     if r > 0.05 {
                         let cx = a - r;
@@ -467,13 +504,17 @@ impl Panel<'_> {
                     }
 
                     let right: Vec<(f64, f64)> = left.iter().map(|&(x, y)| (w - x, y)).collect();
-                    self.fold(fold_x, d, w - fold_x, d);
+                    self.lid_fold(c,fold_x,d);
                     self.cut(&left);
                     self.cut(&right);
                 } else {
-                    self.fold(0., d, w, d);
+                    self.lid_fold(c,0.,d);
                 }
-                self.tongue(0., w, d, c.tongue, c.round, c.tongue_radius, split_y);
+                if inset > 0.05 {
+                    self.tongue(inset,w-inset,d+split_y,c.tongue-split_y,c.round,c.tongue_radius,0.);
+                } else {
+                    self.tongue(0., w, d, c.tongue, c.round, c.tongue_radius, split_y);
+                }
             }
             End::Tuck => self.ear(i, central, c, (d * 0.7).min(l * 0.47)),
             End::Seal => {
@@ -1289,6 +1330,7 @@ enum Step {
     Orejas,
     Retranqueos,
     Lengueta,
+    Pestillo,
     Fondo,
     FondoPosicion,
     FondoSemiPos,
@@ -1296,7 +1338,7 @@ enum Step {
     FondoSemi,
 }
 
-const STEPS: [(Step, &str); 13] = [
+const STEPS: [(Step, &str); 14] = [
     (Step::Medidas, "Medidas"),
     (Step::Caras, "Caras"),
     (Step::Pegado, "Pegado"),
@@ -1305,6 +1347,7 @@ const STEPS: [(Step, &str); 13] = [
     (Step::Orejas, "Orejas"),
     (Step::Retranqueos, "Retranqueos"),
     (Step::Lengueta, "Lengüeta"),
+    (Step::Pestillo, "Pestillo y hembra"),
     (Step::Fondo, "Fondo"),
     (Step::FondoPosicion, "Posición fondo"),
     (Step::FondoSemiPos, "Posición fondo"),
@@ -1368,7 +1411,8 @@ impl Wizard {
         let c = layout.params;
         let width = ui.available_width();
         for (step, label) in [
-            (Step::Tapa, "Tapa y pestillo"),
+            (Step::Tapa, "Tapa y lengüeta"),
+            (Step::Pestillo, "Pestillo y hembra"),
             (Step::Fondo, "Tipos de fondo"),
             (Step::Orejas, "Orejas y retranqueos"),
         ] {
@@ -1382,9 +1426,17 @@ impl Wizard {
             } else {
                 sample.base = End::Open;
             }
+            if step == Step::Pestillo {
+                sample.top = End::Tuck;
+                sample.front_lock.enabled = true;
+            }
             if choice(ui, width, label, sample, false) {
                 self.start();
                 self.carton = c;
+                if step == Step::Pestillo {
+                    self.carton.top = End::Tuck;
+                    self.carton.front_lock.enabled = true;
+                }
                 self.editing = Some(layout);
                 self.step = step;
             }
@@ -1686,6 +1738,7 @@ impl Wizard {
                     }
                 });
             }
+            Step::Pestillo => lock::controls(ui,&mut self.fields,c),
             Step::FondoPosicion => {
                 ui.strong("Posición de la solapa inferior");
                 ui.horizontal(|ui| {
@@ -1760,6 +1813,7 @@ impl Wizard {
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
+                    ui.toggle_value(&mut c.snap_arcs, "Uniones en arco");
                     ui.toggle_value(&mut c.reinforced, "Reforzado");
                     ui.toggle_value(&mut c.round_lock, "Con radio");
                     ui.toggle_value(&mut c.angled, "Ventana angular");
@@ -1777,7 +1831,7 @@ impl Wizard {
             return false;
         }
         match step {
-            Step::Posicion => self.carton.top == End::Tuck,
+            Step::Pestillo | Step::Posicion => self.carton.top == End::Tuck,
             Step::Orejas | Step::Retranqueos | Step::Lengueta => {
                 self.carton.top == End::Tuck || self.carton.base == End::Tuck
             }
@@ -1940,7 +1994,11 @@ impl Wizard {
                     let (r, _) =
                         ui.allocate_exact_size(vec2(modal_w, preview_h), egui::Sense::hover());
                     ui.painter().rect_filled(r, 7., BG);
-                    preview_focused(ui, r, model, true, self.preview_focus());
+                    if self.step == Step::Pestillo && model.front_lock.enabled {
+                        lock::preview(ui,r,model);
+                    } else {
+                        preview_focused(ui, r, model, true, self.preview_focus());
+                    }
                     if self.step == Step::FondoSemi {
                         ui.allocate_ui_with_layout(
                             vec2(modal_w, 32.),
@@ -2477,7 +2535,7 @@ mod tests {
                 for left in [l, 2. * l + d] {
                     let mut sides = doc.segments.iter().filter(|s| s.kind == Cut && s.p1.y <= 1. && s.p2.y <= 1.
                         && s.p1.x.min(s.p2.x) >= left - 1e-6 && s.p1.x.max(s.p2.x) <= left + d + 1e-6);
-                    let diag = sides.clone().find(|s| (s.p2.y - 1.).abs() < 1e-6
+                    let diag = sides.clone().find(|s| s.p2.y > s.p1.y
                         && (s.p2.x - s.p1.x).abs() > d * 0.3).unwrap();
                     assert!((1. - diag.p1.y - shoulder).abs() < 1e-6, "{c:?}");
                     assert!(sides.all(|s| 1. - s.p1.y.min(s.p2.y) <= l * 0.5 + 1e-6), "{c:?}");
@@ -2519,7 +2577,7 @@ mod tests {
                 let inner_x_left = win_seg.p1.x.min(win_seg.p2.x);
                 let horiz_dist = inner_x_left - win_x0;
 
-                // Side flap (cara 2: Panel 1, x in 90..180): diagonal ends at the fold corner (y = 0)
+                // Side flap (cara 2: Panel 1, x in 90..180): diagonal ends tangent to the circular relief
                 // and starts at the vertex (foot_x, -step_y).
                 let diag = doc
                     .segments
@@ -2530,8 +2588,7 @@ mod tests {
                             && s.p1.x <= 180. + 1e-4
                             && s.p2.x >= 90. - 1e-4
                             && s.p2.x <= 180. + 1e-4
-                            && ((s.p1.y.abs() < 1e-4 && s.p2.y < -1.)
-                                || (s.p2.y.abs() < 1e-4 && s.p1.y < -1.))
+                            && s.p1.y < s.p2.y && s.p2.y <= 0.
                             && (s.p1.x - s.p2.x).abs() > 5.
                     })
                     .expect("side flap diagonal segment");

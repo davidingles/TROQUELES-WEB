@@ -13,9 +13,17 @@ pub(super) fn draw_active_tool(
 ) {
     let tool = app.tool;
     let (fill, text, accent) = if app.light_canvas {
-        (Color32::from_white_alpha(205), Color32::from_gray(62), darken_for_light(tool.accent()))
+        (
+            Color32::from_white_alpha(205),
+            Color32::from_gray(62),
+            darken_for_light(tool.accent()),
+        )
     } else {
-        (Color32::from_rgba_unmultiplied(19, 29, 44, 185), Color32::from_gray(199), tool.accent())
+        (
+            Color32::from_rgba_unmultiplied(19, 29, 44, 185),
+            Color32::from_gray(199),
+            tool.accent(),
+        )
     };
     let label = painter.layout_no_wrap(tool.label().into(), FontId::proportional(11.5), text);
     let mut badge = Rect::from_center_size(
@@ -28,15 +36,82 @@ pub(super) fn draw_active_tool(
         }
     }
     painter.rect_filled(badge, 6., fill);
-    painter.rect_stroke(badge, 6., Stroke::new(1.0_f32, accent.gamma_multiply(0.35)), egui::StrokeKind::Inside);
+    painter.rect_stroke(
+        badge,
+        6.,
+        Stroke::new(1.0_f32, accent.gamma_multiply(0.35)),
+        egui::StrokeKind::Inside,
+    );
     let icon = Rect::from_center_size(badge.left_center() + vec2(15., 0.), vec2(16., 16.));
     if tool == Tool::Paint && !app.stroke_color_toggle_mode {
         let [r, g, b] = app.active_rgb;
-        painter.circle(icon.center(), 6., Color32::from_rgb(r, g, b), Stroke::new(1.0_f32, text));
+        painter.circle(
+            icon.center(),
+            6.,
+            Color32::from_rgb(r, g, b),
+            Stroke::new(1.0_f32, text),
+        );
     } else {
         icons::draw_tool_icon(painter, icon, tool, accent);
     }
-    painter.galley(badge.left_center() + vec2(27., -label.size().y / 2.), label, text);
+    painter.galley(
+        badge.left_center() + vec2(27., -label.size().y / 2.),
+        label,
+        text,
+    );
+}
+
+// Use the original button response so the corner and the tool cannot both fire.
+pub(super) fn quick_dot(ui: &Ui, response: &Response, tool: Tool) -> bool {
+    let tip = match tool {
+        Tool::Zoom => "Encuadrar todo sin cambiar de herramienta",
+        Tool::Erase => "Borrar la selección sin cambiar de herramienta",
+        _ => return false,
+    };
+    let center = response.rect.right_top() + vec2(-7., 7.);
+    let over = ui
+        .input(|i| i.pointer.interact_pos())
+        .is_some_and(|p| response.rect.contains(p) && p.distance(center) <= 7.5);
+    ui.painter().circle(
+        center,
+        if over { 5.5 } else { 4.5 },
+        Color32::from_rgb(255, 54, 64),
+        Stroke::new(1.0_f32, Color32::from_rgb(74, 16, 23)),
+    );
+    if over && response.hovered() {
+        response
+            .clone()
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(tip);
+    }
+    over
+}
+
+impl CadApp {
+    pub(super) fn quick_action(&mut self, tool: Tool) {
+        match tool {
+            Tool::Zoom => {
+                self.pending_fit = true;
+                if self.view_mode != ViewMode::Mode2D {
+                    self.cam_3d.auto_fitted = false;
+                }
+            }
+            Tool::Erase => {
+                self.filter_layer_selection();
+                if self.tool == Tool::Texture && self.paint_selection.is_some() {
+                    self.delete_selected_paint_target();
+                } else if !self.selected.is_empty() {
+                    self.delete_selected_or_at(Vec2::ZERO, "Borrar");
+                    self.transform_drag = None;
+                    self.selected_live_corners.clear();
+                    self.live_corner_drag = None;
+                } else {
+                    self.status = "No hay elementos seleccionados para borrar.".into();
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 pub(super) struct ToolGrid {
@@ -198,7 +273,13 @@ impl Icon {
     }
 }
 
-fn button_with_rect(ui: &mut Ui, icon: Icon, label: &str, active: bool, width: f32) -> (bool, Rect) {
+fn button_with_rect(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    active: bool,
+    width: f32,
+) -> (bool, Rect) {
     let (rect, response) = ui.allocate_exact_size(vec2(width, 32.), Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(
@@ -398,6 +479,26 @@ impl CadApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn quick_actions_keep_tool_and_only_delete_selected() {
+        let mut app = CadApp::default();
+        app.set_tool(Tool::Line);
+        app.pending_fit = false;
+        app.quick_action(Tool::Zoom);
+        assert!(app.pending_fit);
+        assert_eq!(app.tool, Tool::Line);
+        let id = app.doc.add_text(Vec2::ZERO, "Eliminar".into(), 4., [0; 3]);
+        app.doc.add_text(Vec2::ZERO, "Conservar".into(), 4., [0; 3]);
+        app.selected.insert(id);
+        app.quick_action(Tool::Erase);
+        app.quick_action(Tool::Erase);
+        assert_eq!(app.tool, Tool::Line);
+        assert_eq!(app.doc.texts.len(), 1);
+        assert_eq!(app.doc.texts[0].content, "Conservar");
+        app.doc.undo();
+        assert_eq!(app.doc.texts.len(), 2);
+    }
+
     #[test]
     fn two_tool_rows_align_with_cards() {
         for width in [1000., 1258., 1344., 1552., 1898., 2538.] {

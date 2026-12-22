@@ -15348,7 +15348,6 @@ impl eframe::App for CadApp {
                             let key_badge = t.shortcut_key();
                             let w = button_w;
                             let (rect, resp) = next_button();
-                            let resp = resp.on_hover_text(t.shortcut_hint());
                             let hovered = resp.hovered();
                             let disp_accent = if light { darken_for_light(accent) } else { accent };
                             let bg = if is_active {
@@ -15387,8 +15386,12 @@ impl eframe::App for CadApp {
                                 let icon_rect = Rect::from_center_size(rect.center(), icon_size);
                                 icons::draw_tool_icon(p, icon_rect, t, icon_fg);
                             }
+                            let dot = toolbar::quick_dot(ui, &resp, t);
+                            if !dot { resp.clone().on_hover_text(t.shortcut_hint()); }
                             if resp.clicked() {
-                                if t == Tool::Rect {
+                                if dot {
+                                    self.quick_action(t);
+                                } else if t == Tool::Rect {
                                     match self.tool {
                                         Tool::Rect => self.set_tool(Tool::Circle),
                                         Tool::Circle => self.set_tool(Tool::Triangle),
@@ -18100,10 +18103,7 @@ impl eframe::App for CadApp {
                             );
                             ui.separator();
                             if opt_action_btn(ui, "Encuadrar todo", Color32::from_rgb(0x02, 0x84, 0xc7)) {
-                                self.pending_fit = true;
-                                if self.view_mode != ViewMode::Mode2D {
-                                    self.cam_3d.auto_fitted = false;
-                                }
+                                self.quick_action(Tool::Zoom);
                             }
                             if opt_action_btn(ui, "100%", Color32::from_rgb(0x4f, 0x46, 0xe5)) {
                                 self.cam.zoom = 2.2;
