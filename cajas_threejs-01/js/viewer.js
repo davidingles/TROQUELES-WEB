@@ -354,7 +354,7 @@ export class ModelViewer {
     this.controls.enablePan = true;
     this.controls.enableZoom = true;
     // Un dedo gira; dos dedos escalan y desplazan (comportamiento por defecto).
-    this.controls.maxPolarAngle = Math.PI * 0.5 + 0.35;
+    this.controls.maxPolarAngle = Math.PI;
     this.controls.minDistance = 0.5;
     this.controls.maxDistance = 200;
     this.controls.target.set(0, 0.8, 0);
@@ -792,6 +792,9 @@ export class ModelViewer {
       this.onAnimationUpdate?.(progress, this.isPlayingAnimation);
     }
     this.controls.update();
+    // Al mirar desde debajo, la cuadrícula y las sombras taparían la base.
+    this.ground.visible = this.camera.position.y > this.ground.position.y;
+    this.grid.visible = this.config.grid !== false && this.camera.position.y > this.grid.position.y;
     this.boneGizmo?.update();
     this.renderer.render(this.scene, this.camera);
   }

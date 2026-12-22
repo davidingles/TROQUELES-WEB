@@ -9637,6 +9637,20 @@ impl CadApp {
         self.recent_files = templates::record_recent_file(path);
     }
 
+    fn handle_project_drop(&mut self, ctx: &egui::Context) {
+        let files = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
+        match files.as_slice() {
+            [] => {}
+            [file] => match &file.path {
+                Some(path) if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json")) => {
+                    self.open_recent_file(ctx, path.clone());
+                }
+                _ => self.status = "Arrastra un proyecto .json desde el Explorador.".into(),
+            },
+            _ => self.status = "Suelta un solo proyecto .json cada vez.".into(),
+        }
+    }
+
     fn open_recent_file(&mut self, ctx: &egui::Context, path: PathBuf) {
         if !path.exists() {
             self.status = format!("El archivo reciente ya no existe: {}", path.display());
@@ -14140,6 +14154,7 @@ impl eframe::App for CadApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.poll_ai(ctx);
+        self.handle_project_drop(ctx);
         let previous_view = self.view_mode;
         let update_start = Instant::now();
         let dt_ms = (update_start - self.last_frame_time).as_secs_f32() * 1000.0;

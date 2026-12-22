@@ -1543,6 +1543,121 @@ fn triangulate_2d_earclip(poly: &[Vec2]) -> Vec<[usize; 3]> {
     out
 }
 
+// Clip in photo coordinates so a small or rotated image never smears its edge
+// pixels across the rest of the board. Reuse scratch space across triangles.
+fn clip_photo_polygon(poly: &mut Vec<Vec2>, scratch: &mut Vec<Vec2>) {
+    for distance in [(|p: Vec2| p.x) as fn(Vec2) -> f64, |p: Vec2| 1.0 - p.x, |p: Vec2| p.y, |p: Vec2| 1.0 - p.y] {
+        let Some(mut prev) = poly.last().copied() else { return };
+        scratch.clear();
+        let mut a = distance(prev);
+        for &pt in poly.iter() {
+            let b = distance(pt);
+            if (a < 0.0) != (b < 0.0) {
+                scratch.push(prev + (pt - prev) * (a / (a - b)));
+            }
+            if b >= 0.0 {
+                scratch.push(pt);
+            }
+            prev = pt;
+            a = b;
+        }
+        std::mem::swap(poly, scratch);
+    }
+}
+
+fn append_print_mesh(
+    mesh: &mut egui::Mesh,
+    planar: &PlanarGraph,
+    corners: [Vec2; 4],
+    flip_x: bool,
+    flip_y: bool,
+    color: Color32,
+    screen: impl Fn(Vec2) -> Pos2,
+) {
+    let origin = corners[0];
+    let x = corners[1] - origin;
+    let y = corners[3] - origin;
+    if x.len_sq() < 1e-12 || y.len_sq() < 1e-12 {
+        return;
+    }
+    let u = x * x.len_sq().recip();
+    let v = y * y.len_sq().recip();
+    let mut emit = |polygon: &[Vec2]| {
+        let base = mesh.vertices.len() as u32;
+        for &pt in polygon {
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: screen(origin + x * pt.x + y * pt.y),
+                uv: Pos2::new(
+                    (if flip_x { 1.0 - pt.x } else { pt.x }) as f32,
+                    (if flip_y { 1.0 - pt.y } else { pt.y }) as f32,
+                ),
+                color,
+            });
+        }
+        for i in 2..polygon.len() as u32 {
+            mesh.add_triangle(base, base + i - 1, base + i);
+        }
+    };
+    // A standalone image can still be placed before drawing a closed die.
+    if planar.faces.is_empty() {
+        emit(&[Vec2::ZERO, Vec2::new(1., 0.), Vec2::new(1., 1.), Vec2::new(0., 1.)]);
+        return;
+    }
+    let mut poly = Vec::new();
+    let mut scratch = Vec::new();
+    for tri in planar.print_triangles() {
+        let uv = tri.map(|pt| Vec2::new((pt - origin).dot(u), (pt - origin).dot(v)));
+        if uv.iter().all(|p| (0.0..=1.0).contains(&p.x) && (0.0..=1.0).contains(&p.y)) {
+            emit(&uv);
+        } else {
+            poly.clear();
+            poly.extend_from_slice(&uv);
+            clip_photo_polygon(&mut poly, &mut scratch);
+            if poly.len() >= 3 {
+                emit(&poly);
+            }
+        }
+    }
+}
+
+#[test]
+fn print_mask_clips_bleed_windows_and_rotated_photos() {
+    let mut doc = Document::default();
+    let mut graph = PlanarGraph::default();
+    let square = |r: f64| [
+        Vec2::new(-r, r), Vec2::new(r, r), Vec2::new(r, -r), Vec2::new(-r, -r),
+    ];
+    let area = |graph: &PlanarGraph, corners| {
+        let mut mesh = egui::Mesh::default();
+        append_print_mesh(&mut mesh, graph, corners, true, false, Color32::WHITE,
+            |pt| Pos2::new(pt.x as f32, pt.y as f32));
+        for vert in &mesh.vertices {
+            assert!(Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)).contains(vert.uv));
+            let expected = corners[0] + (corners[1] - corners[0]) * (1. - vert.uv.x as f64)
+                + (corners[3] - corners[0]) * vert.uv.y as f64;
+            assert!((expected - Vec2::new(vert.pos.x as f64, vert.pos.y as f64)).len() < 1e-5);
+        }
+        mesh.indices.chunks_exact(3).map(|ids| {
+            let pt = |i: usize| mesh.vertices[ids[i] as usize].pos;
+            let a = pt(1) - pt(0);
+            let b = pt(2) - pt(0);
+            (a.x * b.y - a.y * b.x).abs() * 0.5
+        }).sum::<f32>()
+    };
+    assert_eq!(area(&graph, square(10.)), 400.);
+    for (r, expected) in [(5., 100.), (1., 96.)] {
+        let pts = square(r);
+        for i in 0..4 {
+            doc.add_segment(pts[i], pts[(i + 1) % 4], StrokeKind::Cut, None, None);
+        }
+        graph.ensure_updated(&doc, None);
+        assert_eq!(area(&graph, square(10.)), expected);
+    }
+    let diamond = [Vec2::new(-4., 0.), Vec2::new(0., 4.), Vec2::new(4., 0.), Vec2::new(0., -4.)];
+    assert!((area(&graph, diamond) - 28.).abs() < 0.001);
+    assert_eq!(area(&graph, square(2.).map(|p| p + Vec2::new(20., 0.))), 0.);
+}
+
 /// Renders all artwork layers UNDERNEATH the CAD dieline vectors & labels so the dieline
 /// is ALWAYS crisp and visible on top (Foto 3):
 /// 1) Island-aware `board_fill` (`Cartón` / `Blanco`) strictly inside solid `planar.faces`
@@ -1568,22 +1683,12 @@ pub fn draw_artwork_underlay(
     if let Some(fill_rgba) = art.board_fill.filter(|_| art.show_print) {
         let fill_col = Color32::from_rgba_unmultiplied(fill_rgba[0], fill_rgba[1], fill_rgba[2], fill_rgba[3]);
         let mut fill_mesh = egui::Mesh::default();
-        for face in &planar.faces {
-            if face.is_hole || face.polygon.len() < 3 {
-                continue;
+        for tri in planar.print_triangles() {
+            let base = fill_mesh.vertices.len() as u32;
+            for &pt in tri {
+                fill_mesh.colored_vertex(cam.world_to_screen(canvas_rect, pt), fill_col);
             }
-            let (verts, tris) = crate::fold_3d::triangulate_ccw_with_holes(&face.polygon, &face.holes);
-            let spts: Vec<Pos2> = verts
-                .iter()
-                .map(|&pt| cam.world_to_screen(canvas_rect, pt))
-                .collect();
-            for [i0, i1, i2] in tris {
-                let base = fill_mesh.vertices.len() as u32;
-                fill_mesh.colored_vertex(spts[i0], fill_col);
-                fill_mesh.colored_vertex(spts[i1], fill_col);
-                fill_mesh.colored_vertex(spts[i2], fill_col);
-                fill_mesh.add_triangle(base, base + 1, base + 2);
-            }
+            fill_mesh.add_triangle(base, base + 1, base + 2);
         }
         if !fill_mesh.indices.is_empty() {
             p.add(egui::Shape::mesh(fill_mesh));
@@ -1592,15 +1697,6 @@ pub fn draw_artwork_underlay(
 
     // Layer 2: Independent movable/scalable/rotatable photo layer
     if let Some(photo) = art.photo.as_ref().filter(|_| art.show_print) {
-        let corners = photo.world_corners();
-        let sc: [Pos2; 4] = [
-            cam.world_to_screen(canvas_rect, corners[0]),
-            cam.world_to_screen(canvas_rect, corners[1]),
-            cam.world_to_screen(canvas_rect, corners[2]),
-            cam.world_to_screen(canvas_rect, corners[3]),
-        ];
-        let (u0, u1) = if photo.flip_x { (1.0_f32, 0.0_f32) } else { (0.0_f32, 1.0_f32) };
-        let (v0, v1) = if photo.flip_y { (1.0_f32, 0.0_f32) } else { (0.0_f32, 1.0_f32) };
         let alpha = (art.opacity.clamp(0.15, 1.0) * 255.0) as u8;
         let tint = if art.multiply {
             Color32::from_rgba_unmultiplied(212, 178, 134, alpha)
@@ -1608,13 +1704,11 @@ pub fn draw_artwork_underlay(
             Color32::from_rgba_unmultiplied(255, 255, 255, alpha)
         };
         let mut mesh = egui::Mesh::with_texture(photo.texture.id());
-        mesh.vertices.push(egui::epaint::Vertex { pos: sc[0], uv: Pos2::new(u0, v0), color: tint });
-        mesh.vertices.push(egui::epaint::Vertex { pos: sc[1], uv: Pos2::new(u1, v0), color: tint });
-        mesh.vertices.push(egui::epaint::Vertex { pos: sc[2], uv: Pos2::new(u1, v1), color: tint });
-        mesh.vertices.push(egui::epaint::Vertex { pos: sc[3], uv: Pos2::new(u0, v1), color: tint });
-        mesh.add_triangle(0, 1, 2);
-        mesh.add_triangle(0, 2, 3);
-        p.add(egui::Shape::mesh(mesh));
+        append_print_mesh(&mut mesh, planar, photo.world_corners(), photo.flip_x, photo.flip_y,
+            tint, |pt| cam.world_to_screen(canvas_rect, pt));
+        if !mesh.indices.is_empty() {
+            p.add(egui::Shape::mesh(mesh));
+        }
     }
 
     // Layer 3: Unbounded world-space paint items (can extend anywhere outside the dieline!)

@@ -86,6 +86,8 @@ pub struct PlanarGraph {
     pub hinges: Vec<FoldHinge>,
     pub base_face_id: Option<usize>,
     pub auto_dims: Vec<AutoDim>,
+    // Rebuilding the graph on a document edit also invalidates the print mask.
+    print_mask: std::sync::OnceLock<std::sync::Arc<[[Vec2; 3]]>>,
     pub bbox: Option<(Vec2, Vec2)>,
 }
 
@@ -111,6 +113,22 @@ impl PlanarGraph {
             return;
         }
         *self = build_planar_graph_with_options(doc, preferred_base_pt, auto_pick_base);
+    }
+
+    pub fn print_triangles(&self) -> &[[Vec2; 3]] {
+        self.print_mask.get_or_init(|| {
+            let mut mask = Vec::new();
+            for face in &self.faces {
+                if face.is_hole || face.polygon.len() < 3 {
+                    continue;
+                }
+                let (points, triangles) = crate::fold_3d::triangulate_ccw_with_holes(
+                    &face.polygon, &face.holes,
+                );
+                mask.extend(triangles.into_iter().map(|tri| tri.map(|i| points[i])));
+            }
+            mask.into()
+        })
     }
 
     pub fn solid_face_count(&self) -> usize {

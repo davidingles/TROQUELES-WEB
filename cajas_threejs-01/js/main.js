@@ -138,7 +138,7 @@ async function getViewer() {
   let timer;
   try {
     const module = await Promise.race([
-      import('./viewer.js?v=20261215-gizmo'),
+      import('./viewer.js?v=20261222-base'),
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Comprueba tu conexión e inténtalo de nuevo.')), 20000); })
     ]);
     viewer = new module.ModelViewer(canvas, CONFIG);

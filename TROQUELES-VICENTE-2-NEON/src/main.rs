@@ -38,6 +38,7 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Troqueles Vicente 2.0 — ASTRA · CAD 2D y 3D")
+            .with_drag_and_drop(true)
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([960.0, 620.0]),
         renderer: eframe::Renderer::Wgpu,

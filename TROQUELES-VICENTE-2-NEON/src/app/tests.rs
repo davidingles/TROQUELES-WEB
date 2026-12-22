@@ -1,6 +1,31 @@
 use super::*;
 use std::fs;
 
+#[test]
+fn dropped_json_opens_once_and_invalid_json_keeps_document() {
+    let ctx = egui::Context::default();
+    let mut app = CadApp::default();
+    let doc = templates::generate_b1_box(&B1Params::default());
+    let path = std::env::temp_dir().join(format!("tv2-drop-{}.tv2.JSON", std::process::id()));
+    fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let drop_file = |app: &mut CadApp| {
+        ctx.input_mut(|i| i.raw.dropped_files.push(egui::DroppedFile {
+            path: Some(path.clone()),
+            ..Default::default()
+        }));
+        app.handle_project_drop(&ctx);
+        assert!(ctx.input(|i| i.raw.dropped_files.is_empty()));
+    };
+    drop_file(&mut app);
+    assert_eq!(app.last_project_path.as_ref(), Some(&path));
+    assert_eq!(app.doc.snapshot(), doc.snapshot());
+    fs::write(&path, "{").unwrap();
+    drop_file(&mut app);
+    fs::remove_file(path).unwrap();
+    assert_eq!(app.doc.snapshot(), doc.snapshot());
+    assert!(!app.status.starts_with("Diseño abierto"));
+}
+
 fn tray_with_hinges() -> CadApp {
     let mut app = CadApp::default();
     app.view_mode = ViewMode::Split;
