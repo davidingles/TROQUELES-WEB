@@ -2201,7 +2201,7 @@ fn fs_floor(in: VertexOut) -> @location(0) vec4<f32> {
 "#;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::future::Future;
     use std::pin::Pin;
@@ -2224,15 +2224,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn gpu_photorealistic_jpeg_render_succeeds() {
+    pub(crate) fn test_renderer() -> Option<PhotoRenderer3D> {
         let instance = wgpu::Instance::default();
         let Some(adapter) = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: None,
             force_fallback_adapter: false,
         })) else {
-            return; // Headless CI without GPU adapter
+            return None; // Headless CI without GPU adapter
         };
         let (device, queue) = block_on(adapter.request_device(
             &wgpu::DeviceDescriptor {
@@ -2245,7 +2244,12 @@ mod tests {
         ))
         .expect("wgpu device");
 
-        let mut renderer = PhotoRenderer3D::new_headless(device, queue);
+        Some(PhotoRenderer3D::new_headless(device, queue))
+    }
+
+    #[test]
+    fn gpu_photorealistic_jpeg_render_succeeds() {
+        let Some(mut renderer) = test_renderer() else { return };
 
         let doc = crate::io_cad::import_svg(include_str!("../ejemplos/Bandeja-ASTRA.svg")).unwrap();
         let mut planar = crate::planar::PlanarGraph::default();

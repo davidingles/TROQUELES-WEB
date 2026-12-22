@@ -207,6 +207,17 @@ pub(super) const LESSONS: &[Lesson] = &[
             "En la ventana de Colocar 3D puedes escribir los desplazamientos en mm y los giros en grados para cada eje.",
         ], tip: "Arrastra el fondo vacío para orbitar. La posición de las piezas en la escena conserva el plano 2D." },
 
+    Lesson { page: Folding, picture: Icon(Tool::View3D), title: "Mostrar dos posiciones en un JPG",
+        steps: &[
+            "Monta el estuche y pulsa 3D y + Instancia. El original y la copia comparten el plano y la impresión.",
+            "Elige Copia y cambia su Apoyo. Con Doblado manual selecciona el hendido de la tapa y gira el control del ángulo.",
+            "Usa Alinear para separar las dos posiciones según tu vista. En Guardar 3D (.jpg) encuadra ambas.",
+        ], tip: "Elige Original o Copia antes de modificar un pliegue. Colocar 3D te permite ajustar su posición." },
+    Lesson { page: Delivery, picture: Icon(Tool::View3D), title: "Galería de renders",
+        steps: &[
+            "Orienta el frente hacia ti. Abre Galería y pulsa Generar 3 vistas para crear la frontal, la lateral y la trasera.",
+            "Selecciona una miniatura para cambiar el nombre, guardar el JPG o quitar la imagen del proyecto.",
+        ], tip: "Los JPG del render 3D también se añaden a la galería. Guarda con Ctrl+S para incluirlos en el JSON." },
     Lesson { page: Delivery, picture: Icon(Tool::Texture), title: "Abrir un AI o PDF por capas",
         steps: &[
             "Pulsa Ctrl+O y abre el archivo. Elige la mesa de trabajo o página y la capa que contiene solo el troquel. Pulsa Importar.",

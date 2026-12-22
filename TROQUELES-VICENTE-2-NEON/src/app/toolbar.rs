@@ -47,7 +47,7 @@ pub(super) struct ToolGrid {
 
 impl ToolGrid {
     const GAP: f32 = 3.;
-    const FIXED: f32 = 659.;
+    const FIXED: f32 = 745.;
     const CARDS: f32 = Self::FIXED + 4. * 66.;
 
     pub fn new(available: f32, count: usize) -> Self {
@@ -422,7 +422,7 @@ mod tests {
     fn second_row_is_clickable_next_to_cards() {
         let ctx = egui::Context::default();
         let grid = ToolGrid::new(1344., 30);
-        assert_eq!(grid.bar_width, 1344.);
+        assert_eq!(grid.bar_width, ToolGrid::CARDS + 15. * 28.);
         let mut clicked = None;
         for press in [None, Some(true), Some(false)] {
             let mut input = egui::RawInput::default();

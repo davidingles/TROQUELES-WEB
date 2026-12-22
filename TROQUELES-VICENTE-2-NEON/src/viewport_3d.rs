@@ -318,7 +318,7 @@ impl Camera3D {
                 best_fid = Some(tri.face_id);
             }
         }
-        best_fid.map(|fid| (fid, ro + rd * best_t))
+        best_fid.filter(|&fid| fid != usize::MAX).map(|fid| (fid, ro + rd * best_t))
     }
 
     fn world_per_pixel_at_depth(&self, depth_z: f64, rect: Rect) -> f64 {
@@ -1901,6 +1901,7 @@ pub fn show_3d_viewport(
             if let Some(mp) = ptr_pos.filter(|p| rect.contains(*p) && !over_numbering_panel) {
                 for t in draw_list.iter().rev() {
                     if pt_in_screen_tri(mp, t.pa, t.pb, t.pc) {
+                        if t.face_id == usize::MAX { break; }
                         drag_drop_target_face = Some(t.face_id);
                         if Some(t.face_id) != numbered_folds.base_face_id {
                             hovered_face_id = Some(t.face_id);
@@ -1927,6 +1928,7 @@ pub fn show_3d_viewport(
                 if hovered_face_id.is_none() {
                     for t in draw_list.iter().rev() {
                         if pt_in_screen_tri(mp, t.pa, t.pb, t.pc) {
+                            if t.face_id == usize::MAX { break; }
                             if picking_any {
                                 if !numbered_folds.active || Some(t.face_id) != numbered_folds.base_face_id {
                                     hovered_face_id = Some(t.face_id);
@@ -1963,6 +1965,7 @@ pub fn show_3d_viewport(
                 if let Some(cp) = click_pos {
                     for t in draw_list.iter().rev() {
                         if pt_in_screen_tri(cp, t.pa, t.pb, t.pc) {
+                            if t.face_id == usize::MAX { break; }
                             if numbered_folds.assignments.iter().any(|&(f, _)| f == t.face_id) {
                                 result.remove_numbered_fold = Some(t.face_id);
                             }
@@ -1990,6 +1993,7 @@ pub fn show_3d_viewport(
                     if !handled {
                         for t in draw_list.iter().rev() {
                             if pt_in_screen_tri(cp, t.pa, t.pb, t.pc) {
+                                if t.face_id == usize::MAX { break; }
                                 if picking_any {
                                     result.picked_face_id = Some(t.face_id);
                                     if picking_fold_axis {

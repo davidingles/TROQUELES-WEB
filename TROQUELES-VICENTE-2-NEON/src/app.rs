@@ -36,6 +36,8 @@ mod folders;
 mod placement;
 mod toolbar;
 mod tabs;
+pub(crate) mod gallery;
+pub(crate) mod instances;
 mod tray;
 mod part_options;
 pub(crate) mod layers;
@@ -913,6 +915,8 @@ pub struct CadApp {
     pub fold_redo_stack: Vec<FoldStateSnapshot>,
     pub animation_cleared: bool,
     cached_mesh_3d: FoldedMesh3D,
+    gallery: gallery::Gallery,
+    pair: Option<instances::Pair>,
     mesh_3d_key: u64,
 
     // Fase 4: Catalog Database (5 categories), Parametric B1, Piezas & Artwork Overlay
@@ -1189,6 +1193,8 @@ impl Default for CadApp {
             fold_redo_stack: Vec::new(),
             animation_cleared: true,
             cached_mesh_3d: FoldedMesh3D::default(),
+            gallery: Default::default(),
+            pair: None,
             mesh_3d_key: u64::MAX,
             show_b1_modal: false,
             carton: Default::default(),
@@ -9511,6 +9517,10 @@ impl CadApp {
         if let Some(bp) = self.preferred_base_pt {
             self.preferred_base_pt = Some(xform(bp));
         }
+        if let Some(pair) = &mut self.pair {
+            pair.transform_points(xform);
+        }
+        for pose in &mut self.placements { pose.anchor = xform(pose.anchor); }
         if let Some(sp) = self.support_face_pt {
             self.support_face_pt = Some(xform(sp));
         }
@@ -9616,6 +9626,8 @@ impl CadApp {
         self.last_smart_guides = SmartGuidesResult::default();
         self.preferred_base_pt = None;
         self.picking_base = false;
+        self.gallery = Default::default();
+        self.pair = None;
         self.reset_3d_fold_state();
         self.artwork = None;
         self.layer_undo = None;
@@ -9649,6 +9661,8 @@ impl CadApp {
                 }
                 self.restore_artwork(ctx, art);
             }
+            self.gallery.images = state.gallery;
+            self.pair = state.pair.map(instances::Pair::from);
             self.restore_fold_snapshot(state.folds);
         }
         self.clean_project = Some(self.project_signature());
@@ -9980,6 +9994,8 @@ public class MapiHelper {{\n\
                 layers: self.layers,
                 base: self.preferred_base_pt,
                 folds: self.fold_snapshot(),
+                gallery: self.gallery.images.clone(),
+                pair: self.pair.as_ref().map(|p| p.saved.clone()),
                 frames: self.fold_total_frames,
                 material: self.board_material,
                 thickness_mm: self.board_thickness_mm,
@@ -9995,6 +10011,10 @@ public class MapiHelper {{\n\
         use std::hash::{Hash, Hasher};
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         self.doc.revision.hash(&mut hash);
+        self.gallery.images.hash(&mut hash);
+        if let Some(pair) = &self.pair {
+            serde_json::to_vec(&pair.saved).ok().hash(&mut hash);
+        }
         self.layers.hash(&mut hash);
         (self.dims_mode as u8).hash(&mut hash);
         self.board_material.hash(&mut hash);
@@ -10002,7 +10022,7 @@ public class MapiHelper {{\n\
         self.fold_total_frames.hash(&mut hash);
         let mut folds = self.fold_snapshot();
         // Scrubbing the timeline is a preview, not a change to the animation.
-        folds.fold_progress = 0.0;
+        if self.pair.is_none() { folds.fold_progress = 0.0; }
         serde_json::to_vec(&(self.preferred_base_pt, folds)).ok().hash(&mut hash);
         if let Some(a) = &self.artwork {
             a.pixels.hash(&mut hash);
@@ -10021,7 +10041,8 @@ public class MapiHelper {{\n\
         if let Some(saved) = self.clean_project {
             return self.project_signature() != saved;
         }
-        self.layers != Layers::default() || !self.doc.segments.is_empty() || !self.doc.guides.is_empty()
+        self.pair.is_some() || !self.gallery.images.is_empty()
+            || self.layers != Layers::default() || !self.doc.segments.is_empty() || !self.doc.guides.is_empty()
             || !self.doc.bezier_paths.is_empty() || !self.doc.dimensions.is_empty()
             || !self.doc.texts.is_empty() || !self.doc.fills.is_empty() || self.artwork.is_some()
     }
@@ -11597,6 +11618,7 @@ public class MapiHelper {{\n\
         {
             self.push_fold_undo();
             self.support_face_pt = Some(pt);
+            if let Some(pair) = &mut self.pair { pair.realign = true; }
             self.picking_support = false;
             self.cam_3d.auto_fitted = false;
             if self.view_mode != ViewMode::Mode2D {
@@ -11639,10 +11661,8 @@ public class MapiHelper {{\n\
         }
     }
 
-    fn ensure_mesh_3d(&mut self) {
+    fn single_mesh(&self, previous: Option<u64>) -> (u64, Option<FoldedMesh3D>) {
         use std::hash::{Hash, Hasher};
-
-        self.planar.ensure_updated_with_auto_base(&self.doc, self.preferred_base_pt, true);
         let support_root = self.effective_support_face_id();
         let fold_order_ids = self.resolve_face_pts(&self.fold_order_pts);
         let numbered_steps = self.effective_numbered_steps(support_root);
@@ -11724,7 +11744,7 @@ public class MapiHelper {{\n\
         }
         let key = hasher.finish();
 
-        if self.mesh_3d_key != key {
+        if previous != Some(key) {
             let kf_specs: Vec<fold_3d::FoldKeyframeTrack<'_>> = resolved_kfs
                 .iter()
                 .map(|(fid, kfs)| fold_3d::FoldKeyframeTrack {
@@ -11732,7 +11752,7 @@ public class MapiHelper {{\n\
                     keyframes: kfs.as_slice(),
                 })
                 .collect();
-            self.cached_mesh_3d = fold_3d::build_placed_mesh(
+            let mesh = fold_3d::build_placed_mesh(
                 &self.planar,
                 self.fold_progress,
                 self.board_thickness_mm,
@@ -11753,7 +11773,9 @@ public class MapiHelper {{\n\
                 },
                 &self.placements,
             );
-            self.mesh_3d_key = key;
+            (key, Some(mesh))
+        } else {
+            (key, None)
         }
     }
 
@@ -12100,6 +12122,32 @@ public class MapiHelper {{\n\
                 .into();
     }
 
+    fn render_scene_jpg(&mut self, scene: Option<(&Camera3D, &FoldedMesh3D, u64)>,
+        crop: Option<([f32; 4], [f32; 2])>, export_w: u32, export_h: u32,
+    ) -> Result<(Vec<u8>, u32, u32), String> {
+        let (cam, mesh, mesh_key) = scene.unwrap_or((&self.cam_3d, &self.cached_mesh_3d, self.mesh_3d_key));
+        let Some(renderer) = self.photo_renderer_3d.as_mut() else {
+            return Err("Renderizador GPU WGPU no disponible para exportar JPG.".into());
+        };
+        let art_ref = Self::build_photo_artwork_ref(self.artwork.as_ref());
+        let params = PhotoRenderParams {
+            cam, mesh, mesh_key,
+            material: self.board_material,
+            thickness_mm: self.board_thickness_mm,
+            light_studio: self.light_canvas,
+            light_intensity: self.studio_3d.light_intensity,
+            light_sharpness: self.studio_3d.light_sharpness,
+            shadow_softness: self.studio_3d.shadow_softness,
+            artwork: art_ref,
+            hovered_face_id: None,
+            active_face_id: None,
+            is_export: true,
+            crop_uv: crop.map(|(uv, _)| uv),
+            crop_viewport_size: crop.map(|(_, sz)| sz),
+        };
+        renderer.render_jpeg_bytes(&params, export_w, export_h, 95)
+    }
+
     fn action_export_jpg_3d(&mut self, crop: Option<([f32; 4], [f32; 2])>) {
         self.planar
             .ensure_updated_with_auto_base(&self.doc, self.preferred_base_pt, true);
@@ -12143,29 +12191,7 @@ public class MapiHelper {{\n\
             (((2400.0 * aspect).round() as u32).clamp(256, 2400), 2400u32)
         };
 
-        let Some(renderer) = self.photo_renderer_3d.as_mut() else {
-            self.status = "Renderizador GPU WGPU no disponible para exportar JPG.".into();
-            return;
-        };
-        let art_ref = Self::build_photo_artwork_ref(self.artwork.as_ref());
-        let params = PhotoRenderParams {
-            cam: &self.cam_3d,
-            mesh: &self.cached_mesh_3d,
-            mesh_key: self.mesh_3d_key,
-            material: self.board_material,
-            thickness_mm: self.board_thickness_mm,
-            light_studio: self.light_canvas,
-            light_intensity: self.studio_3d.light_intensity,
-            light_sharpness: self.studio_3d.light_sharpness,
-            shadow_softness: self.studio_3d.shadow_softness,
-            artwork: art_ref,
-            hovered_face_id: None,
-            active_face_id: None,
-            is_export: true,
-            crop_uv: crop.map(|(uv, _)| uv),
-            crop_viewport_size: crop.map(|(_, sz)| sz),
-        };
-        match renderer.render_jpeg_bytes(&params, export_w, export_h, 95) {
+        match self.render_scene_jpg(None, crop, export_w, export_h) {
             Ok((bytes, w, h)) => match std::fs::write(&path, &bytes) {
                 Ok(_) => {
                     let name = path
@@ -12175,9 +12201,11 @@ public class MapiHelper {{\n\
                     let cur_f = ((self.fold_progress * 0.5).clamp(0.0, 1.0)
                         * (self.fold_total_frames.clamp(20, 600) as f64))
                         .round() as u32;
+                    let kb = bytes.len() as f64 / 1024.0;
+                    self.gallery.add(name.to_owned(), bytes);
                     self.status = format!(
-                        "Render 3D JPG guardado: '{name}' ({w}×{h} px · F{cur_f} · {:.0} KB · sin rejilla ni hendidos).",
-                        bytes.len() as f64 / 1024.0
+                        "JPG guardado y añadido a Galería: '{name}' ({w}×{h} px · F{cur_f} · {:.0} KB · sin rejilla ni hendidos).",
+                        kb
                     );
                 }
                 Err(e) => self.status = format!("Error guardando render JPG: {e}"),
@@ -15897,6 +15925,7 @@ impl eframe::App for CadApp {
                                     self.status = "Textura activa: usa la barra de dibujo inferior (Mover, Pincel, Rotulador, Flecha, Óvalo, Rect, Texto, Borrador).".into();
                                 }
                             }
+                            self.gallery.card(ui, card_bg, text_primary, btn_hover);
                             // Round '?' Ayuda button aligned at the far right of the toolbar row
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let is_open = self.show_help_modal;
@@ -17356,6 +17385,8 @@ impl eframe::App for CadApp {
                             }
                         }
                         Tool::View3D => {
+                            self.instance_controls(ui);
+                            ui.separator();
                             // 0. Elegir Base y Apoyo (movidos desde Técnico)
                             if opt_mode_btn(
                                 ui,
@@ -17417,6 +17448,7 @@ impl eframe::App for CadApp {
                                     }
                                     if self.fold_tracks.is_empty() {
                                         if !self.animation_cleared || self.fold_progress > 0.0 { self.push_fold_undo(); }
+                                        self.preserve_instance_pose();
                                         self.animation_cleared = true;
                                         self.fold_auto_finish = false;
                                         self.fold_progress = 0.0;
@@ -17600,6 +17632,7 @@ impl eframe::App for CadApp {
                                     self.picking_support = false;
                                     self.parts.picking_face = false;
                                     if !self.manual_fold_enabled || !self.animation_cleared { self.push_fold_undo(); }
+                                    self.preserve_instance_pose();
                                     self.manual_fold_enabled = true;
                                     self.animation_cleared = true;
                                     self.fold_animating = false;
@@ -21603,6 +21636,7 @@ impl eframe::App for CadApp {
             });
 
         self.show_placement(ctx);
+        self.show_gallery(ctx);
         self.show_ai_windows(ctx);
         self.show_fase4_modals(ctx);
         if let Some(doc) = self.tray.show(ctx) {

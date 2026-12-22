@@ -22,6 +22,10 @@ pub struct Workspace {
     pub layers: crate::app::layers::Layers,
     pub base: Option<Vec2>,
     pub folds: FoldStateSnapshot,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gallery: Vec<crate::app::gallery::Render>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pair: Option<crate::app::instances::SavedPair>,
     pub frames: u32,
     pub material: BoardMaterial,
     pub thickness_mm: f64,
@@ -72,6 +76,7 @@ fn validate_workspace(state: &Workspace, max_side: usize) -> Result<(), String> 
     if !(20..=600).contains(&state.frames)
         || !(0.01..=100.0).contains(&state.thickness_mm)
         || !(0.0..=2.0).contains(&state.folds.fold_progress)
+        || state.pair.as_ref().is_some_and(|p| !(0.0..=2.0).contains(&p.other.fold_progress))
     {
         return Err("Valores de plegado o cartón fuera de rango.".into());
     }
