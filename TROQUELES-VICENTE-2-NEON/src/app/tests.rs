@@ -24,6 +24,12 @@ fn dropped_json_opens_once_and_invalid_json_keeps_document() {
     drop_file(&mut app, &invalid);
     assert_eq!(app.last_project_path.as_ref(), Some(&path));
     fs::remove_file(invalid).unwrap();
+    let broken_dwg = path.with_extension("DWG");
+    fs::write(&broken_dwg, b"AC1032").unwrap();
+    drop_file(&mut app, &broken_dwg);
+    assert!(app.status.contains("DWG"));
+    assert_eq!(app.last_project_path.as_ref(), Some(&path));
+    fs::remove_file(broken_dwg).unwrap();
     fs::remove_file(path).unwrap();
     assert_eq!(app.doc.snapshot(), doc.snapshot());
     assert!(!app.status.starts_with("Diseño abierto"));

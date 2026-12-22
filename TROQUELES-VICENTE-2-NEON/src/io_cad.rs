@@ -1352,6 +1352,8 @@ pub fn export_dxf_1to1(doc: &Document) -> String {
 // IMPORT DXF 1:1 MILLIMETERS
 // ============================================================================
 
+pub mod dwg;
+
 fn dxf_kind(layer: &str, color: i32, linetype: &str) -> StrokeKind {
     let l = layer.to_ascii_lowercase();
     let lt = linetype.to_ascii_lowercase();
@@ -1376,6 +1378,10 @@ fn dxf_unit_scale(pairs: &[(i32, &str)]) -> Result<f64, String> {
         [(9, "$INSUNITS"), (70, unit)] => Some(*unit),
         _ => None,
     });
+    cad_unit_scale(code)
+}
+
+fn cad_unit_scale(code: Option<&str>) -> Result<f64, String> {
     match code {
         None | Some("0" | "4") => Ok(1.0), // Legacy files without a unit use mm.
         Some("1") => Ok(25.4),
@@ -1393,7 +1399,7 @@ fn dxf_unit_scale(pairs: &[(i32, &str)]) -> Result<f64, String> {
         Some("14") => Ok(100.0),
         Some("15") => Ok(10_000.0),
         Some("16") => Ok(100_000.0),
-        Some(unit) => Err(format!("Unidad DXF no admitida ($INSUNITS = {unit}).")),
+        Some(unit) => Err(format!("Unidad CAD no admitida ($INSUNITS = {unit}).")),
     }
 }
 

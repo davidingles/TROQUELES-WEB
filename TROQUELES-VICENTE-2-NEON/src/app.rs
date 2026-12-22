@@ -9677,12 +9677,12 @@ impl CadApp {
         match files.as_slice() {
             [] => {}
             [file] => match &file.path {
-                Some(path) if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json")) => {
+                Some(path) if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json") || ext.eq_ignore_ascii_case("dwg")) => {
                     self.open_recent_file(ctx, path.clone());
                 }
-                _ => self.status = "Arrastra un proyecto .json desde el Explorador.".into(),
+                _ => self.status = "Arrastra un proyecto .json o un dibujo .dwg desde el Explorador.".into(),
             },
-            _ => self.status = "Suelta un solo proyecto .json cada vez.".into(),
+            _ => self.status = "Suelta un solo archivo cada vez.".into(),
         }
     }
 
@@ -9709,13 +9709,18 @@ impl CadApp {
             self.start_ai(ctx, path, None, false);
             return;
         }
+        let mut skipped = 0;
         let loaded = match ext.as_str() {
+            "dwg" => io_cad::dwg::import(&path).map(|(document, omitted)| {
+                skipped = omitted;
+                Project { document, workspace: None }
+            }),
             "json" => project::load(&path, ctx.input(|i| i.max_texture_side)),
             "svg" | "dxf" => std::fs::read_to_string(&path)
                 .map_err(|e| format!("Error leyendo archivo: {e}"))
                 .and_then(|text| if ext == "dxf" { io_cad::import_dxf(&text) } else { io_cad::import_svg(&text) })
                 .map(|document| Project { document, workspace: None }),
-            _ => Err("Abre un proyecto JSON o un diseño AI, PDF, SVG o DXF.".into()),
+            _ => Err("Abre un proyecto JSON o un diseño AI, PDF, SVG, DXF o DWG.".into()),
         };
         match loaded {
             Ok(project) => {
@@ -9724,6 +9729,9 @@ impl CadApp {
                 self.record_recent_saved(&path);
                 self.last_project_path = Some(path);
                 self.status = format!("Diseño abierto: '{name}' ({} trazos).", self.doc.segments.len());
+                if skipped > 0 {
+                    self.status.push_str(&format!(" DWG · {skipped} entidades sin importar."));
+                }
             }
             Err(e) => self.status = e,
         }
@@ -9788,12 +9796,13 @@ impl CadApp {
 
     fn action_open_any(&mut self, ctx: &egui::Context) {
         let dialog = self.project_dialog()
-            .set_title("Abrir diseño (AI / PDF / SVG / DXF / JSON)")
-            .add_filter("Todos los diseños (AI, PDF, SVG, DXF, JSON)", &["ai", "pdf", "svg", "dxf", "json"])
+            .set_title("Abrir diseño (AI / PDF / SVG / DXF / DWG / JSON)")
+            .add_filter("Todos los diseños (AI, PDF, SVG, DXF, DWG, JSON)", &["ai", "pdf", "svg", "dxf", "dwg", "json"])
             .add_filter("Adobe Illustrator", &["ai"])
             .add_filter("PDF con capas", &["pdf"])
             .add_filter("SVG", &["svg"])
             .add_filter("DXF", &["dxf"])
+            .add_filter("AutoCAD DWG", &["dwg"])
             .add_filter("Proyecto JSON", &["json"]);
         let Some(path) = self.folders.open(dialog) else {
             return;
@@ -14668,7 +14677,7 @@ impl eframe::App for CadApp {
                                                 let badge_col = match ext.as_str() {
                                                     "AI" => Color32::from_rgb(0xf5, 0x9e, 0x0b),
                                                     "SVG" => Color32::from_rgb(0x02, 0x84, 0xc7),
-                                                    "DXF" => Color32::from_rgb(0xd9, 0x77, 0x06),
+                                                    "DXF" | "DWG" => Color32::from_rgb(0xd9, 0x77, 0x06),
                                                     "PDF" => Color32::from_rgb(0xe1, 0x1d, 0x48),
                                                     "JSON" => Color32::from_rgb(0x16, 0xa3, 0x4a),
                                                     _ => rec_col,
@@ -14792,7 +14801,7 @@ impl eframe::App for CadApp {
                         p.rect_filled(rect, 5.0, if hovered { btn_hover } else { btn_bg });
                         p.rect_stroke(rect, 5.0, Stroke::new(1.0_f32, if hovered { yellow_ico } else { btn_border }), egui::StrokeKind::Inside);
                         icons::draw_folder_icon(p, rect.shrink(3.0), yellow_ico);
-                        if resp.on_hover_text("Abrir diseño (Ctrl+O) · AI, PDF, SVG, DXF, JSON").clicked() {
+                        if resp.on_hover_text("Abrir diseño (Ctrl+O) · AI, PDF, SVG, DXF, DWG, JSON").clicked() {
                             self.action_open_any(ctx);
                         }
                     }
