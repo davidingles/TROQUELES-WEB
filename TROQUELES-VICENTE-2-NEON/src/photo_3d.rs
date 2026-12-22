@@ -656,6 +656,12 @@ impl PhotoRenderer3D {
         }
     }
 
+    pub fn invalidate_project(&mut self) {
+        self.uploaded_mesh_key = u64::MAX;
+        self.artwork_sig = u64::MAX;
+        self.last_live_render_hash = u64::MAX;
+    }
+
     fn sync_mesh(&mut self, mesh: &FoldedMesh3D, mesh_key: u64) {
         if self.uploaded_mesh_key == mesh_key && self.mesh_vbuf.is_some() {
             return;

@@ -15,6 +15,10 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 base64 = "0.22"
 flate2 = "1"
 
+[target.'cfg(windows)'.dependencies]
+winit = { version = "0.30", default-features = false }
+windows-sys = { version = "0.52", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
 [build-dependencies]
 flate2 = "1"
 

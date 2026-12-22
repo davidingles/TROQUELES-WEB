@@ -96,7 +96,8 @@ impl CadApp {
                     }
                     self.attach_ai_photo(ctx, *data, true);
                     self.status = "Gráfica actualizada en 2D y 3D.".into();
-                } else if self.confirm_replace() {
+                } else {
+                    self.prepare_tab();
                     self.import_ai(ctx, *data);
                     self.record_recent_saved(&job.path);
                     self.last_project_path = Some(job.path);

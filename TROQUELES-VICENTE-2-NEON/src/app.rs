@@ -35,6 +35,7 @@ mod ai;
 mod folders;
 mod placement;
 mod toolbar;
+mod tabs;
 mod tray;
 mod part_options;
 pub(crate) mod layers;
@@ -735,13 +736,14 @@ pub struct LiveCornerDrag {
     pub was_already_selected: bool,
 }
 
-const PALETTE: [([u8; 3], &str); 6] = [
+const PALETTE: [([u8; 3], &str); 7] = [
     ([0xfa, 0xcc, 0x15], "Amarillo"),
     ([0x22, 0xc5, 0x5e], "Verde"),
     ([0x00, 0x5c, 0xc5], "Azul (Corte)"),
     ([0xe5, 0x22, 0x22], "Rojo (Hendido · R)"),
     ([0xff, 0xff, 0xff], "Blanco"),
     ([0xa8, 0x55, 0xf7], "Morado"),
+    (geometry::GUIDE_RGB, "Guía · convierte cada trazo en una guía infinita"),
 ];
 
 #[derive(Debug, Clone)]
@@ -773,6 +775,9 @@ fn load_stamp_preview_cards() -> Vec<StampPreviewCard> {
 }
 
 pub struct CadApp {
+    tabs: tabs::Tabs,
+    tab_number: usize,
+    tab_label: String,
     layers: Layers,
     pub doc: Document,
     pub spatial: SpatialIndex,
@@ -1053,6 +1058,9 @@ pub struct TextEditState {
 impl Default for CadApp {
     fn default() -> Self {
         Self {
+            tabs: tabs::Tabs::default(),
+            tab_number: 1,
+            tab_label: String::new(),
             doc: Document::new(),
             layers: Layers::default(),
             spatial: SpatialIndex::default(),
@@ -1540,7 +1548,8 @@ impl CadApp {
     }
 
     fn current_stroke_color(&self) -> Option<[u8; 3]> {
-        if self.active_rgb == StrokeKind::Cut.default_rgb()
+        if self.active_rgb == geometry::GUIDE_RGB
+            || self.active_rgb == StrokeKind::Cut.default_rgb()
             || self.active_rgb == StrokeKind::Fold.default_rgb()
         {
             None
@@ -1568,7 +1577,11 @@ impl CadApp {
             let ids: Vec<u64> = self.selected.iter().copied().collect();
             self.doc.push_undo();
             let n = geometry::apply_color_to_segments(&mut self.doc, &ids, rgb);
-            self.status = format!("Color/tipo aplicado a {n} trazo(s).");
+            self.status = if rgb == geometry::GUIDE_RGB {
+                format!("{n} trazo(s) convertidos en guías.")
+            } else {
+                format!("Color/tipo aplicado a {n} trazo(s).")
+            };
         }
     }
 
@@ -3379,7 +3392,7 @@ impl CadApp {
     fn project_shortcut(events: &[egui::Event]) -> Option<Key> {
         events.iter().find_map(|event| match event {
             egui::Event::Key {
-                key: key @ (Key::S | Key::O), pressed: true, repeat: false, modifiers, ..
+                key: key @ (Key::S | Key::O | Key::N | Key::W | Key::Tab), pressed: true, repeat: false, modifiers, ..
             } if (modifiers.command || modifiers.ctrl) && !modifiers.shift && !modifiers.alt => Some(*key),
             _ => None,
         })
@@ -3407,6 +3420,9 @@ impl CadApp {
         match ctx.input(|i| Self::project_shortcut(&i.events)) {
             Some(Key::S) => return self.action_save_project(),
             Some(Key::O) => return self.action_open_any(ctx),
+            Some(Key::N) => return self.new_tab(),
+            Some(Key::W) => return self.close_tab(self.tabs.active),
+            Some(Key::Tab) => return self.next_tab(),
             _ => {}
         }
         let (ctrl, shift, alt) = ctx.input(|i| {
@@ -6827,7 +6843,9 @@ impl CadApp {
                 }
             }
             Tool::Paint => {
-                if let Some(tid) = self.nearest_text_item(world_raw, hit_tol * 1.4) {
+                if let Some(tid) = self.nearest_text_item(world_raw, hit_tol * 1.4)
+                    .filter(|_| self.active_rgb != geometry::GUIDE_RGB || self.stroke_color_toggle_mode)
+                {
                     let target_rgb = if self.stroke_color_toggle_mode {
                         let cur = self
                             .doc
@@ -6891,7 +6909,9 @@ impl CadApp {
                     for tid in &target_ids {
                         self.selected.remove(tid);
                     }
-                    let kind_lbl = if target_rgb == StrokeKind::Cut.default_rgb() {
+                    let kind_lbl = if target_rgb == geometry::GUIDE_RGB {
+                        "Guía"
+                    } else if target_rgb == StrokeKind::Cut.default_rgb() {
                         "Corte (Azul)"
                     } else if target_rgb == StrokeKind::Fold.default_rgb() {
                         "Hendido (Rojo)"
@@ -9578,6 +9598,7 @@ impl CadApp {
                 .all(crate::planar::is_dieboard_segment));
         self.reset_pallet_state();
         self.last_project_path = None;
+        self.tab_label.clear();
         self.clean_project = None;
         self.last_paste = None;
         self.last_move = None;
@@ -9652,6 +9673,10 @@ impl CadApp {
     }
 
     fn open_recent_file(&mut self, ctx: &egui::Context, path: PathBuf) {
+        if let Some(index) = self.open_tab_for(&path) {
+            self.switch_tab(index);
+            return;
+        }
         if !path.exists() {
             self.status = format!("El archivo reciente ya no existe: {}", path.display());
             return;
@@ -9680,7 +9705,7 @@ impl CadApp {
         };
         match loaded {
             Ok(project) => {
-                if !self.confirm_replace() { return; }
+                self.prepare_tab();
                 self.restore_project(ctx, project);
                 self.record_recent_saved(&path);
                 self.last_project_path = Some(path);
@@ -10008,7 +10033,7 @@ public class MapiHelper {{\n\
         }
         match rfd::MessageDialog::new()
             .set_title("Cambios sin guardar")
-            .set_description("¿Quieres guardar el proyecto antes de continuar? Si eliges No, perderás los cambios.")
+            .set_description(format!("¿Quieres guardar los cambios de «{}» antes de continuar?", self.tab_title()))
             .set_level(rfd::MessageLevel::Warning)
             .set_buttons(rfd::MessageButtons::YesNoCancel)
             .show()
@@ -10035,6 +10060,10 @@ public class MapiHelper {{\n\
             .set_file_name(suggested)
             .add_filter("Proyecto Troqueles Vicente 2.0", &["json"]);
         let Some(path) = self.folders.save(dialog) else { return false };
+        if self.open_tab_for(&path).is_some_and(|i| i != self.tabs.active) {
+            self.status = "Ese proyecto está abierto en otra pestaña. Elige otro nombre.".into();
+            return false;
+        }
         match project::save(&path, &self.project()) {
             Ok(_) => {
                 let name = path
@@ -12182,9 +12211,15 @@ public class MapiHelper {{\n\
     }
 
     fn load_template_doc(&mut self, new_doc: Document, label: &str) -> bool {
-        if !self.confirm_replace() { return false; }
+        self.quick_b1_active = false;
+        self.show_b1_modal = false;
+        self.show_catalog_modal = false;
+        self.tray.open = false;
+        self.carton.open = false;
+        self.prepare_tab();
         let n = new_doc.segments.len();
         self.replace_document(new_doc);
+        self.tab_label = label.to_owned();
         self.show_area_names = true;
         self.dims_mode = DimsMode::Principales;
         self.spatial.ensure_fresh(&self.doc);
@@ -14150,8 +14185,16 @@ public class MapiHelper {{\n\
 
 impl eframe::App for CadApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if ctx.input(|i| i.viewport().close_requested()) && !self.confirm_replace() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        if ctx.input(|i| i.viewport().close_requested()) {
+            if !self.confirm_all_tabs() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                ctx.request_repaint();
+            }
+            return;
+        }
+        #[cfg(windows)]
+        if crate::NEXT_PROJECT.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            self.next_tab();
         }
         self.poll_ai(ctx);
         self.handle_project_drop(ctx);
@@ -14391,6 +14434,8 @@ impl eframe::App for CadApp {
         let text_primary = if light { Color32::from_rgb(0x0f, 0x17, 0x2a) } else { Color32::from_rgb(0xe2, 0xe8, 0xf0) };
         let text_muted = if light { Color32::from_rgb(0x47, 0x55, 0x69) } else { Color32::from_rgb(0x94, 0xa3, 0xb8) };
         let brand_col = if light { Color32::from_rgb(0x03, 0x69, 0xa1) } else { Color32::from_rgb(0x38, 0xbd, 0xf8) };
+
+        self.project_tabs(ctx, bar_bg, brand_col);
 
         // CAD toolbar, file actions and viewport controls
         // ====================================================================
@@ -15066,12 +15111,17 @@ impl eframe::App for CadApp {
                     }
                     ui.separator();
 
-                    // 6-color palette
+                    // Stroke types and colors
                     for (rgb, tip) in PALETTE {
                         let col = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
                         let active = self.tool == Tool::Paint && !self.stroke_color_toggle_mode && self.active_rgb == rgb;
                         let (rect, resp) = ui.allocate_exact_size(EguiVec2::splat(20.0), egui::Sense::click());
                         ui.painter().circle_filled(rect.center(), 8.0, col);
+                        if rgb == geometry::GUIDE_RGB {
+                            let d = EguiVec2::new(5.5, 0.);
+                            draw_dashed_line(ui.painter(), rect.center() - d, rect.center() + d,
+                                Stroke::new(1.5, Color32::WHITE), 2.5, 1.5);
+                        }
                         if active {
                             ui.painter().circle_stroke(
                                 rect.center(),
@@ -19444,7 +19494,8 @@ impl eframe::App for CadApp {
                                         .texts
                                         .iter()
                                         .filter(|t| {
-                                            t.pos.x >= min.x
+                                            (self.active_rgb != geometry::GUIDE_RGB || self.stroke_color_toggle_mode)
+                                                && t.pos.x >= min.x
                                                 && t.pos.x <= max.x
                                                 && t.pos.y >= min.y
                                                 && t.pos.y <= max.y
@@ -21797,7 +21848,7 @@ impl CadApp {
         };
         match self.library.load_document(entry_idx) {
             Ok(new_doc) => {
-                if !self.confirm_replace() { return; }
+                self.prepare_tab();
                 if !self.doc.segments.is_empty() {
                     self.doc.push_undo();
                 }
@@ -21811,6 +21862,7 @@ impl CadApp {
                 self.doc.next_id = new_doc.next_id;
                 self.doc.mark_changed();
                 self.reset_document_state();
+                self.tab_label = meta.1.clone();
                 self.board_thickness_mm = meta.2.thickness_mm();
                 self.library.active_model_num = Some(meta.0);
 

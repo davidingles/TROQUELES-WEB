@@ -8,7 +8,7 @@ fn dropped_json_opens_once_and_invalid_json_keeps_document() {
     let doc = templates::generate_b1_box(&B1Params::default());
     let path = std::env::temp_dir().join(format!("tv2-drop-{}.tv2.JSON", std::process::id()));
     fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
-    let drop_file = |app: &mut CadApp| {
+    let drop_file = |app: &mut CadApp, path: &PathBuf| {
         ctx.input_mut(|i| i.raw.dropped_files.push(egui::DroppedFile {
             path: Some(path.clone()),
             ..Default::default()
@@ -16,14 +16,131 @@ fn dropped_json_opens_once_and_invalid_json_keeps_document() {
         app.handle_project_drop(&ctx);
         assert!(ctx.input(|i| i.raw.dropped_files.is_empty()));
     };
-    drop_file(&mut app);
+    drop_file(&mut app, &path);
     assert_eq!(app.last_project_path.as_ref(), Some(&path));
     assert_eq!(app.doc.snapshot(), doc.snapshot());
-    fs::write(&path, "{").unwrap();
-    drop_file(&mut app);
+    let invalid = path.with_extension("invalid.json");
+    fs::write(&invalid, "{").unwrap();
+    drop_file(&mut app, &invalid);
+    assert_eq!(app.last_project_path.as_ref(), Some(&path));
+    fs::remove_file(invalid).unwrap();
     fs::remove_file(path).unwrap();
     assert_eq!(app.doc.snapshot(), doc.snapshot());
     assert!(!app.status.starts_with("Diseño abierto"));
+}
+
+#[test]
+fn projects_cycle_in_order_and_keep_independent_history_and_view() {
+    let mut app = CadApp::default();
+    let ctx = egui::Context::default();
+    app.doc.push_undo();
+    app.doc.add_guide(GuideOrientation::Vertical(42.));
+    app.cam.zoom = 7.;
+    app.fold_progress = 0.63;
+    app.library.active_model_num = Some(88);
+    app.library.search = "estuche".into();
+    app.last_project_path = Some("primero.tv2.json".into());
+    app.new_tab();
+    assert!(app.doc.guides.is_empty() && !app.doc.can_undo() && app.last_project_path.is_none());
+    assert_eq!(app.library.search, "estuche");
+    assert_eq!(app.library.active_model_num, None);
+    app.cam.zoom = 3.;
+    app.new_tab();
+    assert_eq!(app.tab_number, 3);
+    app.next_tab();
+    assert_eq!(app.tab_number, 1);
+    assert_eq!(app.cam.zoom, 7.);
+    assert_eq!(app.fold_progress, 0.63);
+    assert_eq!(app.library.active_model_num, Some(88));
+    assert!(app.doc.undo());
+    assert!(app.doc.guides.is_empty());
+    app.next_tab();
+    assert_eq!(app.cam.zoom, 3.);
+    assert!(!app.doc.can_redo());
+    app.close_tab(2);
+    assert_eq!(app.tab_number, 2);
+    app.open_recent_file(&ctx, "primero.tv2.json".into());
+    assert_eq!(app.tab_number, 1);
+    assert!(app.doc.can_redo());
+    app.close_tab(0);
+    assert_eq!(app.tab_number, 2);
+    app.close_tab(0);
+    assert_eq!(app.tab_number, 4);
+    assert!(!app.has_unsaved_changes());
+}
+
+#[test]
+fn opening_a_project_keeps_unsaved_work_and_reuses_an_existing_tab() {
+    let mut app = CadApp::default();
+    let ctx = egui::Context::default();
+    app.doc.add_guide(GuideOrientation::Vertical(10.));
+    let path = std::env::temp_dir().join(format!("tv2-tabs-{}.json", std::process::id()));
+    let doc = templates::generate_b1_box(&B1Params::default());
+    fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    app.open_recent_file(&ctx, path.clone());
+    assert_eq!(app.doc.snapshot(), doc.snapshot());
+    app.doc.add_guide(GuideOrientation::Horizontal(123.));
+    app.next_tab();
+    assert_eq!(app.doc.guides[0].orientation, GuideOrientation::Vertical(10.));
+    app.open_recent_file(&ctx, path.clone());
+    fs::remove_file(path).unwrap();
+    assert_eq!(app.tab_number, 2);
+    assert_eq!(app.doc.guides.last().unwrap().orientation, GuideOrientation::Horizontal(123.));
+}
+
+#[test]
+fn palette_converts_selected_and_clicked_segments_to_native_guides() {
+    let mut app = CadApp::default();
+    let a = app.doc.add_segment(Vec2::ZERO, Vec2::new(0., 50.), StrokeKind::Cut, None, None).unwrap();
+    let b = app.doc.add_segment(Vec2::ZERO, Vec2::new(50., 0.), StrokeKind::Fold, None, None).unwrap();
+    let c = app.doc.add_segment(Vec2::ZERO, Vec2::new(50., 50.), StrokeKind::Cut, None, None).unwrap();
+    app.selected.extend([a, b]);
+    app.activate_paint(geometry::GUIDE_RGB);
+    assert_eq!(app.doc.guides[0].orientation, GuideOrientation::Vertical(0.));
+    assert_eq!(app.doc.guides[1].orientation, GuideOrientation::Horizontal(0.));
+    assert_eq!(app.doc.segments.len(), 1);
+    app.spatial.ensure_fresh(&app.doc);
+    let at = Vec2::new(30., 30.);
+    app.handle_canvas_click(at, at, 1., false, false);
+    assert!(app.doc.segments.is_empty());
+    assert_eq!(app.doc.guides[2].id, c);
+    assert_eq!(app.doc.guides[2].orientation, GuideOrientation::Angled { origin: Vec2::ZERO, angle_deg: 45. });
+    assert!(app.doc.undo());
+    assert_eq!(app.doc.segments.len(), 1);
+    assert!(app.doc.undo());
+    assert_eq!(app.doc.segments.len(), 3);
+    assert!(app.doc.guides.is_empty());
+}
+
+#[test]
+fn tab_strip_handles_new_click_and_keyboard_without_a_native_window() {
+    let mut app = CadApp::default();
+    let ctx = egui::Context::default();
+    let frame = |app: &mut CadApp, events| {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, EguiVec2::new(960., 620.))),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            app.project_tabs(ctx, Color32::BLACK, Color32::WHITE);
+            assert!(ctx.available_rect().top() < 50.);
+        });
+    };
+    frame(&mut app, vec![]);
+    let pos = Pos2::new(45., 12.);
+    for pressed in [true, false] {
+        frame(&mut app, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+            pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+        }]);
+    }
+    assert_eq!(app.tab_number, 2);
+    for (key, expected) in [(Key::Tab, 1), (Key::N, 3), (Key::W, 2)] {
+        shortcut_frame(&mut app, &ctx, vec![egui::Event::Key {
+            key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::CTRL,
+        }]);
+        assert_eq!(app.tab_number, expected);
+    }
 }
 
 fn tray_with_hinges() -> CadApp {
@@ -187,7 +304,7 @@ fn fast_file_shortcuts_use_keydown_modifiers_and_respect_copy_mode() {
         repeat,
         modifiers,
     };
-    for key in [Key::O, Key::S] {
+    for key in [Key::O, Key::S, Key::N, Key::W, Key::Tab] {
         let down = press(key, egui::Modifiers::CTRL, true, false);
         let up = press(key, egui::Modifiers::NONE, false, false);
         assert_eq!(CadApp::project_shortcut(&[down, up]), Some(key));
@@ -900,7 +1017,13 @@ fn palette_paints_the_selection_and_switches_out_of_toggle_mode() {
         app.activate_paint(rgb);
         assert_eq!(app.tool, Tool::Paint);
         assert!(!app.stroke_color_toggle_mode);
-        assert_eq!(app.doc.segments[app.doc.find_segment_index(id).unwrap()].effective_rgb(), rgb);
+        if rgb == geometry::GUIDE_RGB {
+            assert!(app.doc.find_segment_index(id).is_none());
+            assert_eq!(app.doc.guides[0].id, id);
+            assert!(app.doc.undo());
+        } else {
+            assert_eq!(app.doc.segments[app.doc.find_segment_index(id).unwrap()].effective_rgb(), rgb);
+        }
     }
 }
 

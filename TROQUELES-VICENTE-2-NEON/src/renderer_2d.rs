@@ -2665,11 +2665,13 @@ pub fn draw_cad_entities(
 
     // 3. Infinite Guides (subtle dark gray; turns white when selected)
     let diag = canvas_rect.width().hypot(canvas_rect.height()) + 200.0;
-    let guide_stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(88, 96, 108, 115));
+    let [r, g, b] = crate::geometry::GUIDE_RGB;
+    let guide_stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(r, g, b, 115));
     let guide_sel = Stroke::new(1.0_f32, sel_col);
     for g in doc.guides.iter().filter(|_| show_die) {
         let (p0, v) = g.line_def();
-        let s0 = cam.world_to_screen(canvas_rect, p0);
+        let nearest = p0 + v * (cam.center - p0).dot(v);
+        let s0 = cam.world_to_screen(canvas_rect, nearest);
         let dir = EguiVec2::new(v.x as f32, -(v.y as f32));
         let a = s0 - dir * diag;
         let b = s0 + dir * diag;

@@ -1146,9 +1146,45 @@ pub fn scale_segments(doc: &mut Document, ids: &[u64], origin: Vec2, factor: f64
     Ok(())
 }
 
-/// Applies color to segments: red (#e52222) -> real Fold, dark blue (#005cc5) -> real Cut, other -> stroke_color.
+pub const GUIDE_RGB: [u8; 3] = [88, 96, 108];
+
+/// Convert strokes into native construction lines, preserving their selection IDs.
+fn convert_to_guides(doc: &mut Document, ids: &HashSet<u64>) -> usize {
+    let before = doc.guides.len();
+    let mut groups = HashSet::new();
+    doc.segments.retain(|s| {
+        if !ids.contains(&s.id) { return true; }
+        let d = s.p2 - s.p1;
+        if d.len_sq() < 1e-16 { return true; }
+        let orientation = if d.y.abs() < 1e-9 {
+            GuideOrientation::Horizontal(s.p1.y)
+        } else if d.x.abs() < 1e-9 {
+            GuideOrientation::Vertical(s.p1.x)
+        } else {
+            GuideOrientation::Angled {
+                origin: s.p1,
+                angle_deg: d.y.atan2(d.x).to_degrees(),
+            }
+        };
+        doc.guides.push(crate::model::Guide { id: s.id, orientation });
+        groups.extend(s.group_id);
+        false
+    });
+    let count = doc.guides.len() - before;
+    if count > 0 {
+        // A source curve must not regenerate its converted segments on export.
+        doc.bezier_paths.retain(|path| !groups.contains(&path.id));
+        doc.mark_changed();
+    }
+    count
+}
+
+/// Apply the palette's construction, fold, cut or custom color semantics.
 pub fn apply_color_to_segments(doc: &mut Document, ids: &[u64], rgb: [u8; 3]) -> usize {
     let id_set: HashSet<u64> = ids.iter().copied().collect();
+    if rgb == GUIDE_RGB {
+        return convert_to_guides(doc, &id_set);
+    }
     let mut count = 0;
     let mut touched_groups: HashSet<u64> = HashSet::new();
     for s in &mut doc.segments {

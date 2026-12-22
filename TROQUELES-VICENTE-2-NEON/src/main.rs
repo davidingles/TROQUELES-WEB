@@ -25,6 +25,30 @@ mod viewport_3d;
 
 use app::CadApp;
 
+// egui 0.31 has no key for '<' or the ISO key next to left Shift.
+// Observe the original Windows keydown before winit drops the key identity.
+#[cfg(windows)]
+static NEXT_PROJECT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(windows)]
+fn project_key_message(msg: *const std::ffi::c_void) -> bool {
+    use windows_sys::Win32::UI::{
+        Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_OEM_102, VK_SHIFT},
+        WindowsAndMessaging::{MSG, WM_KEYDOWN},
+    };
+    // SAFETY: winit supplies a valid MSG for the duration of this callback.
+    let msg = unsafe { &*msg.cast::<MSG>() };
+    if msg.message == WM_KEYDOWN && msg.wParam == VK_OEM_102 as usize
+        && msg.lParam & (1 << 30) == 0
+    {
+        let down = |key: u16| unsafe { GetKeyState(key as i32) < 0 };
+        if down(VK_CONTROL) && !down(VK_MENU) && !down(VK_SHIFT) {
+            NEXT_PROJECT.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    false
+}
+
 fn main() -> eframe::Result<()> {
     // Force high-performance discrete GPU (e.g. NVIDIA GTX 1660 Ti) with minimum latency:
     // - PresentMode::AutoNoVsync (Immediate / Mailbox) eliminates the 33-50ms FIFO VSync queue on 60Hz monitors.
@@ -36,6 +60,11 @@ fn main() -> eframe::Result<()> {
     };
 
     let options = eframe::NativeOptions {
+        #[cfg(windows)]
+        event_loop_builder: Some(Box::new(|builder| {
+            use winit::platform::windows::EventLoopBuilderExtWindows;
+            builder.with_msg_hook(project_key_message);
+        })),
         viewport: egui::ViewportBuilder::default()
             .with_title("Troqueles Vicente 2.0 — ASTRA · CAD 2D y 3D")
             .with_drag_and_drop(true)
