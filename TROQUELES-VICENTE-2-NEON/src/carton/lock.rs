@@ -12,6 +12,11 @@ pub(super) struct FrontLock {
     slot_depth: f64,
     slot_radius: f64,
     pub(super) tongue_inset: f64,
+    pub(super) shaped_ears: bool,
+    ear_height: f64,
+    ear_root: f64,
+    bevel: f64,
+    ear_gap: f64,
 }
 
 impl Default for FrontLock {
@@ -26,6 +31,11 @@ impl Default for FrontLock {
             slot_depth: 2.25,
             slot_radius: 1.5,
             tongue_inset: 0.75,
+            shaped_ears: false,
+            ear_height: 44.912,
+            ear_root: 8.5,
+            bevel: 3.,
+            ear_gap: 2.25,
         }
     }
 }
@@ -54,13 +64,33 @@ impl Carton {
         f.tongue_inset = f
             .tongue_inset
             .clamp(0., (side - self.latch_radius - 0.2).max(0.));
+        let d = self.faces[1].min(self.faces[3]);
+        f.ear_height = f.ear_height.clamp(2., (d * 0.92).min(lid * 0.48));
+        f.ear_root = f.ear_root.clamp(0.5, f.ear_height * 0.7);
+        f.bevel = f.bevel.clamp(0., (f.ear_height - f.ear_root).min(d * 0.2));
+        f.ear_gap = f.ear_gap.clamp(0., d * 0.25);
         f
+    }
+
+    pub(super) fn lock_ear_height(&self) -> Option<f64> {
+        (self.front_lock.enabled && self.front_lock.shaped_ears)
+            .then(|| self.lock_profile().ear_height)
+    }
+
+    pub(super) fn with_lock(mut self) -> Self {
+        self.top = End::Tuck;
+        if self.front_lock == FrontLock::default() {
+            self.luma_preset();
+        }
+        self.front_lock.enabled = true;
+        self
     }
 
     pub(super) fn luma_preset(&mut self) {
         self.top = End::Tuck;
         self.front_lock = FrontLock {
             enabled: true,
+            shaped_ears: true,
             ..Default::default()
         };
         self.latch = true;
@@ -83,6 +113,34 @@ impl FrontLock {
 }
 
 impl Panel<'_> {
+    pub(super) fn lock_ear(&mut self, i: usize, central: bool, c: &Carton) {
+        let f = c.lock_profile();
+        let w = self.width;
+        let x = w - f.ear_gap;
+        let y = f.ear_root + f.bevel;
+        let tip = x - f.bevel - (f.ear_height - y) * 15_f64.to_radians().tan();
+        let mut path = vec![
+            (0., f.ear_height),
+            (tip, f.ear_height),
+            (x - f.bevel, y),
+            (x, f.ear_root),
+            (x, 0.),
+            (w, 0.),
+        ];
+        if !central && i == 3 {
+            path.insert(0, (0., 0.));
+        }
+        if (i == 3) != central {
+            for p in &mut path {
+                p.0 = w - p.0;
+            }
+            self.fold(w - x, 0., w, 0.);
+        } else {
+            self.fold(0., 0., x, 0.);
+        }
+        self.cut(&path);
+    }
+
     pub(super) fn male(&mut self, c: &Carton, offset: f64) {
         let f = c.lock_profile();
         let w = self.width;
@@ -118,20 +176,39 @@ impl Panel<'_> {
 
 pub(super) fn controls(ui: &mut Ui, fields: &mut Fields, c: &mut Carton) {
     ui.horizontal_wrapped(|ui| {
-        ui.toggle_value(&mut c.front_lock.enabled, "Pestillo frontal");
         if ui
-            .button("Usar medidas LUMA 33")
-            .on_hover_text(
-                "Ajusta también la lengüeta, los cierres laterales y los retranqueos superiores",
-            )
+            .selectable_label(!c.front_lock.enabled, "Sin pestillo")
             .clicked()
         {
+            c.front_lock.enabled = false;
+        }
+        if ui
+            .selectable_label(c.front_lock.enabled, "Con pestillo y hembra")
+            .clicked()
+        {
+            *c = c.with_lock();
+        }
+        if ui.button("Restablecer LUMA 33").clicked() {
             c.luma_preset();
         }
+        if !c.front_lock.enabled {
+            ui.colored_label(
+                Color32::GOLD,
+                "Vista previa · Activa el cierre o edita una medida para aplicarlo",
+            );
+        }
     });
-    if !c.front_lock.enabled {
-        return;
+    // Walking through the wizard must not add a lock to every carton.
+    // Preview the complete pair even when the optional closure is disabled.
+    let mut candidate = c.with_lock();
+    let initial = candidate;
+    lock_fields(ui, fields, &mut candidate);
+    if candidate != initial {
+        *c = candidate;
     }
+}
+
+fn lock_fields(ui: &mut Ui, fields: &mut Fields, c: &mut Carton) {
     let f = &mut c.front_lock;
     ui.horizontal_wrapped(|ui| {
         fields.mm(
@@ -169,6 +246,30 @@ pub(super) fn controls(ui: &mut Ui, fields: &mut Fields, c: &mut Carton) {
             );
         }
     });
+    ui.horizontal_wrapped(|ui| {
+        ui.toggle_value(&mut f.shaped_ears, "Orejas LUMA");
+        if f.shaped_ears {
+            fields.mm(
+                ui,
+                "Alto oreja",
+                &mut f.ear_height,
+                2.,
+                c.faces[1].min(c.faces[3]),
+            );
+            fields.mm(ui, "Pie", &mut f.ear_root, 0.5, f.ear_height * 0.7);
+            fields.mm(ui, "Chaflán", &mut f.bevel, 0., f.ear_height - f.ear_root);
+            fields.mm(
+                ui,
+                "Retiro oreja",
+                &mut f.ear_gap,
+                0.,
+                c.faces[1].min(c.faces[3]) * 0.25,
+            );
+        }
+        let max = c.faces.iter().copied().fold(c.height, f64::min) * 0.20;
+        fields.mm(ui, "Borde frontal", &mut c.front_offset, -max, max);
+        fields.mm(ui, "Bajada orejas", &mut c.top_drop, 0., max);
+    });
     let applied = c.lock_profile();
     if applied != c.front_lock {
         ui.colored_label(
@@ -189,6 +290,26 @@ pub(super) fn preview(ui: &Ui, rect: Rect, c: Carton) {
     let doc = c.document();
     let depth = c.faces[1].min(c.faces[3]);
     let front = if c.central { 0 } else { 2 };
+    let overview = Rect::from_min_max(
+        rect.min,
+        pos2(rect.right(), rect.top() + rect.height() * 0.55),
+    )
+    .shrink(6.);
+    let width = c.faces.iter().sum::<f64>() + c.glue;
+    let top = c.height + depth + c.tongue;
+    let bottom = c.height + c.front_shift(front) - f.setback;
+    let scale = ((overview.width() - 20.) / width as f32)
+        .min((overview.height() - 8.) / (top - bottom) as f32)
+        .max(0.01);
+    let screen = |p: Vec2| {
+        overview.center()
+            + vec2(
+                (p.x + c.glue - width / 2.) as f32,
+                ((top + bottom) / 2. - p.y) as f32,
+            ) * scale
+    };
+    paint_profile(&ui.painter_at(overview), &doc, screen, 1.6);
+    let rect = Rect::from_min_max(pos2(rect.left(), overview.bottom() + 6.), rect.max);
     let half = rect.width() * 0.5;
     for (n, (i, label)) in [(front, "Macho · frontal"), (2 - front, "Hembra · tapa")]
         .into_iter()
@@ -225,12 +346,7 @@ pub(super) fn preview(ui: &Ui, rect: Rect, c: Carton) {
         let scale = (plot.width() / w as f32).min(plot.height() / h as f32);
         let screen = |p: Vec2| plot.center() + vec2((p.x - x) as f32, (y - p.y) as f32) * scale;
         let painter = ui.painter_at(plot);
-        for seg in &doc.segments {
-            painter.line_segment(
-                [screen(seg.p1), screen(seg.p2)],
-                (1.8, if seg.kind == Cut { BLUE } else { RED }),
-            );
-        }
+        paint_profile(&painter, &doc, screen, 1.8);
     }
 }
 
@@ -274,6 +390,141 @@ mod tests {
                 };
                 assert!((folds(316.5) - w).abs() < 1e-6);
                 assert!((folds(454.5) - (118. - 23. - w - 1.5)).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn luma_dimensions_and_native_curves_survive_edit_and_save() {
+        let mut c = Carton {
+            faces: [118., 118., 118., 116.5],
+            height: 338.,
+            ..Default::default()
+        };
+        let mut doc = c.document();
+        c.luma_preset();
+        Layout::detect(&doc).unwrap().apply(&mut doc, c).unwrap();
+        let doc: Document = serde_json::from_str(&serde_json::to_string(&doc).unwrap()).unwrap();
+        let line = |kind, x, y, u, v| {
+            doc.segments.iter().any(|s| {
+                s.kind == kind
+                    && s.p1.dist(Vec2::new(x, y)) < 0.001
+                    && s.p2.dist(Vec2::new(u, v)) < 0.001
+            })
+        };
+        assert!(line(Fold, 282.5, 316.5, 307.5, 316.5));
+        assert!(line(Fold, 282.5, 336.5, 307.5, 336.5));
+        assert!(line(Cut, 288.5, 353.5, 301.5, 353.5));
+        assert!(line(Fold, 11.5, 454.5, 45.75, 454.5));
+        assert!(line(Fold, 72.25, 454.5, 106.5, 454.5));
+        assert!(line(Cut, 47.25, 456.75, 70.75, 456.75));
+        assert!(line(Cut, 11.5, 454.5, 11.5, 453.));
+        assert!(line(Cut, 10.75, 479., 107.25, 479.));
+        assert!(line(Cut, 230.75, 348., 233.75, 345.));
+        assert!(line(Cut, 359.25, 348., 356.25, 345.));
+        let curves = crate::geometry::intact_curves(&doc, &Default::default());
+        assert_eq!(curves.len(), doc.bezier_paths.len());
+        assert_eq!(
+            curves
+                .values()
+                .filter(|p| p.nodes[0].anchor.y > 300.)
+                .count(),
+            8
+        );
+        let svg = crate::io_cad::export_svg_1to1(&doc);
+        assert_eq!(svg.matches(" C ").count(), curves.len());
+        let dxf = crate::io_cad::export_dxf_1to1(&doc);
+        assert_eq!(dxf.matches("\nARC\n").count(), curves.len());
+        let imported = crate::io_cad::import_dxf(&dxf).unwrap();
+        assert_eq!(imported.bezier_paths.len(), curves.len());
+    }
+
+    #[test]
+    fn setback_retains_common_center_and_trims_both_creases() {
+        for swap in [false, true] {
+            let mut c = Carton {
+                snap_swap: swap,
+                ..Default::default()
+            };
+            let mut doc = c.document();
+            for drop in [1., 0.3, 1.5, 3., 0.]
+                .into_iter()
+                .chain((3..=120).map(|d| d as f64 / 10.))
+            {
+                c.bottom_drop = drop;
+                Layout::detect(&doc).unwrap().apply(&mut doc, c).unwrap();
+                let fresh = c.document();
+                assert_eq!(doc.segments.len(), fresh.segments.len());
+                let graph = crate::planar::build_planar_graph(&doc, None);
+                let direct = crate::planar::build_planar_graph(&fresh, None);
+                assert_eq!(
+                    direct.solid_face_count(),
+                    13,
+                    "fresh drop {drop} swap {swap}"
+                );
+                assert_eq!(graph.solid_face_count(), 13, "drop {drop} swap {swap}");
+                assert_eq!(graph.hinges.len(), 12);
+                assert_eq!(
+                    crate::geometry::intact_curves(&doc, &Default::default()).len(),
+                    doc.bezier_paths.len()
+                );
+                let folds: Vec<_> = doc
+                    .segments
+                    .iter()
+                    .filter(|s| {
+                        s.kind == Fold
+                            && (s.p1.y + drop).abs() < 1e-6
+                            && (s.p2.y + drop).abs() < 1e-6
+                    })
+                    .collect();
+                assert_eq!(folds.len(), 4);
+                for s in folds {
+                    for end in [s.p1, s.p2] {
+                        // A crease can meet the interior of a tangent cut, or
+                        // intersect the radius just before the point of tangency.
+                        let on_cut = doc.segments.iter().any(|t| {
+                            let d = t.p2 - t.p1;
+                            let nearest =
+                                t.p1 + d * ((end - t.p1).dot(d) / d.len_sq()).clamp(0., 1.);
+                            t.kind == Cut && nearest.dist(end) < 1e-6
+                        });
+                        let on_arc = drop <= 1.5
+                            && [0., 120., 180., 300., 360.]
+                                .iter()
+                                .any(|&x| (end.dist(Vec2::new(x, -1.5)) - 1.5).abs() < 1e-7);
+                        assert!(on_cut || on_arc);
+                    }
+                }
+                for x in [120., 180., 300.] {
+                    let crest = Vec2::new(x, 0.);
+                    let center = Vec2::new(x, -1.5);
+                    let mut branches = 0;
+                    for p in &doc.bezier_paths {
+                        if !p.nodes.iter().any(|n| n.anchor.dist(crest) < 1e-6) {
+                            continue;
+                        }
+                        branches += 1;
+                        for n in &p.nodes {
+                            let tangent = n.handle_in.or(n.handle_out).unwrap() - n.anchor;
+                            assert!((n.anchor.dist(center) - 1.5).abs() < 1e-6);
+                            assert!(tangent.dot(n.anchor - center).abs() < 1e-6);
+                            if n.anchor.dist(crest) > 1e-6 {
+                                let line = doc
+                                    .segments
+                                    .iter()
+                                    .find(|s| {
+                                        s.kind == Cut
+                                            && s.group_id.is_none()
+                                            && (s.p1.dist(n.anchor) < 1e-6
+                                                || s.p2.dist(n.anchor) < 1e-6)
+                                    })
+                                    .unwrap();
+                                assert!((line.p2 - line.p1).dot(n.anchor - center).abs() < 1e-6);
+                            }
+                        }
+                    }
+                    assert_eq!(branches, 2, "x {x}, drop {drop}");
+                }
             }
         }
     }

@@ -504,10 +504,12 @@ pub fn build_planar_graph_with_options(
         ..Default::default()
     };
 
+    let precise = doc.carton.is_some() && !doc.bezier_paths.is_empty();
+    let min_segment = if precise { 0.05 } else { MIN_SEG_LEN };
     let raw: Vec<RawSeg> = doc
         .segments
         .iter()
-        .filter(|s| s.length() >= MIN_SEG_LEN && !is_auxiliary_segment(s))
+        .filter(|s| s.length() >= min_segment && !is_auxiliary_segment(s))
         .map(|s| RawSeg {
             p1: s.p1,
             p2: s.p2,
@@ -532,12 +534,15 @@ pub fn build_planar_graph_with_options(
 
     // 1. Collect split parameters for every segment (proper intersections + T-junctions)
     let n = raw.len();
-    let splits = split_parameters(n, SPLIT_EPS, |i| Some((raw[i].p1, raw[i].p2)));
+    // Parametric creases can meet an arc less than 0.25 mm from its
+    // tangency. Keep these distinct vertices regardless of insertion order.
+    let (split_eps, weld_eps) = if precise { (0.04, 0.05) } else { (SPLIT_EPS, WELD_EPS) };
+    let splits = split_parameters(n, split_eps, |i| Some((raw[i].p1, raw[i].p2)));
 
     // 2. Weld vertices within WELD_EPS and deduplicate edges
     let mut verts: Vec<Vec2> = Vec::new();
     let mut grid_cells: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
-    let cell_size = WELD_EPS * 2.0;
+    let cell_size = weld_eps * 2.0;
 
     let mut add_or_weld = |pt: Vec2| -> usize {
         let cx = (pt.x / cell_size).floor() as i64;
@@ -546,7 +551,7 @@ pub fn build_planar_graph_with_options(
             for dy in -1..=1 {
                 if let Some(bucket) = grid_cells.get(&(cx.saturating_add(dx), cy.saturating_add(dy))) {
                     for &vid in bucket {
-                        if verts[vid].dist(pt) <= WELD_EPS {
+                        if verts[vid].dist(pt) <= weld_eps {
                             return vid;
                         }
                     }
@@ -567,7 +572,7 @@ pub fn build_planar_graph_with_options(
         for w in splits[i].windows(2) {
             let p1 = s.p1 + dir * w[0];
             let p2 = s.p1 + dir * w[1];
-            if p1.dist(p2) < MIN_SEG_LEN {
+            if p1.dist(p2) < min_segment {
                 continue;
             }
             let u = add_or_weld(p1);

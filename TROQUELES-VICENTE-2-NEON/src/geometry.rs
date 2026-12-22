@@ -1532,6 +1532,29 @@ pub fn rebuild_bezier_segments(doc: &mut Document, path_id: u64) -> usize {
     added
 }
 
+/// Use native curves only while their CAD samples still form the original
+/// contiguous path. A partial cut, hidden layer or recoloring must stay visible.
+pub fn intact_curves<'a>(doc: &'a Document, circles: &HashSet<u64>) -> HashMap<u64, &'a crate::model::BezierPath> {
+    let mut paths: HashMap<_,_> = doc.bezier_paths.iter()
+        .filter(|p| p.nodes.len() >= 2).map(|p| (p.id,p)).collect();
+    if paths.is_empty() {return paths;}
+    let mut ends = HashMap::new();
+    for s in &doc.segments {
+        let Some(id) = s.group_id else {continue};
+        let Some(path) = paths.get(&id) else {continue};
+        let prev = ends.insert(id,s.p2).unwrap_or(path.nodes[0].anchor);
+        if s.kind != path.kind || s.stroke_color != path.stroke_color
+            || circles.contains(&s.id) || s.p1.dist(prev) > 1e-5 {
+            paths.remove(&id);
+        }
+    }
+    paths.retain(|id,p| {
+        let last = if p.closed {0} else {p.nodes.len()-1};
+        ends.get(id).is_some_and(|pt| pt.dist(p.nodes[last].anchor) < 1e-5)
+    });
+    paths
+}
+
 /// Removes any `BezierPath` from `doc.bezier_paths` whose sampled segments have all been deleted.
 pub fn prune_orphaned_bezier_paths(doc: &mut Document) {
     if doc.bezier_paths.is_empty() {

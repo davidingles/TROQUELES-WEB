@@ -95,7 +95,9 @@ impl Drawing<'_> {
             let pts: Vec<_> = (0..=steps)
                 .map(|i| xy(point(start + sweep * i as f64 / steps as f64)))
                 .collect();
+            let first = self.doc.segments.len();
             crate::geometry::emit_polyline_segments(&mut self.doc, &pts, 0.08, kind, custom, None);
+            super::preserve_arc(&mut self.doc,first,start,sweep,|t|xy(point(t)));
         };
         match e {
             E::Line(l) => {
@@ -157,8 +159,9 @@ mod tests {
         let (doc, skipped) = import(path).unwrap();
         assert_eq!(skipped, 0);
         assert_eq!(doc.texts.len(), 103);
+        assert!(!doc.bezier_paths.is_empty());
         // Longitudes analíticas del inventario de bandejas, incluidos los bloques.
-        // Las curvas se convierten en cuerdas para el editor 2D.
+        // Las longitudes se calculan sobre las muestras del grafo de plegado.
         assert!((doc.total_cut_length_mm() - 283329.804).abs() < 10.);
         assert!((doc.total_fold_length_mm() - 137712.302).abs() < 1.);
     }

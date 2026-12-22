@@ -2632,6 +2632,24 @@ pub fn draw_cad_background_and_grid(
     }
 }
 
+pub fn paint_bezier(
+    painter: &Painter, path: &crate::model::BezierPath,
+    screen: impl Fn(Vec2) -> Pos2, stroke: Stroke,
+) {
+    for (a,b) in path.nodes.iter().zip(path.nodes.iter().cycle().skip(1))
+        .take(path.nodes.len() - usize::from(!path.closed)) {
+        if a.handle_out.is_none() && b.handle_in.is_none() {
+            painter.line_segment([screen(a.anchor),screen(b.anchor)],stroke);
+        } else {
+            painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                [screen(a.anchor),screen(a.handle_out.unwrap_or(a.anchor)),
+                 screen(b.handle_in.unwrap_or(b.anchor)),screen(b.anchor)],
+                false,Color32::TRANSPARENT,stroke,
+            ));
+        }
+    }
+}
+
 pub fn draw_cad_entities(
     painter: &Painter,
     canvas_rect: Rect,
@@ -2730,6 +2748,10 @@ pub fn draw_cad_entities(
     let c_min_y = min_wy - margin;
     let c_max_y = max_wy + margin;
 
+    let mut curves = crate::geometry::intact_curves(doc, &spatial.circle_seg_ids);
+    let mut drawn = HashSet::new();
+    let selected_paths: HashSet<_> = doc.segments.iter()
+        .filter(|s| selected_ids.contains(&s.id)).filter_map(|s| s.group_id).collect();
     for seg in &doc.segments {
         if spatial.circle_seg_ids.contains(&seg.id) {
             continue; // Rendered below as a true mathematical GPU circle (zero facets!)
@@ -2762,6 +2784,15 @@ pub fn draw_cad_entities(
         } else {
             1.35_f32
         };
+        if let Some(id) = seg.group_id {
+            if drawn.contains(&id) {continue;}
+            if let Some(path) = curves.remove(&id) {
+                let col = if selected_paths.contains(&id) || selected_ids.contains(&id) {sel_col} else {col};
+                paint_bezier(&p, path, |pt| cam.world_to_screen(canvas_rect,pt), Stroke::new(stroke_w,col));
+                drawn.insert(id);
+                continue;
+            }
+        }
         p.line_segment([a, b], Stroke::new(stroke_w, col));
     }
 

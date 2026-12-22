@@ -21,7 +21,7 @@ impl Layout {
             return None;
         }
         if let Some(params) = doc.carton {
-            let b = params.drop_for(-1.);
+            let b = params.body_bottom();
             let h = params.crease_top(1) - b;
             let x = params.faces[0];
             for s in &doc.segments {
@@ -171,12 +171,14 @@ impl Layout {
     pub(super) fn apply(self, doc: &mut Document, mut next: Carton) -> Result<(), String> {
         let old = self.params;
         let mut baseline = old.document().segments;
-        let mut target = next.document().segments;
+        let generated = next.document();
+        let mut target = generated.segments;
         let width = old.faces.iter().sum::<f64>();
         for change in baseline.iter_mut().chain(&mut target) {
             change.p1 = change.p1.add(self.origin);
             change.p2 = change.p2.add(self.origin);
         }
+        let generated_samples: Vec<_> = target.iter().filter(|s| s.group_id.is_some()).cloned().collect();
         // Only replace an imported end when its controls have changed.
         // On native ends match individual segments, preserving IDs, artwork,
         // unrelated cuts, user modifications and the opposite closure.
@@ -220,9 +222,13 @@ impl Layout {
         }
 
         let mut remove = std::collections::HashSet::new();
+        let mut shared_samples = Vec::new();
         for s in baseline {
             if let Some(i) = target.iter().position(|t| same(&s, t)) {
-                target.swap_remove(i);
+                let shared = target.swap_remove(i);
+                if shared.group_id.is_some() {
+                    shared_samples.push(shared);
+                }
                 continue;
             }
             let Some(found) = doc
@@ -240,10 +246,36 @@ impl Layout {
         if remove.is_empty() && target.is_empty() {
             return Ok(());
         }
+        // A new intersection can split just one sample of an arc. Replace
+        // that entire curve, keeping its samples ordered and its handles linked.
+        let changed_groups: std::collections::HashSet<_> = doc.segments.iter()
+            .filter(|s| remove.contains(&s.id)).filter_map(|s| s.group_id).collect();
+        let new_groups: std::collections::HashSet<_> = target.iter().filter_map(|s| s.group_id).collect();
+        for sample in shared_samples.iter().filter(|s| s.group_id.is_some_and(|id| new_groups.contains(&id))) {
+            if let Some(s) = doc.segments.iter().find(|s| same(sample,s)) {
+                remove.insert(s.id);
+            }
+        }
         doc.push_undo();
         doc.segments.retain(|s| !remove.contains(&s.id));
-        for s in target {
+        doc.bezier_paths.retain(|p| !changed_groups.contains(&p.id)
+            || doc.segments.iter().any(|s| s.group_id == Some(p.id)));
+        for s in target.into_iter().filter(|s| s.group_id.is_none()) {
             doc.add_segment(s.p1, s.p2, s.kind, None, None);
+        }
+        for mut path in generated.bezier_paths.into_iter().filter(|p| new_groups.contains(&p.id)) {
+            let id = doc.alloc_id();
+            for s in generated_samples.iter().filter(|s| s.group_id == Some(path.id)) {
+                doc.add_segment(s.p1, s.p2, s.kind, None, Some(id));
+            }
+            path.id = id;
+            for node in &mut path.nodes {
+                node.anchor = node.anchor + self.origin;
+                for p in [&mut node.handle_in, &mut node.handle_out].into_iter().flatten() {
+                    *p = *p + self.origin;
+                }
+            }
+            doc.bezier_paths.push(path);
         }
         doc.carton = Some(next);
         doc.mark_changed();

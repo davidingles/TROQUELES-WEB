@@ -67,6 +67,26 @@ pub fn export_svg_1to1(doc: &Document) -> String {
         }
     }
 
+    let curves = crate::geometry::intact_curves(doc, &circle_seg_ids);
+    let export_curves = |out: &mut String, kind| {
+        for path in doc.bezier_paths.iter().filter(|p| p.kind == kind && curves.contains_key(&p.id)) {
+            let xy = |p: Vec2| format!("{:.5} {:.5}", p.x-min_x+margin, max_y-p.y+margin);
+            let mut d = format!("M {}",xy(path.nodes[0].anchor));
+            for (a,b) in path.nodes.iter().zip(path.nodes.iter().cycle().skip(1))
+                .take(path.nodes.len() - usize::from(!path.closed)) {
+                if a.handle_out.is_some() || b.handle_in.is_some() {
+                    d.push_str(&format!(" C {} {} {}",xy(a.handle_out.unwrap_or(a.anchor)),
+                        xy(b.handle_in.unwrap_or(b.anchor)),xy(b.anchor)));
+                } else {
+                    d.push_str(&format!(" L {}",xy(b.anchor)));
+                }
+            }
+            if path.closed {d.push_str(" Z");}
+            let [r,g,b] = path.stroke_color.unwrap_or(kind.default_rgb());
+            out.push_str(&format!("    <path d=\"{d}\" stroke=\"#{r:02x}{g:02x}{b:02x}\"/>\n"));
+        }
+    };
+
     // Cut layer
     let [cr, cg, cb] = StrokeKind::Cut.default_rgb();
     out.push_str(&format!(
@@ -89,8 +109,10 @@ pub fn export_svg_1to1(doc: &Document) -> String {
             }
         }
     }
+    export_curves(&mut out, StrokeKind::Cut);
     for s in &doc.segments {
-        if s.kind != StrokeKind::Cut || circle_seg_ids.contains(&s.id) {
+        if s.kind != StrokeKind::Cut || circle_seg_ids.contains(&s.id)
+            || s.group_id.is_some_and(|id| curves.contains_key(&id)) {
             continue;
         }
         let x1 = s.p1.x - min_x + margin;
@@ -125,8 +147,10 @@ pub fn export_svg_1to1(doc: &Document) -> String {
             ));
         }
     }
+    export_curves(&mut out, StrokeKind::Fold);
     for s in &doc.segments {
-        if s.kind != StrokeKind::Fold || circle_seg_ids.contains(&s.id) {
+        if s.kind != StrokeKind::Fold || circle_seg_ids.contains(&s.id)
+            || s.group_id.is_some_and(|id| curves.contains_key(&id)) {
             continue;
         }
         let x1 = s.p1.x - min_x + margin;
@@ -1297,6 +1321,28 @@ pub fn import_svg(svg_text: &str) -> Result<Document, String> {
 // EXPORT DXF 1:1 MILLIMETERS (AC1009 / R12)
 // ============================================================================
 
+// AC1009 stores circular arcs exactly. Only convert cubic spans whose end
+// tangents and handle lengths agree with the same circular construction.
+fn dxf_arc(a: &BezierNode, b: &BezierNode) -> Option<(Vec2, f64, f64, f64)> {
+    let t = a.handle_out? - a.anchor;
+    let u = b.anchor - b.handle_in?;
+    let normal = Vec2::new(-t.y,t.x).normalized()?;
+    let chord = b.anchor - a.anchor;
+    let denom = 2. * normal.dot(chord);
+    if denom.abs() < 1e-8 {return None;}
+    let center = a.anchor + normal * (chord.len_sq()/denom);
+    let p = a.anchor-center;
+    let q = b.anchor-center;
+    let sweep = p.cross(q).atan2(p.dot(q));
+    let k = 4./3.*(sweep/4.).tan();
+    if (t-Vec2::new(-p.y,p.x)*k).len()>1e-6 || (u-Vec2::new(-q.y,q.x)*k).len()>1e-6 {
+        return None;
+    }
+    let deg = |v:Vec2| v.y.atan2(v.x).to_degrees().rem_euclid(360.);
+    let (start,end) = if sweep>0. {(deg(p),deg(q))} else {(deg(q),deg(p))};
+    Some((center,p.len(),start,end))
+}
+
 pub fn export_dxf_1to1(doc: &Document) -> String {
     let mut out = String::with_capacity(doc.segments.len() * 110 + 600);
     // Header
@@ -1331,8 +1377,24 @@ pub fn export_dxf_1to1(doc: &Document) -> String {
             c.center.x, c.center.y, c.radius
         ));
     }
+    let mut curves = crate::geometry::intact_curves(doc,&circle_seg_ids);
+    for path in &doc.bezier_paths {
+        if !curves.contains_key(&path.id) {continue;}
+        let spans: Option<Vec<_>> = path.nodes.windows(2).map(|p|dxf_arc(&p[0],&p[1])).collect();
+        let Some(spans) = spans.filter(|_|!path.closed) else {
+            curves.remove(&path.id);
+            continue;
+        };
+        let (layer,color) = if path.kind == StrokeKind::Cut {("CUT",5)} else {("CREASE",1)};
+        for (center,r,start,end) in spans {
+            out.push_str(&format!(
+                "0\nARC\n8\n{layer}\n62\n{color}\n10\n{:.6}\n20\n{:.6}\n30\n0.0\n40\n{r:.6}\n50\n{start:.8}\n51\n{end:.8}\n",
+                center.x,center.y
+            ));
+        }
+    }
     for s in &doc.segments {
-        if circle_seg_ids.contains(&s.id) {
+        if circle_seg_ids.contains(&s.id) || s.group_id.is_some_and(|id|curves.contains_key(&id)) {
             continue;
         }
         let (layer, color) = match s.kind {
@@ -1353,6 +1415,25 @@ pub fn export_dxf_1to1(doc: &Document) -> String {
 // ============================================================================
 
 pub mod dwg;
+
+// The drawing graph needs samples, but the editable curve keeps its own
+// handles. Derivatives from opposite quadrants also work for rotated ellipses.
+fn preserve_arc(doc: &mut Document, first:usize, start:f64, sweep:f64, point:impl Fn(f64)->Vec2) {
+    use std::f64::consts::{FRAC_PI_2,TAU};
+    if first==doc.segments.len() || sweep<=0. || sweep>=TAU-1e-8 {return;}
+    let id=doc.alloc_id();
+    for s in &mut doc.segments[first..] {s.group_id=Some(id);}
+    let n=(sweep/FRAC_PI_2).ceil() as usize;
+    let step=sweep/n as f64;
+    let nodes=(0..=n).map(|i|{
+        let t=start+step*i as f64;
+        let anchor=point(t);
+        let tangent=(point(t+FRAC_PI_2)-point(t-FRAC_PI_2))*(2./3.*(step/4.).tan());
+        BezierNode{anchor,handle_in:(i>0).then_some(anchor-tangent),handle_out:(i<n).then_some(anchor+tangent)}
+    }).collect();
+    let sample=&doc.segments[first];
+    doc.bezier_paths.push(BezierPath{id,kind:sample.kind,stroke_color:sample.stroke_color,nodes,closed:false});
+}
 
 fn dxf_kind(layer: &str, color: i32, linetype: &str) -> StrokeKind {
     let l = layer.to_ascii_lowercase();
@@ -1607,6 +1688,7 @@ pub fn import_dxf(dxf_text: &str) -> Result<Document, String> {
                         let max_steps =
                             ((sweep.to_radians() * r / 0.10).floor() as usize).max(1);
                         let steps = ((sweep / 7.5).ceil() as usize).clamp(1, 64).min(max_steps);
+                        let first = doc.segments.len();
                         for k in 0..steps {
                             let t0 = (a0_deg + sweep * (k as f64 / steps as f64)).to_radians();
                             let t1 = (a0_deg + sweep * ((k + 1) as f64 / steps as f64)).to_radians();
@@ -1618,6 +1700,8 @@ pub fn import_dxf(dxf_text: &str) -> Result<Document, String> {
                                 None,
                             );
                         }
+                        preserve_arc(&mut doc, first, a0_deg.to_radians(), sweep.to_radians(),
+                            |t| Vec2::new(cx+r*t.cos(),cy+r*t.sin()));
                     }
                 }
                 _ => {
