@@ -120,6 +120,7 @@ fn photo_and_notes_can_be_picked_hidden_and_cleared_independently() {
         name: "print".into(),
     });
     art.items.push(renderer_2d::PaintItem {
+        layer: Default::default(),
         kind: renderer_2d::PaintItemKind::Stroke {
             pts: vec![Vec2::ZERO],
             radius_mm: 3.,
@@ -256,4 +257,107 @@ fn eye_and_lock_are_distinct_targets_in_the_left_column() {
         }
     }
     assert!(app.layers == Layers::default());
+}
+
+#[test]
+fn assigned_objects_keep_their_layer_across_save_hide_lock_and_clear() {
+    let mut app = drawing();
+    let id = app.doc.segments[0].id;
+    let dim = app.doc.dimensions[0].id;
+    app.selected.extend([id, dim]);
+    app.add_layer();
+    let k = Kind::Custom(0);
+    app.layers.names.insert(k.index(), "Auxiliar".into());
+    app.assign_layer(k);
+    app.select_layer(Kind::Die);
+    assert!(!app.selected.contains(&id));
+    app.select_layer(k);
+    assert_eq!(app.selected, HashSet::from([id, dim]));
+    app.change_layer(k, false);
+    assert!(app.selected.is_empty());
+    app.select_all();
+    assert!(!app.selected.contains(&id));
+    app.change_layer(k, false);
+    app.change_layer(k, true);
+    let doc = app.visible_export();
+    assert!(!doc.segments.iter().any(|s| s.id == id));
+    assert!(doc.dimensions.is_empty());
+    let saved = serde_json::to_vec(&app.project()).unwrap();
+    let mut copy = CadApp::default();
+    copy.restore_project(
+        &egui::Context::default(),
+        serde_json::from_slice(&saved).unwrap(),
+    );
+    assert!(copy.layers == app.layers);
+    copy.change_layer(k, true);
+    copy.clear_layer(Kind::Die);
+    assert_eq!(copy.doc.segments.len(), 1);
+    copy.select_layer(k);
+    assert_eq!(copy.selected, HashSet::from([id, dim]));
+    copy.assign_layer(Kind::Print);
+    copy.clear_layer(k);
+    assert_eq!(copy.doc.segments.len(), 1);
+    copy.clear_layer(Kind::Print);
+    assert!(copy.doc.segments.is_empty() && copy.doc.dimensions.is_empty());
+}
+
+#[test]
+fn layer_arrow_and_inline_rename_use_separate_targets() {
+    let mut app = drawing();
+    let ctx = egui::Context::default();
+    let id = app.doc.segments[0].id;
+    app.selected.insert(id);
+    app.add_layer();
+    let kind = Kind::Custom(0);
+    let frame = |app: &mut CadApp, events| {
+        let mut row = egui::Id::NULL;
+        let _ = ctx.run(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::SidePanel::left("test")
+                    .exact_width(248.)
+                    .show(ctx, |ui| {
+                        row = ui.id().with(("custom-layer", 0usize));
+                        app.show_layers(ui);
+                    });
+            },
+        );
+        row
+    };
+    let row = frame(&mut app, vec![]);
+    let enter = || egui::Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    };
+    frame(&mut app, vec![egui::Event::Text("Corte".into()), enter()]);
+    assert_eq!(app.layers.name(kind), "Corte");
+    frame(&mut app, vec![]);
+    let click = |app: &mut CadApp, target| {
+        let pos = ctx.read_response(target).unwrap().rect.center();
+        for pressed in [true, false] {
+            frame(
+                app,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+        }
+    };
+    click(&mut app, row.with(3usize));
+    assert!(app.layers.owner(id, Kind::Die) == kind);
+    click(&mut app, row.with("name"));
+    click(&mut app, row.with("name"));
+    assert!(app.layer_edit.is_some());
 }

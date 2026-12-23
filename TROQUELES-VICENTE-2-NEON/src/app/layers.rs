@@ -16,21 +16,26 @@ impl Layer {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Layers {
     pub die: Layer,
     pub dims: Layer,
     pub print: Layer,
     pub notes: Layer,
+    names: std::collections::BTreeMap<usize, String>,
+    custom: Vec<Layer>,
+    owners: std::collections::BTreeMap<u64, Kind>,
+    photo: Option<Kind>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Kind {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub(crate) enum Kind {
     Die,
     Dims,
     Print,
     Notes,
+    Custom(usize),
 }
 
 const ROWS: [Kind; 4] = [Kind::Die, Kind::Dims, Kind::Print, Kind::Notes];
@@ -43,12 +48,23 @@ pub(super) struct Sweep {
 }
 
 impl Kind {
+    fn index(self) -> usize {
+        match self {
+            Self::Die => 0,
+            Self::Dims => 1,
+            Self::Print => 2,
+            Self::Notes => 3,
+            Self::Custom(i) => 4 + i,
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Die => "Troquel",
             Self::Dims => "Cotas",
             Self::Print => "Arte Final",
             Self::Notes => "Apuntes",
+            Self::Custom(_) => "Capa",
         }
     }
 
@@ -57,6 +73,7 @@ impl Kind {
             Self::Die => "Vectores, guías, rellenos y textos CAD",
             Self::Dims => "Cotas manuales y automáticas",
             Self::Print => "Impresión, imagen y fondo de la textura",
+            Self::Custom(_) => "Contenido personalizado",
             Self::Notes => "Indicaciones, dibujos y textos de Textura",
         }
     }
@@ -66,25 +83,61 @@ impl Kind {
             Self::Die => Color32::from_rgb(28, 144, 255),
             Self::Dims => Color32::from_rgb(30, 194, 122),
             Self::Print => Color32::from_rgb(176, 117, 249),
+            Self::Custom(_) => Color32::from_rgb(35, 190, 195),
             Self::Notes => Color32::from_rgb(245, 165, 48),
         }
     }
 }
 
 impl Layers {
+    fn rows(&self) -> Vec<Kind> {
+        ROWS.into_iter()
+            .chain((0..self.custom.len()).map(Kind::Custom))
+            .collect()
+    }
+    fn name(&self, k: Kind) -> &str {
+        self.names
+            .get(&k.index())
+            .map(String::as_str)
+            .unwrap_or(k.label())
+    }
+    fn state(&self, k: Kind) -> Layer {
+        match k {
+            Kind::Die => self.die,
+            Kind::Dims => self.dims,
+            Kind::Print => self.print,
+            Kind::Notes => self.notes,
+            Kind::Custom(i) => self.custom.get(i).copied().unwrap_or_default(),
+        }
+    }
+    pub(super) fn owner(&self, id: u64, base: Kind) -> Kind {
+        self.owners.get(&id).copied().unwrap_or(base)
+    }
+    pub(super) fn editable(&self, id: u64, base: Kind) -> bool {
+        self.state(self.owner(id, base)).editable()
+    }
+    pub(super) fn filtered(&self) -> bool {
+        self.owners.values().any(|&k| self.state(k).hidden)
+            || (!self.owners.is_empty() && (self.die.hidden || self.dims.hidden))
+    }
+    fn photo_owner(&self) -> Kind {
+        self.photo.unwrap_or(Kind::Print)
+    }
+
     pub(super) fn pick_paint(
-        self,
+        &self,
         art: &ArtworkOverlay,
         pt: Vec2,
         tolerance: f64,
     ) -> Option<PaintSelection> {
-        if self.notes.editable() {
+        if art.show_notes {
             if let Some(i) = art.hit_test_item_world(pt, tolerance) {
                 return Some(PaintSelection::Item(i));
             }
         }
-        (self.print.editable() && art.photo.as_ref().is_some_and(|p| p.contains_world(pt)))
-            .then_some(PaintSelection::Photo)
+        (self.state(self.photo_owner()).editable()
+            && art.photo.as_ref().is_some_and(|p| p.contains_world(pt)))
+        .then_some(PaintSelection::Photo)
     }
     fn get_mut(&mut self, kind: Kind) -> &mut Layer {
         match kind {
@@ -92,13 +145,24 @@ impl Layers {
             Kind::Dims => &mut self.dims,
             Kind::Print => &mut self.print,
             Kind::Notes => &mut self.notes,
+            Kind::Custom(i) => &mut self.custom[i],
         }
     }
 
-    pub(super) fn paint_editable(self, selection: PaintSelection) -> bool {
+    pub(super) fn paint_editable(
+        &self,
+        selection: PaintSelection,
+        art: Option<&ArtworkOverlay>,
+    ) -> bool {
         match selection {
-            PaintSelection::Photo | PaintSelection::Print => self.print.editable(),
-            PaintSelection::Item(_) | PaintSelection::Notes => self.notes.editable(),
+            PaintSelection::Photo | PaintSelection::Print => {
+                self.state(self.photo_owner()).editable()
+            }
+            PaintSelection::Item(i) => art.and_then(|a| a.items.get(i)).is_some_and(|item| {
+                self.state(item.layer.owner.unwrap_or(Kind::Notes))
+                    .editable()
+            }),
+            PaintSelection::Notes => self.notes.editable(),
         }
     }
 }
@@ -168,7 +232,10 @@ impl CadApp {
         } else {
             "Desbloquea"
         };
-        self.status = format!("{action} la capa «{}» para editarla.", kind.label());
+        self.status = format!(
+            "{action} la capa «{}» para editarla.",
+            self.layers.name(kind)
+        );
         false
     }
 
@@ -176,32 +243,100 @@ impl CadApp {
         if self.selected.is_empty() {
             return;
         }
-        let layers = self.layers;
-        if !layers.die.editable() || !layers.dims.editable() {
-            if layers.die.editable() {
-                for d in &self.doc.dimensions {
-                    self.selected.remove(&d.id);
+        let layers = &self.layers;
+        if !layers.die.editable() || !layers.dims.editable() || !layers.owners.is_empty() {
+            let dims: HashSet<_> = self.doc.dimensions.iter().map(|d| d.id).collect();
+            self.selected.retain(|id| {
+                layers.editable(
+                    *id,
+                    if dims.contains(id) {
+                        Kind::Dims
+                    } else {
+                        Kind::Die
+                    },
+                )
+            });
+        }
+    }
+
+    fn add_layer(&mut self) {
+        let n = self.layers.custom.len();
+        let k = Kind::Custom(n);
+        self.layers.custom.push(Layer::default());
+        let name = format!("Capa {}", n + 1);
+        self.layers.names.insert(k.index(), name.clone());
+        self.layer_edit = Some((k, name, true));
+        self.active_layer = Some(k);
+    }
+
+    fn assign_layer(&mut self, k: Kind) {
+        if !self.require_layer(k) {
+            return;
+        }
+        self.filter_layer_selection();
+        let mut count = 0;
+        if let (Some(sel), Some(art)) = (self.paint_selection, self.artwork.as_mut()) {
+            if !self.layers.paint_editable(sel, Some(art)) {
+                return;
+            }
+            match sel {
+                PaintSelection::Photo | PaintSelection::Print => {
+                    self.layers.photo = Some(k);
+                    count = 1;
                 }
-            } else if layers.dims.editable() {
-                let allowed: HashSet<_> = self.doc.dimensions.iter().map(|d| d.id).collect();
-                self.selected.retain(|id| allowed.contains(id));
-            } else {
-                self.selected.clear();
+                PaintSelection::Item(i) => {
+                    art.items[i].layer.owner = Some(k);
+                    count = 1;
+                }
+                PaintSelection::Notes => {
+                    for item in &mut art.items {
+                        if item.layer.owner.unwrap_or(Kind::Notes) == Kind::Notes {
+                            item.layer.owner = Some(k);
+                            count += 1;
+                        }
+                    }
+                }
+            }
+            self.paint_selection = None;
+            self.refresh_art_flags();
+        } else {
+            for &id in &self.selected {
+                self.layers.owners.insert(id, k);
+                count += 1;
+            }
+        }
+        if count == 0 {
+            self.status = "Selecciona primero los elementos que quieres mover.".into();
+            return;
+        }
+        self.active_layer = Some(k);
+        self.status = format!("{count} elementos en «{}».", self.layers.name(k));
+    }
+
+    pub(super) fn refresh_art_flags(&mut self) {
+        if let Some(art) = &mut self.artwork {
+            art.show_print = !self.layers.state(self.layers.photo_owner()).hidden;
+            art.show_notes = !self.layers.notes.hidden;
+            for item in &mut art.items {
+                let state = self.layers.state(item.layer.owner.unwrap_or(Kind::Notes));
+                item.layer.hidden = state.hidden;
+                item.layer.locked = state.locked;
+                art.show_notes |= !state.hidden;
             }
         }
     }
 
     pub(super) fn sync_art_layers(&mut self) {
+        self.refresh_art_flags();
         if let Some(art) = &mut self.artwork {
-            art.show_print = !self.layers.print.hidden;
-            art.show_notes = !self.layers.notes.hidden;
             art.recomposite_pixels(&self.planar);
         }
         self.mesh_3d_key = u64::MAX;
     }
 
     pub(super) fn change_layer(&mut self, kind: Kind, visibility: bool) {
-        if matches!(kind, Kind::Die | Kind::Dims) {
+        if matches!(kind, Kind::Die | Kind::Dims) || self.layers.owners.values().any(|&k| k == kind)
+        {
             self.commit_text_edit();
             if self.parts.draft_op.is_some() {
                 self.commit_draft_part();
@@ -217,7 +352,8 @@ impl CadApp {
             self.parts.hover_kind = None;
             self.parts.selected_face_centroids.clear();
             self.parts.selected_face_centroid = None;
-        } else {
+        }
+        if matches!(kind, Kind::Print | Kind::Notes | Kind::Custom(_)) || self.artwork.is_some() {
             self.paint_selection = None;
             self.paint_transform_drag = None;
             self.artwork_drag = None;
@@ -256,95 +392,132 @@ impl CadApp {
                 _ => {}
             }
         }
-        if visibility && matches!(kind, Kind::Print | Kind::Notes) {
-            self.sync_art_layers();
+        if self.artwork.is_some() {
+            if visibility {
+                self.sync_art_layers();
+            } else {
+                self.refresh_art_flags();
+            }
         }
         self.filter_layer_selection();
-        self.status = format!("Capa «{}» {desc}.", kind.label());
+        self.status = format!("Capa «{}» {desc}.", self.layers.name(kind));
     }
 
     pub(super) fn clear_layer(&mut self, kind: Kind) {
         if !self.require_layer(kind) {
             return;
         }
-        match kind {
-            Kind::Die | Kind::Dims => {
-                self.commit_text_edit();
-                if kind == Kind::Dims {
-                    self.doc.push_dim_undo(self.dims_mode);
-                } else {
-                    self.doc.push_undo();
-                }
-                self.parts.reset_all();
-                self.param_source = None;
-                self.selected.clear();
-                self.draft = None;
-                self.last_paste = None;
-                self.last_move = None;
-                self.transform_drag = None;
-                self.live_corner_drag = None;
-                self.active_spline_drag = None;
-                if kind == Kind::Die {
-                    self.doc.carton = None;
-                    self.doc.segments.clear();
-                    self.doc.guides.clear();
-                    self.doc.bezier_paths.clear();
-                    self.doc.texts.clear();
-                    self.doc.fills.clear();
-                    self.dieboard_group_id = None;
-                    self.measured_areas.clear();
-                    self.reset_pallet_state();
-                    self.preferred_base_pt = None;
-                    self.reset_3d_fold_state();
-                    self.library.active_model_num = None;
-                } else {
-                    self.doc.dimensions.clear();
-                    self.dims_mode = DimsMode::Hidden;
-                }
-                self.doc.mark_changed();
-                self.spatial.ensure_fresh(&self.doc);
-                self.planar
-                    .ensure_updated_with_auto_base(&self.doc, self.preferred_base_pt, false);
-                self.mesh_3d_key = u64::MAX;
-            }
-            Kind::Print | Kind::Notes => {
-                if self.artwork.is_none() {
-                    return;
-                }
-                self.push_artwork_undo();
-                if let Some(art) = &mut self.artwork {
-                    if kind == Kind::Print {
-                        art.photo = None;
-                        art.board_fill = None;
-                        art.name = "Textura".into();
-                        self.ai = ai::Panel::default();
-                    } else {
-                        art.items.clear();
+        self.commit_text_edit();
+        let l = &self.layers;
+        let belongs = |id, base| l.owner(id, base) == kind;
+        let mut removed = false;
+        macro_rules! empty {
+            ($field:ident,$base:expr) => {
+                if self.doc.$field.iter().any(|x| belongs(x.id, $base)) {
+                    if !removed {
+                        if kind == Kind::Dims {
+                            self.doc.push_dim_undo(self.dims_mode);
+                        } else {
+                            self.doc.push_undo();
+                        }
+                        removed = true;
                     }
+                    self.doc.$field.retain(|x| !belongs(x.id, $base));
                 }
-                self.paint_selection = None;
-                self.paint_transform_drag = None;
-                self.paint_active_stroke_idx = None;
-                self.paint_shape_start = None;
-                self.sync_art_layers();
-            }
+            };
         }
-        self.layer_undo = Some((kind, self.doc.revision));
-        self.status = format!("Se ha vaciado la capa «{}».", kind.label());
+        empty!(segments, Kind::Die);
+        empty!(guides, Kind::Die);
+        empty!(bezier_paths, Kind::Die);
+        empty!(texts, Kind::Die);
+        empty!(fills, Kind::Die);
+        let removed_geometry = removed;
+        empty!(dimensions, Kind::Dims);
+        if kind == Kind::Dims {
+            if !removed {
+                self.doc.push_dim_undo(self.dims_mode);
+            }
+            self.dims_mode = DimsMode::Hidden;
+        }
+        if removed || kind == Kind::Dims {
+            self.parts.reset_all();
+            self.param_source = None;
+            self.selected.clear();
+            self.draft = None;
+            self.last_move = None;
+            self.last_paste = None;
+            self.transform_drag = None;
+            self.live_corner_drag = None;
+            self.active_spline_drag = None;
+            if removed_geometry {
+                self.doc.carton = None;
+                self.dieboard_group_id = None;
+                self.measured_areas.clear();
+                self.reset_pallet_state();
+                self.preferred_base_pt = None;
+                self.reset_3d_fold_state();
+                self.library.active_model_num = None;
+            }
+            self.doc.mark_changed();
+            self.spatial.ensure_fresh(&self.doc);
+            self.planar
+                .ensure_updated_with_auto_base(&self.doc, self.preferred_base_pt, false);
+            self.mesh_3d_key = u64::MAX;
+        }
+        let print = self.layers.photo_owner() == kind;
+        let note = |item: &renderer_2d::PaintItem| item.layer.owner.unwrap_or(Kind::Notes) == kind;
+        if self
+            .artwork
+            .as_ref()
+            .is_some_and(|a| print || a.items.iter().any(note))
+        {
+            self.push_artwork_undo();
+            if let Some(art) = &mut self.artwork {
+                if print {
+                    art.photo = None;
+                    art.board_fill = None;
+                    art.name = "Textura".into();
+                    self.ai = ai::Panel::default();
+                }
+                art.items.retain(|i| !note(i));
+            }
+            self.paint_selection = None;
+            self.paint_transform_drag = None;
+            self.paint_active_stroke_idx = None;
+            self.paint_shape_start = None;
+            self.sync_art_layers();
+        }
+        self.layer_undo = Some((
+            if removed || kind == Kind::Dims {
+                Kind::Die
+            } else {
+                Kind::Notes
+            },
+            self.doc.revision,
+        ));
+        self.status = format!("Se ha vaciado la capa «{}».", self.layers.name(kind));
     }
 
     pub(super) fn visible_export(&self) -> Document {
         let mut d = Document::new();
-        if !self.layers.die.hidden {
-            d.segments.clone_from(&self.doc.segments);
-            d.bezier_paths.clone_from(&self.doc.bezier_paths);
-            d.guides.clone_from(&self.doc.guides);
-            d.texts.clone_from(&self.doc.texts);
-            d.fills.clone_from(&self.doc.fills);
+        macro_rules! visible {
+            ($field:ident,$base:expr) => {
+                d.$field = self
+                    .doc
+                    .$field
+                    .iter()
+                    .filter(|x| !self.layers.state(self.layers.owner(x.id, $base)).hidden)
+                    .cloned()
+                    .collect();
+            };
         }
-        if !self.layers.dims.hidden {
-            d.dimensions.clone_from(&self.doc.dimensions);
-        }
+        visible!(segments, Kind::Die);
+        visible!(guides, Kind::Die);
+        visible!(bezier_paths, Kind::Die);
+        visible!(texts, Kind::Die);
+        visible!(fills, Kind::Die);
+        visible!(dimensions, Kind::Dims);
+        d.mark_changed();
         d
     }
 
@@ -362,52 +535,73 @@ impl CadApp {
         if !self.require_layer(kind) {
             return;
         }
-        let count = match kind {
-            Kind::Die => {
-                self.select_all();
-                for dim in &self.doc.dimensions {
-                    self.selected.remove(&dim.id);
-                }
-                self.selected
-                    .extend(self.doc.fills.iter().map(|fill| fill.id));
-                self.selected.len()
-            }
-            Kind::Dims => {
-                self.select_all_dimensions();
-                self.selected.len()
-            }
-            Kind::Print | Kind::Notes => {
-                let Some(art) = &mut self.artwork else {
-                    self.status = format!("Capa «{}» vacía.", kind.label());
+        let layers = &self.layers;
+        macro_rules! select {
+            ($field:ident,$base:expr) => {
+                self.selected.extend(
+                    self.doc
+                        .$field
+                        .iter()
+                        .filter(|x| layers.owner(x.id, $base) == kind)
+                        .map(|x| x.id),
+                );
+            };
+        }
+        select!(segments, Kind::Die);
+        select!(guides, Kind::Die);
+        select!(bezier_paths, Kind::Die);
+        select!(texts, Kind::Die);
+        select!(fills, Kind::Die);
+        select!(dimensions, Kind::Dims);
+        let mut count = self.selected.len();
+        if count == 0 {
+            if let Some(art) = &mut self.artwork {
+                let mut notes = art
+                    .items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, i)| i.layer.owner.unwrap_or(Kind::Notes) == kind);
+                let selection = if layers.photo_owner() == kind
+                    && (art.photo.is_some() || art.board_fill.is_some())
+                {
+                    count =
+                        usize::from(art.photo.is_some()) + usize::from(art.board_fill.is_some());
+                    if art.board_fill.is_some() {
+                        PaintSelection::Print
+                    } else {
+                        PaintSelection::Photo
+                    }
+                } else if let Some((i, _)) = notes.next() {
+                    count = 1;
+                    if kind == Kind::Notes
+                        && art
+                            .items
+                            .iter()
+                            .all(|i| i.layer.owner.unwrap_or(Kind::Notes) == kind)
+                    {
+                        count = art.items.len();
+                        PaintSelection::Notes
+                    } else {
+                        PaintSelection::Item(i)
+                    }
+                } else {
+                    self.status = format!("Capa «{}» vacía.", layers.name(kind));
                     return;
                 };
-                let (selection, count) = if kind == Kind::Notes {
-                    (PaintSelection::Notes, art.items.len())
-                } else {
-                    let background = art.board_fill.is_some();
-                    (
-                        if background {
-                            PaintSelection::Print
-                        } else {
-                            PaintSelection::Photo
-                        },
-                        usize::from(background) + usize::from(art.photo.is_some()),
-                    )
-                };
-                if count > 0 {
-                    art.visible = true;
-                    self.set_tool(Tool::Texture);
-                    self.paint_tool = PaintTool::Move;
-                    self.texture_marker_active = true;
-                    self.texture_marker_eraser = false;
-                    self.paint_shape_start = None;
-                    self.paint_active_stroke_idx = None;
-                    self.paint_selection = Some(selection);
-                }
-                count
+                art.visible = true;
+                self.set_tool(Tool::Texture);
+                self.paint_tool = PaintTool::Move;
+                self.texture_marker_active = true;
+                self.texture_marker_eraser = false;
+                self.paint_shape_start = None;
+                self.paint_active_stroke_idx = None;
+                self.paint_selection = Some(selection);
             }
-        };
-        self.status = format!("Capa «{}» · Selección de {count} elementos.", kind.label());
+        }
+        self.status = format!(
+            "Capa «{}» · Selección de {count} elementos.",
+            self.layers.name(kind)
+        );
     }
 
     fn extend_sweep(&mut self, row: usize) {
@@ -415,7 +609,7 @@ impl CadApp {
             return;
         };
         // Include intermediate rows even if the pointer skipped them in one frame.
-        for &kind in &ROWS[row.min(sweep.last_row)..=row.max(sweep.last_row)] {
+        for &kind in &self.layers.rows()[row.min(sweep.last_row)..=row.max(sweep.last_row)] {
             let layer = *self.layers.get_mut(kind);
             let current = if sweep.visibility {
                 layer.hidden
@@ -454,227 +648,292 @@ impl CadApp {
         } else {
             Color32::from_rgb(30, 46, 68)
         };
-        ui.label(RichText::new("CAPAS").strong().size(12.0).color(ink));
-        ui.add_space(2.);
-        let (pressed, down, released, pos) = ui.input(|i| {
-            (
-                i.pointer.primary_pressed(),
-                i.pointer.primary_down(),
-                i.pointer.primary_released(),
-                i.pointer.interact_pos(),
-            )
-        });
-        if pressed || !(down || released) {
-            self.layer_sweep = None;
-        }
-        let mut rows = [Rect::NOTHING; 4];
-        for (row, kind) in ROWS.into_iter().enumerate() {
-            let layer = *self.layers.get_mut(kind);
-            let (r, _) = ui.allocate_exact_size(
-                EguiVec2::new(ui.available_width(), 27.),
-                egui::Sense::hover(),
-            );
-            rows[row] = r;
-            let p = ui.painter();
-            let y = r.center().y;
-            let x = r.left();
-            p.rect_filled(
-                r,
-                4.,
-                if ui.rect_contains_pointer(r) {
-                    hover
-                } else {
-                    normal
-                },
-            );
-            if self.active_layer == Some(kind) {
-                p.rect_filled(r, 4., kind.color().gamma_multiply(0.16));
-                p.rect_stroke(r, 4., (1., kind.color()), egui::StrokeKind::Inside);
-            }
-            p.rect_filled(
-                Rect::from_center_size(Pos2::new(x + 60., y), EguiVec2::new(4., 15.)),
-                2.,
-                kind.color(),
-            );
-            p.text(
-                Pos2::new(x + 70., y),
-                Align2::LEFT_CENTER,
-                kind.label(),
-                FontId::proportional(12.),
-                if layer.hidden { muted } else { ink },
-            );
-            let id = ui.id().with(("layer", kind.label()));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("CAPAS").strong().size(12.0).color(ink));
             if ui
-                .interact(
-                    Rect::from_min_max(
-                        Pos2::new(x + 55., r.top()),
-                        Pos2::new(r.right() - 28., r.bottom()),
-                    ),
-                    id.with("name"),
-                    egui::Sense::click(),
-                )
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(format!(
-                    "Seleccionar «{}» · {}",
-                    kind.label(),
-                    kind.detail()
-                ))
+                .small_button(RichText::new("+").strong().size(17.))
+                .on_hover_text("Crear capa")
                 .clicked()
             {
-                self.select_layer(kind);
-                ui.ctx().request_repaint();
+                self.add_layer();
             }
-            for (i, cx) in [x + 14., x + 40., r.right() - 15.].into_iter().enumerate() {
-                let enabled = i != 2 || layer.editable();
-                let button = Rect::from_center_size(Pos2::new(cx, y), EguiVec2::splat(24.));
-                let resp = ui.interact(
-                    button,
-                    id.with(i),
-                    if i < 2 {
-                        egui::Sense::click_and_drag()
-                    } else if enabled {
-                        egui::Sense::click()
-                    } else {
-                        egui::Sense::hover()
-                    },
-                );
-                let over = enabled && resp.hovered();
-                let col = if !enabled {
-                    muted.gamma_multiply(0.42)
-                } else if over && i == 2 {
-                    Color32::LIGHT_RED
-                } else if i == 1 && layer.locked {
-                    Color32::from_rgb(240, 163, 42)
-                } else if over || (i == 0 && !layer.hidden) {
-                    ink
-                } else {
-                    muted
-                };
-                if over {
-                    p.rect_filled(button, 4., col.gamma_multiply(0.12));
+        });
+        let panel_id = ui.id();
+        egui::ScrollArea::vertical()
+            .id_salt("layer-list")
+            .max_height(240.)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.add_space(2.);
+                let (pressed, down, released, pos) = ui.input(|i| {
+                    (
+                        i.pointer.primary_pressed(),
+                        i.pointer.primary_down(),
+                        i.pointer.primary_released(),
+                        i.pointer.interact_pos(),
+                    )
+                });
+                if pressed || !(down || released) {
+                    self.layer_sweep = None;
                 }
-                let s = Stroke::new(1.35_f32, col);
-                let pt = |dx, dy| Pos2::new(cx + dx, y + dy);
-                let line = |a, b| {
-                    p.line_segment([a, b], s);
-                };
-                let tip = match i {
-                    0 => {
-                        p.add(egui::Shape::closed_line(
-                            vec![
-                                pt(-8., 0.),
-                                pt(-4., -4.),
-                                pt(0., -5.),
-                                pt(4., -4.),
-                                pt(8., 0.),
-                                pt(4., 4.),
-                                pt(0., 5.),
-                                pt(-4., 4.),
-                            ],
-                            s,
-                        ));
-                        if layer.hidden {
-                            line(pt(-7., 7.), pt(7., -7.));
-                            "Mostrar"
+                let mut rows = vec![Rect::NOTHING; 4 + self.layers.custom.len()];
+                for (row, kind) in self.layers.rows().into_iter().enumerate() {
+                    let layer = *self.layers.get_mut(kind);
+                    let (r, _) = ui.allocate_exact_size(
+                        EguiVec2::new(ui.available_width(), 27.),
+                        egui::Sense::hover(),
+                    );
+                    rows[row] = r;
+                    let p = ui.painter().clone();
+                    let y = r.center().y;
+                    let x = r.left();
+                    p.rect_filled(
+                        r,
+                        4.,
+                        if ui.rect_contains_pointer(r) {
+                            hover
                         } else {
-                            p.circle_filled(pt(0., 0.), 2.5, col);
-                            "Ocultar"
-                        }
+                            normal
+                        },
+                    );
+                    if self.active_layer == Some(kind) {
+                        p.rect_filled(r, 4., kind.color().gamma_multiply(0.16));
+                        p.rect_stroke(r, 4., (1., kind.color()), egui::StrokeKind::Inside);
                     }
-                    1 => {
-                        p.rect_stroke(
-                            Rect::from_min_max(pt(-5., -1.), pt(5., 7.)),
-                            1.6,
-                            s,
-                            egui::StrokeKind::Middle,
+                    p.rect_filled(
+                        Rect::from_center_size(Pos2::new(x + 60., y), EguiVec2::new(4., 15.)),
+                        2.,
+                        kind.color(),
+                    );
+                    let name = self.layers.name(kind).to_owned();
+                    let id = match kind {
+                        Kind::Custom(n) => panel_id.with(("custom-layer", n)),
+                        _ => panel_id.with(("layer", kind.label())),
+                    };
+                    let rect = Rect::from_min_max(
+                        Pos2::new(x + 66., r.top() + 2.),
+                        Pos2::new(r.right() - 54., r.bottom() - 2.),
+                    );
+                    if let Some((_, value, first)) =
+                        self.layer_edit.as_mut().filter(|e| e.0 == kind)
+                    {
+                        let resp = ui.put(
+                            rect,
+                            egui::TextEdit::singleline(value)
+                                .id(id.with("edit"))
+                                .font(FontId::proportional(12.)),
                         );
-                        let dx = if layer.locked { 0. } else { 5. };
-                        p.add(egui::Shape::line(
-                            vec![
-                                pt(dx - 3.5, -1.),
-                                pt(dx - 3.5, -5.),
-                                pt(dx - 2., -7.),
-                                pt(dx + 2., -7.),
-                                pt(dx + 3.5, -5.),
-                                pt(dx + 3.5, -2.),
-                            ],
-                            s,
-                        ));
-                        if layer.locked {
-                            line(pt(0., 2.), pt(0., 4.));
-                            "Desbloquear"
-                        } else {
-                            "Bloquear"
+                        if *first {
+                            resp.request_focus();
+                            resp.scroll_to_me(None);
+                            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), resp.id) {
+                                state
+                                    .cursor
+                                    .set_char_range(Some(egui::text::CCursorRange::two(
+                                        egui::text::CCursor::new(0),
+                                        egui::text::CCursor::new(value.chars().count()),
+                                    )));
+                                state.store(ui.ctx(), resp.id);
+                            }
+                            *first = false;
+                        } else if ui.input(|i| i.key_pressed(Key::Escape)) {
+                            self.layer_edit = None;
+                        } else if resp.lost_focus() || ui.input(|i| i.key_pressed(Key::Enter)) {
+                            if !value.trim().is_empty() {
+                                self.layers
+                                    .names
+                                    .insert(kind.index(), value.trim().to_owned());
+                            }
+                            self.layer_edit = None;
+                        }
+                    } else {
+                        p.with_clip_rect(rect.intersect(ui.clip_rect())).text(
+                            Pos2::new(x + 70., y),
+                            Align2::LEFT_CENTER,
+                            &name,
+                            FontId::proportional(12.),
+                            if layer.hidden { muted } else { ink },
+                        );
+                        let resp = ui
+                            .interact(rect, id.with("name"), egui::Sense::click())
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text(format!(
+                                "{name} · {}
+Doble clic para cambiar el nombre",
+                                kind.detail()
+                            ));
+                        if resp.double_clicked() && self.active_layer == Some(kind) {
+                            self.layer_edit = Some((kind, name, true));
+                            ui.ctx().request_repaint();
+                        } else if resp.clicked() {
+                            self.select_layer(kind);
+                            ui.ctx().request_repaint();
                         }
                     }
-                    _ => {
-                        line(pt(-6., -5.), pt(6., -5.));
-                        line(pt(-2., -7.), pt(2., -7.));
-                        p.add(egui::Shape::line(
-                            vec![pt(-4.5, -3.), pt(-4., 6.), pt(4., 6.), pt(4.5, -3.)],
-                            s,
-                        ));
-                        for a in [-1.5, 1.5] {
-                            line(pt(a, -2.), pt(a, 3.));
-                        }
-                        if enabled {
-                            "Vaciar"
+                    for (i, cx) in [x + 14., x + 40., r.right() - 15., r.right() - 40.]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let enabled = i < 2 || layer.editable();
+                        let button = Rect::from_center_size(Pos2::new(cx, y), EguiVec2::splat(24.));
+                        let resp = ui.interact(
+                            button,
+                            id.with(i),
+                            if i < 2 {
+                                egui::Sense::click_and_drag()
+                            } else if enabled {
+                                egui::Sense::click()
+                            } else {
+                                egui::Sense::hover()
+                            },
+                        );
+                        let over = enabled && resp.hovered();
+                        let col = if !enabled {
+                            muted.gamma_multiply(0.42)
+                        } else if over && i == 2 {
+                            Color32::LIGHT_RED
+                        } else if i == 1 && layer.locked {
+                            Color32::from_rgb(240, 163, 42)
+                        } else if over || (i == 0 && !layer.hidden) {
+                            ink
                         } else {
-                            "Muestra y desbloquea para vaciar"
+                            muted
+                        };
+                        if over {
+                            p.rect_filled(button, 4., col.gamma_multiply(0.12));
                         }
-                    }
-                };
-                if i < 2
-                    && self.layer_sweep.is_none()
-                    && ((pressed && resp.is_pointer_button_down_on()) || resp.clicked())
-                {
-                    self.layer_sweep = Some(Sweep {
-                        visibility: i == 0,
-                        target: if i == 0 { !layer.hidden } else { !layer.locked },
-                        last_row: row,
-                    });
-                    self.extend_sweep(row);
-                    ui.ctx().request_repaint();
-                }
-                if i == 2 && enabled && resp.clicked() {
-                    let confirmed = rfd::MessageDialog::new()
-                        .set_title(format!("Vaciar «{}»", kind.label()))
-                        .set_description(format!(
+                        let s = Stroke::new(1.35_f32, col);
+                        let pt = |dx, dy| Pos2::new(cx + dx, y + dy);
+                        let line = |a, b| {
+                            p.line_segment([a, b], s);
+                        };
+                        let tip = match i {
+                            0 => {
+                                p.add(egui::Shape::closed_line(
+                                    vec![
+                                        pt(-8., 0.),
+                                        pt(-4., -4.),
+                                        pt(0., -5.),
+                                        pt(4., -4.),
+                                        pt(8., 0.),
+                                        pt(4., 4.),
+                                        pt(0., 5.),
+                                        pt(-4., 4.),
+                                    ],
+                                    s,
+                                ));
+                                if layer.hidden {
+                                    line(pt(-7., 7.), pt(7., -7.));
+                                    "Mostrar"
+                                } else {
+                                    p.circle_filled(pt(0., 0.), 2.5, col);
+                                    "Ocultar"
+                                }
+                            }
+                            1 => {
+                                p.rect_stroke(
+                                    Rect::from_min_max(pt(-5., -1.), pt(5., 7.)),
+                                    1.6,
+                                    s,
+                                    egui::StrokeKind::Middle,
+                                );
+                                let dx = if layer.locked { 0. } else { 5. };
+                                p.add(egui::Shape::line(
+                                    vec![
+                                        pt(dx - 3.5, -1.),
+                                        pt(dx - 3.5, -5.),
+                                        pt(dx - 2., -7.),
+                                        pt(dx + 2., -7.),
+                                        pt(dx + 3.5, -5.),
+                                        pt(dx + 3.5, -2.),
+                                    ],
+                                    s,
+                                ));
+                                if layer.locked {
+                                    line(pt(0., 2.), pt(0., 4.));
+                                    "Desbloquear"
+                                } else {
+                                    "Bloquear"
+                                }
+                            }
+                            3 => {
+                                line(pt(6., -6.), pt(-6., 6.));
+                                line(pt(-6., 6.), pt(-6., -3.));
+                                line(pt(-6., 6.), pt(3., 6.));
+                                "Mover selección a"
+                            }
+                            _ => {
+                                line(pt(-6., -5.), pt(6., -5.));
+                                line(pt(-2., -7.), pt(2., -7.));
+                                p.add(egui::Shape::line(
+                                    vec![pt(-4.5, -3.), pt(-4., 6.), pt(4., 6.), pt(4.5, -3.)],
+                                    s,
+                                ));
+                                for a in [-1.5, 1.5] {
+                                    line(pt(a, -2.), pt(a, 3.));
+                                }
+                                if enabled {
+                                    "Vaciar"
+                                } else {
+                                    "Muestra y desbloquea para vaciar"
+                                }
+                            }
+                        };
+                        if i < 2
+                            && self.layer_sweep.is_none()
+                            && ((pressed && resp.is_pointer_button_down_on()) || resp.clicked())
+                        {
+                            self.layer_sweep = Some(Sweep {
+                                visibility: i == 0,
+                                target: if i == 0 { !layer.hidden } else { !layer.locked },
+                                last_row: row,
+                            });
+                            self.extend_sweep(row);
+                            ui.ctx().request_repaint();
+                        }
+                        if i == 3 && enabled && resp.clicked() {
+                            self.assign_layer(kind);
+                        }
+                        if i == 2 && enabled && resp.clicked() {
+                            let confirmed = rfd::MessageDialog::new()
+                                .set_title(format!("Vaciar «{}»", self.layers.name(kind)))
+                                .set_description(format!(
                             "¿Borrar el contenido de «{}»?\n{}\nLas otras capas se conservarán.",
-                            kind.label(),
+                            self.layers.name(kind),
                             kind.detail()
                         ))
-                        .set_buttons(rfd::MessageButtons::YesNo)
-                        .set_level(rfd::MessageLevel::Warning)
-                        .show();
-                    if confirmed == rfd::MessageDialogResult::Yes {
-                        self.clear_layer(kind);
+                                .set_buttons(rfd::MessageButtons::YesNo)
+                                .set_level(rfd::MessageLevel::Warning)
+                                .show();
+                            if confirmed == rfd::MessageDialogResult::Yes {
+                                self.clear_layer(kind);
+                            }
+                        }
+                        let hint = if i < 2 {
+                            " · Arrastra para aplicar a varias capas"
+                        } else {
+                            ""
+                        };
+                        resp.on_hover_text(format!("{tip} «{}»{hint}", self.layers.name(kind)));
                     }
                 }
-                let hint = if i < 2 {
-                    " · Arrastra para aplicar a varias capas"
-                } else {
-                    ""
-                };
-                resp.on_hover_text(format!("{tip} «{}»{hint}", kind.label()));
-            }
-        }
-        if let (Some(sweep), Some(pos)) = (self.layer_sweep, pos) {
-            let cx = rows[0].left() + if sweep.visibility { 14. } else { 40. };
-            if (pos.x - cx).abs() <= 13. {
-                let row = rows
-                    .iter()
-                    .position(|r| pos.y <= r.bottom())
-                    .unwrap_or(rows.len() - 1);
-                if row != sweep.last_row {
-                    self.extend_sweep(row);
-                    ui.ctx().request_repaint();
+                if let (Some(sweep), Some(pos)) = (self.layer_sweep, pos) {
+                    let cx = rows[0].left() + if sweep.visibility { 14. } else { 40. };
+                    if (pos.x - cx).abs() <= 13. {
+                        let row = rows
+                            .iter()
+                            .position(|r| pos.y <= r.bottom())
+                            .unwrap_or(rows.len() - 1);
+                        if row != sweep.last_row {
+                            self.extend_sweep(row);
+                            ui.ctx().request_repaint();
+                        }
+                    }
                 }
-            }
-        }
-        if !down {
-            self.layer_sweep = None;
-        }
+                if !down {
+                    self.layer_sweep = None;
+                }
+            });
         ui.add_space(3.);
         ui.separator();
         ui.add_space(3.);

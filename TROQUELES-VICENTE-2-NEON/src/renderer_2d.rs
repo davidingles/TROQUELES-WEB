@@ -249,8 +249,19 @@ pub enum PaintItemKind {
     },
 }
 
+#[derive(Debug,Default,Clone,Copy,PartialEq,serde::Serialize,serde::Deserialize)]
+pub struct PaintLayer {
+    pub(crate) owner: Option<crate::app::layers::Kind>,
+    #[serde(skip)]
+    pub hidden: bool,
+    #[serde(skip)]
+    pub locked: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PaintItem {
+    #[serde(default)]
+    pub layer: PaintLayer,
     pub kind: PaintItemKind,
     pub rgba: [u8; 4],
     pub rotation_deg: f64,
@@ -482,6 +493,7 @@ impl PaintItem {
             },
         };
         PaintItem {
+            layer: orig.layer,
             kind,
             rgba: orig.rgba,
             rotation_deg: orig.rotation_deg,
@@ -1075,7 +1087,7 @@ impl ArtworkOverlay {
         self.base_pixels = self.pixels.clone();
 
         // Layer 3: Independent transformable paint items ON TOP (respecting item rotation!)
-        let items_clone = if self.show_notes { self.items.clone() } else { Vec::new() };
+        let items_clone = if self.show_notes { self.items.iter().filter(|i| !i.layer.hidden).cloned().collect() } else { Vec::new() };
         for item in &items_clone {
             match &item.kind {
                 PaintItemKind::Stroke { pts, radius_mm, erase } => {
@@ -1138,7 +1150,7 @@ impl ArtworkOverlay {
     /// Hit-tests independent drawn items from top (last) to bottom (first), accounting for item rotation.
     pub fn hit_test_item_world(&self, p: Vec2, tol_mm: f64) -> Option<usize> {
         for (idx, item) in self.items.iter().enumerate().rev() {
-            if item.hit_test_world(p, tol_mm) {
+            if !item.layer.hidden && !item.layer.locked && item.hit_test_world(p, tol_mm) {
                 return Some(idx);
             }
         }
@@ -1158,6 +1170,7 @@ impl ArtworkOverlay {
         let mut modified = false;
         let mut new_items: Vec<PaintItem> = Vec::with_capacity(self.items.len());
         for item in self.items.drain(..) {
+            if item.layer.hidden || item.layer.locked {new_items.push(item);continue;}
             match &item.kind {
                 PaintItemKind::Stroke { pts, radius_mm: sr, erase } => {
                     let p_loc = item.world_to_unrot(p_world);
@@ -1174,6 +1187,7 @@ impl ArtworkOverlay {
                             run.push(pt);
                         } else if !run.is_empty() {
                             new_items.push(PaintItem {
+                                layer: item.layer,
                                 kind: PaintItemKind::Stroke {
                                     pts: std::mem::take(&mut run),
                                     radius_mm: *sr,
@@ -1186,6 +1200,7 @@ impl ArtworkOverlay {
                     }
                     if !run.is_empty() {
                         new_items.push(PaintItem {
+                            layer: item.layer,
                             kind: PaintItemKind::Stroke {
                                 pts: run,
                                 radius_mm: *sr,
@@ -1714,6 +1729,7 @@ pub fn draw_artwork_underlay(
     // Layer 3: Unbounded world-space paint items (can extend anywhere outside the dieline!)
     if !art.show_notes { return; }
     for item in &art.items {
+        if item.layer.hidden {continue;}
         let col = Color32::from_rgba_unmultiplied(item.rgba[0], item.rgba[1], item.rgba[2], item.rgba[3]);
         match &item.kind {
             PaintItemKind::Stroke { pts, radius_mm, erase } => {
@@ -3592,6 +3608,7 @@ mod tests {
     #[test]
     fn test_paint_item_move_scale_rotate_and_hit_test() {
         let mut item = PaintItem {
+            layer: Default::default(),
             kind: PaintItemKind::Rect {
                 p1: Vec2::new(10.0, 20.0),
                 p2: Vec2::new(50.0, 40.0),
@@ -3715,6 +3732,7 @@ mod tests {
 
         // 3. When a drawn item is added, composite mode upgrades canvas resolution to match photo!
         art.items.push(PaintItem {
+            layer: Default::default(),
             kind: PaintItemKind::Rect {
                 p1: Vec2::new(0.0, 0.0),
                 p2: Vec2::new(50.0, 50.0),

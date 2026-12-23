@@ -82,6 +82,7 @@ impl CadApp {
         }
         shared!(
             tabs,
+            dwg_search,
             gpu_info,
             photo_renderer_3d,
             light_mode,

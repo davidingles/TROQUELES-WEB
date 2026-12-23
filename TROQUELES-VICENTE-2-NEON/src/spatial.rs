@@ -179,6 +179,11 @@ impl SpatialIndex {
     }
 
     /// O(log N) nearest segment lookup returning `(id, distance_mm)`.
+    pub fn nearest_matching(&self, pt: Vec2, allowed: impl Fn(u64)->bool) -> Option<(u64,f64)> {
+        self.tree.nearest_neighbor_iter(&[pt.x,pt.y]).find(|s| allowed(s.id))
+            .map(|s| (s.id, dist_point_to_segment(pt,s.p1,s.p2)))
+    }
+
     pub fn nearest_segment_with_dist(&mut self, doc: &Document, pt: Vec2, max_dist: f64) -> Option<(u64, f64)> {
         self.ensure_fresh(doc);
         let nearest = self.tree.nearest_neighbor(&[pt.x, pt.y])?;

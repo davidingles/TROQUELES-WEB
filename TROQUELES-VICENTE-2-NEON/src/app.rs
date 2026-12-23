@@ -36,6 +36,7 @@ mod folders;
 mod placement;
 mod toolbar;
 mod tabs;
+mod dwg_search;
 pub(crate) mod gallery;
 pub(crate) mod instances;
 mod tray;
@@ -780,10 +781,12 @@ fn load_stamp_preview_cards() -> Vec<StampPreviewCard> {
 
 pub struct CadApp {
     tabs: tabs::Tabs,
+    dwg_search: dwg_search::Search,
     tab_number: usize,
     tab_label: String,
     layers: Layers,
     active_layer: Option<LayerKind>,
+    layer_edit: Option<(LayerKind,String,bool)>,
     layer_sweep: Option<layers::Sweep>,
     pub doc: Document,
     pub spatial: SpatialIndex,
@@ -1067,11 +1070,13 @@ impl Default for CadApp {
     fn default() -> Self {
         Self {
             tabs: tabs::Tabs::default(),
+            dwg_search: Default::default(),
             tab_number: 1,
             tab_label: String::new(),
             doc: Document::new(),
             layers: Layers::default(),
             active_layer: None,
+            layer_edit: None,
             layer_sweep: None,
             spatial: SpatialIndex::default(),
             cam: Camera2D::default(),
@@ -2653,7 +2658,7 @@ impl CadApp {
     }
 
     fn delete_connected_or_guide(&mut self, id: u64, is_guide: bool, prefix: &str) {
-        if !self.require_layer(LayerKind::Die) { return; }
+        if !self.layers.editable(id, LayerKind::Die) { return; }
         self.doc.push_undo();
         if is_guide {
             self.doc.guides.retain(|g| g.id != id);
@@ -2684,6 +2689,7 @@ impl CadApp {
             }
         }
         let before = self.doc.segments.len();
+        to_delete.retain(|sid| self.layers.editable(*sid, LayerKind::Die) && self.layers.owner(*sid, LayerKind::Die)==self.layers.owner(id,LayerKind::Die));
         self.doc.segments.retain(|s| !to_delete.contains(&s.id));
         let removed = before - self.doc.segments.len();
         self.selected.retain(|sid| !to_delete.contains(sid));
@@ -2697,37 +2703,17 @@ impl CadApp {
     }
 
     fn nearest_segment_or_guide(&mut self, pt: Vec2, hit_tol: f64, fallback_any: bool) -> Option<(u64, bool)> {
-        if !self.layers.die.editable() {return None;}
-        let seg = self.spatial.nearest_segment_with_dist(&self.doc, pt, hit_tol);
-        let guide = self.spatial.nearest_guide_with_dist(&self.doc, pt, hit_tol).map(|(g, d)| (g.id, d));
-        match (seg, guide) {
-            (Some((sid, sd)), Some((gid, gd))) => {
-                if gd < sd {
-                    Some((gid, true))
-                } else {
-                    Some((sid, false))
-                }
-            }
-            (Some((sid, _)), None) => Some((sid, false)),
-            (None, Some((gid, _))) => Some((gid, true)),
-            (None, None) if fallback_any => {
-                let s_any = self.spatial.nearest_segment_with_dist(&self.doc, pt, f64::INFINITY);
-                let g_any = self.spatial.nearest_guide_with_dist(&self.doc, pt, f64::INFINITY).map(|(g, d)| (g.id, d));
-                match (s_any, g_any) {
-                    (Some((sid, sd)), Some((gid, gd))) => {
-                        if gd < sd {
-                            Some((gid, true))
-                        } else {
-                            Some((sid, false))
-                        }
-                    }
-                    (Some((sid, _)), None) => Some((sid, false)),
-                    (None, Some((gid, _))) => Some((gid, true)),
-                    (None, None) => None,
-                }
-            }
-            (None, None) => None,
-        }
+        let limit=if fallback_any { f64::INFINITY } else { hit_tol };
+        let layers=&self.layers;
+        self.spatial.ensure_fresh(&self.doc);
+        let seg=self.spatial.nearest_matching(pt, |id| layers.editable(id, LayerKind::Die))
+            .map(|(id,d)| (id,false,d));
+        let guides=self.doc.guides.iter().filter(|g|layers.editable(g.id,LayerKind::Die)).map(|g|{
+            let (origin,dir)=g.line_def();
+            (g.id,true,pt.sub(origin).cross(dir).abs())
+        });
+        seg.into_iter().chain(guides).filter(|v|v.2<=limit)
+            .min_by(|a,b|a.2.total_cmp(&b.2)).map(|(id,guide,_)|(id,guide))
     }
 
     fn start_move_at(&mut self, pt: Vec2) {
@@ -3407,7 +3393,7 @@ impl CadApp {
     fn project_shortcut(events: &[egui::Event]) -> Option<Key> {
         events.iter().find_map(|event| match event {
             egui::Event::Key {
-                key: key @ (Key::S | Key::O | Key::N | Key::W | Key::Tab), pressed: true, repeat: false, modifiers, ..
+                key: key @ (Key::S | Key::O | Key::N | Key::W | Key::Q | Key::Tab), pressed: true, repeat: false, modifiers, ..
             } if (modifiers.command || modifiers.ctrl) && !modifiers.shift && !modifiers.alt => Some(*key),
             _ => None,
         })
@@ -3425,7 +3411,18 @@ impl CadApp {
         }
     }
 
+    fn finish_close_shortcut(&mut self, ctx: &egui::Context, quit: bool, answer: rfd::MessageDialogResult) {
+        if answer != rfd::MessageDialogResult::Ok { return; }
+        if quit {
+            // The viewport close event runs confirm_all_tabs before exiting.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else {
+            self.close_tab(self.tabs.active);
+        }
+    }
+
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.layer_edit.is_some(){return;}
         // The pointer can move again between key-down and the end of this frame.
         let mut pointer = self.previous_pointer;
         self.previous_pointer = ctx.input(|i| i.pointer.hover_pos());
@@ -3436,7 +3433,22 @@ impl CadApp {
             Some(Key::S) => return self.action_save_project(),
             Some(Key::O) => return self.action_open_any(ctx),
             Some(Key::N) => return self.new_tab(),
-            Some(Key::W) => return self.close_tab(self.tabs.active),
+            Some(key @ (Key::W | Key::Q)) => {
+                let quit = key == Key::Q;
+                let message = if quit {
+                    "¿Cerrar la aplicación?".to_owned()
+                } else {
+                    format!("¿Cerrar el documento «{}»?", self.tab_title())
+                };
+                // The native Windows OK/Cancel dialog focuses OK by default.
+                let answer = rfd::MessageDialog::new()
+                    .set_title(if quit { "Salir" } else { "Cerrar documento" })
+                    .set_description(message)
+                    .set_buttons(rfd::MessageButtons::OkCancel)
+                    .show();
+                self.finish_close_shortcut(ctx, quit, answer);
+                return;
+            },
             Some(Key::Tab) => return self.next_tab(),
             _ => {}
         }
@@ -5056,9 +5068,9 @@ impl CadApp {
 
     /// Hit-tests user dimensions (line segment, extension lines, label, or angle arc).
     fn nearest_dimension(&self, pt: Vec2, max_dist: f64) -> Option<u64> {
-        if !self.layers.dims.editable() {return None;}
         let mut best: Option<(u64, f64)> = None;
         for dim in &self.doc.dimensions {
+            if !self.layers.editable(dim.id,LayerKind::Dims){continue;}
             let mut d = f64::INFINITY;
             let lbl_pt = dim.text_pos.unwrap_or_else(|| dim.line_midpoint());
             d = d.min(pt.dist(lbl_pt));
@@ -5334,7 +5346,7 @@ impl CadApp {
     }
 
     fn select_segment(&mut self, id: u64, ctrl: bool) {
-        if !self.require_layer(LayerKind::Die) { return; }
+        if !self.layers.editable(id, LayerKind::Die) { return; }
         let Some(idx) = self.doc.find_segment_index(id) else { return };
         let seg = &self.doc.segments[idx];
         if self.select_same_color && self.tool == Tool::Select {
@@ -9543,6 +9555,7 @@ impl CadApp {
     fn reset_document_state(&mut self) {
         self.layers = Layers::default();
         self.active_layer = None;
+        self.layer_edit = None;
         self.layer_sweep = None;
         self.tool = Tool::Select;
         self.texture_marker_active = false;
@@ -9919,7 +9932,7 @@ public class MapiHelper {{\n\
     }
 
     fn action_export_svg(&mut self) {
-        if self.layers.die.hidden { self.status = "Muestra la capa «Troquel» para exportar SVG.".into(); return; }
+        if self.layers.die.hidden && self.visible_export().segments.is_empty() { self.status = "Muestra la capa «Troquel» para exportar SVG.".into(); return; }
         let dialog = rfd::FileDialog::new()
             .set_title("Exportar SVG 1:1 en milímetros")
             .set_file_name("troquel.svg")
@@ -9939,7 +9952,7 @@ public class MapiHelper {{\n\
     }
 
     fn action_export_dxf(&mut self) {
-        if self.layers.die.hidden { self.status = "Muestra la capa «Troquel» para exportar DXF.".into(); return; }
+        if self.layers.die.hidden && self.visible_export().segments.is_empty() { self.status = "Muestra la capa «Troquel» para exportar DXF.".into(); return; }
         let dialog = rfd::FileDialog::new()
             .set_title("Exportar DXF 1:1 en milímetros (ArtiosCAD / AutoCAD)")
             .set_file_name("troquel.dxf")
@@ -9962,7 +9975,7 @@ public class MapiHelper {{\n\
         Project {
             document: &self.doc,
             workspace: Some(Workspace {
-                layers: self.layers,
+                layers: self.layers.clone(),
                 base: self.preferred_base_pt,
                 folds: self.fold_snapshot(),
                 gallery: self.gallery.images.clone(),
@@ -10412,6 +10425,7 @@ public class MapiHelper {{\n\
             name: s.name,
             pixel_rev: 1,
         });
+        self.refresh_art_flags();
         self.paint_selection = None;
         self.paint_transform_drag = None;
     }
@@ -10449,7 +10463,7 @@ public class MapiHelper {{\n\
         let Some(sel) = self.paint_selection else {
             return;
         };
-        if self.artwork.is_none() || !self.layers.paint_editable(sel) {
+        if self.artwork.is_none() || !self.layers.paint_editable(sel,self.artwork.as_ref()) {
             self.paint_selection = None;
             return;
         }
@@ -12428,6 +12442,7 @@ public class MapiHelper {{\n\
             name: "Textura nueva".to_string(),
             pixel_rev: 1,
         });
+        self.refresh_art_flags();
         self.paint_selection = None;
         self.paint_transform_drag = None;
     }
@@ -13424,9 +13439,9 @@ public class MapiHelper {{\n\
     }
 
     fn nearest_text_item(&self, world_pt: Vec2, hit_tol: f64) -> Option<u64> {
-        if !self.layers.die.editable() {return None;}
         let mut best: Option<(f64, u64)> = None;
         for t in &self.doc.texts {
+            if !self.layers.editable(t.id, LayerKind::Die) {continue;}
             let half_h = (t.size_mm as f64 * 0.65).max(hit_tol);
             let approx_w = (t.content.chars().count().max(1) as f64) * (t.size_mm as f64 * 0.58);
             let half_w = (approx_w * 0.5).max(hit_tol);
@@ -15174,6 +15189,10 @@ impl eframe::App for CadApp {
                                 self.cam_3d.auto_fitted = false;
                             }
                         }
+                    }
+
+                    if let Some(path) = self.dwg_search.show(ui) {
+                        self.open_recent_file(ctx, path);
                     }
 
                     if self.view_mode != ViewMode::Mode2D && ui.selectable_label(self.cam_3d.placing, "Colocar 3D")
@@ -18174,7 +18193,7 @@ impl eframe::App for CadApp {
         // ====================================================================
         // FIXED LEFT VERTICAL DOCK: BIBLIOTECA + CAMBIAR PIEZAS
         // ====================================================================
-        if !self.layers.die.editable() || !self.layers.dims.editable() { self.filter_layer_selection(); }
+        self.filter_layer_selection();
         self.show_left_vertical_dock(ctx);
         if self.view_mode != previous_view {
             self.pending_fit = true;
@@ -19709,7 +19728,7 @@ impl eframe::App for CadApp {
                             (PaintSelection::Item(idx), Some(art)) => idx < art.items.len(),
                             _ => false,
                         };
-                        if !valid || !self.layers.paint_editable(sel) {
+                        if !valid || !self.layers.paint_editable(sel,self.artwork.as_ref()) {
                             self.paint_selection = None;
                             self.paint_transform_drag = None;
                         }
@@ -20121,6 +20140,7 @@ impl eframe::App for CadApp {
                                         self.push_artwork_undo();
                                         if let Some(art) = &mut self.artwork {
                                             art.items.push(renderer_2d::PaintItem {
+                                                layer: Default::default(),
                                                 kind: renderer_2d::PaintItemKind::Stroke {
                                                     pts: vec![w_pt],
                                                     radius_mm: rad,
@@ -20196,6 +20216,7 @@ impl eframe::App for CadApp {
                                             };
                                             if let Some(art) = &mut self.artwork {
                                                 art.items.push(renderer_2d::PaintItem {
+                                                    layer: Default::default(),
                                                     kind,
                                                     rgba,
                                                     rotation_deg: 0.0,
@@ -20222,6 +20243,7 @@ impl eframe::App for CadApp {
                                             self.push_artwork_undo();
                                             if let Some(art) = &mut self.artwork {
                                                 art.items.push(renderer_2d::PaintItem {
+                                                    layer: Default::default(),
                                                     kind: renderer_2d::PaintItemKind::Text {
                                                         pos: w_pt,
                                                         text: txt,
@@ -20401,16 +20423,22 @@ impl eframe::App for CadApp {
                     renderer_2d::draw_artwork_underlay(&painter, canvas_rect, &self.cam, &self.planar, art);
                 }
                 self.spatial.ensure_fresh(&self.doc);
+                let filtered=self.layers.filtered().then(||self.visible_export());
+                let mut visible_index=SpatialIndex::default();
+                let (drawing,index)=if let Some(doc)=&filtered{
+                    visible_index.ensure_fresh(doc);
+                    (doc,&visible_index)
+                }else{(&self.doc,&self.spatial)};
                 renderer_2d::draw_cad_entities(
                     &painter,
                     canvas_rect,
                     &self.cam,
-                    &self.doc,
+                    drawing,
                     &self.selected,
-                    &self.spatial,
+                    index,
                     self.light_canvas,
-                    !self.layers.die.hidden,
-                    !self.layers.dims.hidden,
+                    filtered.is_some() || !self.layers.die.hidden,
+                    filtered.is_some() || !self.layers.dims.hidden,
                 );
                 // Live preview while dragging a raster Oval, Rect, or Arrow on the canvas
                 if paint_mode_on {

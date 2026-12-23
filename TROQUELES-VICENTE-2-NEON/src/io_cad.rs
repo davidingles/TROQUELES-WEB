@@ -1908,6 +1908,7 @@ pub fn export_pdf_bytes_with_notes(
     }
 
     for item in paint_items {
+        if item.layer.hidden { continue; }
         let (a, b) = item.world_aabb();
         include_pt(a);
         include_pt(b);
@@ -1961,6 +1962,7 @@ pub fn export_pdf_bytes_with_notes(
 
     // 0. Canvas Paint Annotations / Notes (drawn underneath dieline vectors so dieline stays crisp on top!)
     for item in paint_items {
+        if item.layer.hidden { continue; }
         let r = item.rgba[0] as f64 / 255.0;
         let g = item.rgba[1] as f64 / 255.0;
         let b = item.rgba[2] as f64 / 255.0;
@@ -2517,6 +2519,7 @@ mod tests {
 
         let notes = [
             crate::renderer_2d::PaintItem {
+                layer: Default::default(),
                 kind: crate::renderer_2d::PaintItemKind::Text {
                     pos: Vec2::new(160.0, 80.0),
                     text: "NOTA CLIENTE".to_string(),
@@ -2526,6 +2529,7 @@ mod tests {
                 rotation_deg: 0.0,
             },
             crate::renderer_2d::PaintItem {
+                layer: Default::default(),
                 kind: crate::renderer_2d::PaintItemKind::Arrow {
                     p1: Vec2::new(155.0, 75.0),
                     p2: Vec2::new(105.0, 55.0),

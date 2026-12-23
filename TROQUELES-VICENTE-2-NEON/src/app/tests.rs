@@ -141,11 +141,21 @@ fn tab_strip_handles_new_click_and_keyboard_without_a_native_window() {
         }]);
     }
     assert_eq!(app.tab_number, 2);
-    for (key, expected) in [(Key::Tab, 1), (Key::N, 3), (Key::W, 2)] {
+    for (key, expected) in [(Key::Tab, 1), (Key::N, 3)] {
         shortcut_frame(&mut app, &ctx, vec![egui::Event::Key {
             key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::CTRL,
         }]);
         assert_eq!(app.tab_number, expected);
+    }
+    app.finish_close_shortcut(&ctx, false, rfd::MessageDialogResult::Cancel);
+    assert_eq!(app.tab_number, 3);
+    app.finish_close_shortcut(&ctx, false, rfd::MessageDialogResult::Ok);
+    assert_eq!(app.tab_number, 2);
+    for accept in [false,true] {
+        let out=ctx.run(Default::default(),|ctx| {
+            app.finish_close_shortcut(ctx,true,if accept {rfd::MessageDialogResult::Ok}else{rfd::MessageDialogResult::Cancel});
+        });
+        assert_eq!(out.viewport_output.values().any(|v|v.commands.contains(&egui::ViewportCommand::Close)),accept);
     }
 }
 
@@ -310,7 +320,7 @@ fn fast_file_shortcuts_use_keydown_modifiers_and_respect_copy_mode() {
         repeat,
         modifiers,
     };
-    for key in [Key::O, Key::S, Key::N, Key::W, Key::Tab] {
+    for key in [Key::O, Key::S, Key::N, Key::W, Key::Q, Key::Tab] {
         let down = press(key, egui::Modifiers::CTRL, true, false);
         let up = press(key, egui::Modifiers::NONE, false, false);
         assert_eq!(CadApp::project_shortcut(&[down, up]), Some(key));
@@ -493,6 +503,7 @@ fn project_roundtrip_preserves_editable_artwork_and_folds() {
     app.create_blank_artwork(&ctx);
     let art = app.artwork.as_mut().unwrap();
     art.items.push(renderer_2d::PaintItem {
+        layer: Default::default(),
         kind: renderer_2d::PaintItemKind::Text {
             pos: Vec2::ZERO,
             text: "Caja nº 1".into(),
