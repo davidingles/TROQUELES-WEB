@@ -9,6 +9,7 @@ pub(super) struct Group {
 pub(super) const KEYS: &[Group] = &[
     Group { title: "Archivo e historial", rows: &[
         ("Ctrl+N", "Nuevo archivo en una pestaña en blanco."),
+        ("Ctrl+F", "Buscar troqueles DWG. El reloj muestra los 15 últimos modificados."),
         ("Ctrl+O", "Abrir un proyecto, AI, PDF, SVG, DXF o DWG en otra pestaña."),
         ("Ctrl+< / Ctrl+Tab", "Pasar al siguiente proyecto abierto."),
         ("Ctrl+W", "Confirmar el cierre del documento activo."),

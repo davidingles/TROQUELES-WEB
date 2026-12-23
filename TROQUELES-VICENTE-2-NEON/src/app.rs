@@ -3393,7 +3393,7 @@ impl CadApp {
     fn project_shortcut(events: &[egui::Event]) -> Option<Key> {
         events.iter().find_map(|event| match event {
             egui::Event::Key {
-                key: key @ (Key::S | Key::O | Key::N | Key::W | Key::Q | Key::Tab), pressed: true, repeat: false, modifiers, ..
+                key: key @ (Key::S | Key::O | Key::N | Key::W | Key::Q | Key::F | Key::Tab), pressed: true, repeat: false, modifiers, ..
             } if (modifiers.command || modifiers.ctrl) && !modifiers.shift && !modifiers.alt => Some(*key),
             _ => None,
         })
@@ -3422,6 +3422,11 @@ impl CadApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        let shortcut = ctx.input(|i| Self::project_shortcut(&i.events));
+        if shortcut == Some(Key::F) {
+            self.dwg_search.focus(ctx);
+            return;
+        }
         if self.layer_edit.is_some(){return;}
         // The pointer can move again between key-down and the end of this frame.
         let mut pointer = self.previous_pointer;
@@ -3429,7 +3434,7 @@ impl CadApp {
         if ctx.memory(|m| m.any_popup_open()) {
             return;
         }
-        match ctx.input(|i| Self::project_shortcut(&i.events)) {
+        match shortcut {
             Some(Key::S) => return self.action_save_project(),
             Some(Key::O) => return self.action_open_any(ctx),
             Some(Key::N) => return self.new_tab(),
