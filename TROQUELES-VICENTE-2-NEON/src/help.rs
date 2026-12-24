@@ -150,6 +150,9 @@ impl Guide {
             .frame(frame)
             .show(ctx, |ui| self.contents(ui, size));
         let close = dialog.should_close() || dialog.inner;
+        if close {
+            crate::numeric::modal_just_opened(ctx, egui::Id::new("cad_help"), false);
+        }
         ctx.input_mut(|i| {
             i.events.retain(|e| {
                 !matches!(
@@ -200,6 +203,10 @@ impl Guide {
                         .margin(egui::Margin::symmetric(10, 6))
                         .hint_text("Busca una tecla, herramienta o tarea…"),
                 );
+                if crate::numeric::modal_just_opened(ui.ctx(), egui::Id::new("cad_help"), true) {
+                    field.request_focus();
+                    crate::numeric::select_all(ui.ctx(), field.id);
+                }
                 self.scroll_to_top |= field.changed();
             });
         });

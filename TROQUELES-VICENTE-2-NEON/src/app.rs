@@ -3457,6 +3457,10 @@ impl CadApp {
             Some(Key::Tab) => return self.next_tab(),
             _ => {}
         }
+        if self.gallery.open {
+            self.gallery.handle_history_shortcuts(ctx);
+            return;
+        }
         let (ctrl, shift, alt) = ctx.input(|i| {
             (
                 i.modifiers.ctrl || i.modifiers.command,
@@ -13586,6 +13590,8 @@ public class MapiHelper {{\n\
         self.show_quick_b1_modal(ctx);
         self.show_inline_text_editor(ctx);
         // --- MODAL: NUEVA CAJA B1 (FEFCO 0201) ---
+        let b1_just_opened =
+            crate::numeric::modal_just_opened(ctx, egui::Id::new("b1_modal"), self.show_b1_modal);
         if self.show_b1_modal {
             let mut open = self.show_b1_modal;
             let mut do_generate = false;
@@ -13604,7 +13610,16 @@ public class MapiHelper {{\n\
                     ui.add_space(6.0);
                     egui::Grid::new("b1_grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                         ui.label("Largo (L) mm:");
-                        wheel_f64(ui, "", &mut self.b1_params.length_mm, 5.0, 20.0, 3000.0);
+                        let first = ui.add(crate::numeric::drag(
+                            &mut self.b1_params.length_mm,
+                            20.0..=3000.0,
+                            5.0,
+                            |d| d.speed(1.25).max_decimals(2),
+                        ));
+                        if b1_just_opened {
+                            first.request_focus();
+                            crate::numeric::select_all(ctx, first.id);
+                        }
                         ui.end_row();
 
                         ui.label("Ancho (A) mm:");
@@ -13735,6 +13750,11 @@ public class MapiHelper {{\n\
         }
 
         // --- MODAL: SUBIR MODELO .GLB AL VISOR WEB (GitHub TROQUELES-WEB/cajas_threejs-01/modelos) ---
+        let publish_just_opened = crate::numeric::modal_just_opened(
+            ctx,
+            egui::Id::new("publish_modal"),
+            self.show_publish_modal,
+        );
         if self.show_publish_modal {
             let mut open = self.show_publish_modal;
             let mut trigger_upload = false;
@@ -13772,6 +13792,10 @@ public class MapiHelper {{\n\
                                 .desired_width(295.0)
                                 .hint_text("ejemplo: cliente_01"),
                         );
+                        if publish_just_opened && !is_uploading {
+                            resp.request_focus();
+                            crate::numeric::select_all(ctx, resp.id);
+                        }
                         if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                             trigger_upload = true;
                         }
@@ -13975,6 +13999,11 @@ public class MapiHelper {{\n\
         }
 
         // --- MODAL: BASE DE DATOS DE TROQUELES (5 CATEGORÍAS) ---
+        let catalog_just_opened = crate::numeric::modal_just_opened(
+            ctx,
+            egui::Id::new("catalog_modal"),
+            self.show_catalog_modal,
+        );
         if self.show_catalog_modal {
             let mut open = self.show_catalog_modal;
             let mut load_doc: Option<(Document, String)> = None;
@@ -14023,11 +14052,15 @@ public class MapiHelper {{\n\
                 // Search + Save current dieline to this category
                 ui.horizontal(|ui| {
                     ui.label("Buscar:");
-                    ui.add(
+                    let search_resp = ui.add(
                         egui::TextEdit::singleline(&mut self.catalog_search)
                             .desired_width(180.0)
                             .hint_text("FEFCO, nombre..."),
                     );
+                    if catalog_just_opened {
+                        search_resp.request_focus();
+                        crate::numeric::select_all(ctx, search_resp.id);
+                    }
                     ui.separator();
                     ui.add(
                         egui::TextEdit::singleline(&mut self.catalog_save_name)
@@ -21651,6 +21684,7 @@ impl eframe::App for CadApp {
             }
         }
         if self.layers.die.editable() { self.show_part_options_window(ctx); }
+        crate::numeric::sync_focus_selection(ctx);
 
         let cpu_ms = update_start.elapsed().as_secs_f32() * 1000.0;
         self.cpu_ms_smooth = self.cpu_ms_smooth * 0.85 + cpu_ms * 0.15;

@@ -35,12 +35,13 @@ mod jpeg {
 #[derive(Default)]
 pub(super) struct Gallery {
     pub images: Vec<Render>,
-    open: bool,
+    pub(super) open: bool,
     index: usize,
     preview: Option<egui::TextureHandle>,
     thumbnails: Vec<Option<egui::TextureHandle>>,
     reveal: bool,
-    delete: bool,
+    undo_stack: Vec<(Vec<Render>, usize)>,
+    redo_stack: Vec<(Vec<Render>, usize)>,
     message: String,
 }
 
@@ -54,11 +55,62 @@ impl Gallery {
         self.message.clear();
     }
 
+    fn push_undo(&mut self) {
+        self.undo_stack.push((self.images.clone(), self.index));
+        if self.undo_stack.len() > 50 {
+            self.undo_stack.remove(0);
+        }
+        self.redo_stack.clear();
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some((images, index)) = self.undo_stack.pop() else {
+            return false;
+        };
+        self.redo_stack.push((self.images.clone(), self.index));
+        self.images = images;
+        self.thumbnails.clear();
+        let target = index.min(self.images.len().saturating_sub(1));
+        self.select(target);
+        self.message = "Acción deshecha en la galería.".into();
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some((images, index)) = self.redo_stack.pop() else {
+            return false;
+        };
+        self.undo_stack.push((self.images.clone(), self.index));
+        self.images = images;
+        self.thumbnails.clear();
+        let target = index.min(self.images.len().saturating_sub(1));
+        self.select(target);
+        self.message = "Acción rehecha en la galería.".into();
+        true
+    }
+
+    pub(super) fn handle_history_shortcuts(&mut self, ctx: &egui::Context) {
+        if !self.open || ctx.wants_keyboard_input() {
+            return;
+        }
+        let redo = ctx.input_mut(|i| {
+            i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z)
+                || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y)
+        });
+        if redo {
+            self.redo();
+            return;
+        }
+        let undo = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z));
+        if undo {
+            self.undo();
+        }
+    }
+
     fn select(&mut self, index: usize) {
         self.index = index;
         self.reveal = true;
         self.preview = None;
-        self.delete = false;
     }
 
     fn select_prev(&mut self) {
@@ -74,11 +126,15 @@ impl Gallery {
     }
 
     fn remove(&mut self) {
+        if self.images.is_empty() {
+            return;
+        }
+        self.push_undo();
         self.images.remove(self.index);
         if self.index < self.thumbnails.len() {
             self.thumbnails.remove(self.index);
         }
-        self.message.clear();
+        self.message = "Imagen eliminada. Pulsa Ctrl+Z para deshacer.".into();
         self.select(self.index.min(self.images.len().saturating_sub(1)));
     }
 
@@ -153,7 +209,7 @@ impl Gallery {
                 ui.horizontal(|ui| {
                     for i in 0..self.images.len() {
                         let (r, response) =
-                            ui.allocate_exact_size(egui::vec2(102., 68.), egui::Sense::click());
+                            ui.allocate_exact_size(egui::vec2(116., 76.), egui::Sense::click());
                         if reveal && i == self.index {
                             ui.scroll_to_rect(r, None);
                         }
@@ -161,7 +217,7 @@ impl Gallery {
                             continue;
                         }
                         if self.thumbnails[i].is_none() && !loaded {
-                            self.thumbnails[i] = Self::texture(ui.ctx(), &self.images[i], 192);
+                            self.thumbnails[i] = Self::texture(ui.ctx(), &self.images[i], 220);
                             loaded = true;
                             ui.ctx().request_repaint();
                         }
@@ -169,10 +225,15 @@ impl Gallery {
                             self.select(i);
                         }
                         let p = ui.painter();
-                        p.rect_filled(r, 5., ui.visuals().extreme_bg_color);
+                        let card_fill = if ui.visuals().dark_mode {
+                            Color32::from_rgb(0x0b, 0x11, 0x1c)
+                        } else {
+                            Color32::from_rgb(0xe2, 0xe8, 0xf0)
+                        };
+                        p.rect_filled(r, 6., card_fill);
                         if let Some(texture) = &self.thumbnails[i] {
                             let size = texture.size_vec2();
-                            let scale = (96. / size.x).min(62. / size.y);
+                            let scale = (108. / size.x).min(68. / size.y);
                             p.image(
                                 texture.id(),
                                 Rect::from_center_size(r.center(), size * scale),
@@ -180,14 +241,19 @@ impl Gallery {
                                 Color32::WHITE,
                             );
                         }
-                        if i == self.index {
-                            p.rect_stroke(
-                                r,
-                                5.,
-                                Stroke::new(2_f32, Color32::from_rgb(28, 186, 164)),
-                                egui::StrokeKind::Inside,
-                            );
-                        }
+                        let stroke = if i == self.index {
+                            Stroke::new(2.0_f32, Color32::from_rgb(249, 115, 22))
+                        } else {
+                            Stroke::new(
+                                1.0_f32,
+                                if ui.visuals().dark_mode {
+                                    Color32::from_rgb(0x23, 0x32, 0x4a)
+                                } else {
+                                    Color32::from_rgb(0xc2, 0xc9, 0xd4)
+                                },
+                            )
+                        };
+                        p.rect_stroke(r, 6., stroke, egui::StrokeKind::Inside);
                     }
                 });
             });
@@ -196,6 +262,8 @@ impl Gallery {
     fn show(&mut self, ctx: &egui::Context, id: usize) -> GalleryAction {
         let mut open = self.open;
         let mut action = GalleryAction::None;
+
+        self.handle_history_shortcuts(ctx);
 
         if open && self.images.len() > 1 && !ctx.wants_keyboard_input() {
             let (prev, next) = ctx.input_mut(|i| {
@@ -212,11 +280,18 @@ impl Gallery {
             }
         }
 
+        let dark = ctx.style().visuals.dark_mode;
+        let window_bg = if dark {
+            Color32::from_rgb(0x0f, 0x17, 0x24)
+        } else {
+            Color32::from_rgb(0xf1, 0xf5, 0xf9)
+        };
         let border_orange = Color32::from_rgb(249, 115, 22);
         let header_orange = Color32::from_rgb(194, 65, 12);
         let frame = egui::Frame::window(&ctx.style())
+            .fill(window_bg)
             .stroke(Stroke::new(2.0_f32, border_orange))
-            .corner_radius(egui::CornerRadius::same(8))
+            .corner_radius(egui::CornerRadius::same(10))
             .inner_margin(egui::Margin::ZERO);
 
         let window = egui::Window::new("Galería")
@@ -224,22 +299,22 @@ impl Gallery {
             .title_bar(false)
             .collapsible(false)
             .frame(frame)
-            .default_size([760., 580.])
-            .min_width(400.);
+            .default_size([860., 660.])
+            .min_width(540.);
         window.show(ctx, |ui| {
-            // Cabecera naranja personalizada
+            // Cabecera naranja personalizada coherente con la app
             egui::Frame::NONE
                 .fill(header_orange)
                 .corner_radius(egui::CornerRadius {
-                    nw: 6,
-                    ne: 6,
+                    nw: 8,
+                    ne: 8,
                     sw: 0,
                     se: 0,
                 })
-                .inner_margin(egui::Margin::symmetric(12, 7))
+                .inner_margin(egui::Margin::symmetric(16, 10))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    let header_h = 20.0;
+                    let header_h = 24.0;
                     let (rect, _) = ui.allocate_exact_size(
                         egui::vec2(ui.available_width(), header_h),
                         egui::Sense::hover(),
@@ -248,12 +323,12 @@ impl Gallery {
                         rect.center(),
                         Align2::CENTER_CENTER,
                         "Galería",
-                        FontId::proportional(15.0),
+                        FontId::proportional(17.5),
                         Color32::WHITE,
                     );
                     let close_rect = Rect::from_center_size(
-                        Pos2::new(rect.right() - 10.0, rect.center().y),
-                        egui::vec2(22.0, 22.0),
+                        Pos2::new(rect.right() - 12.0, rect.center().y),
+                        egui::vec2(28.0, 28.0),
                     );
                     let close_resp = ui.interact(
                         close_rect,
@@ -263,16 +338,20 @@ impl Gallery {
                     if close_resp.hovered() {
                         ui.painter().rect_filled(
                             close_rect,
-                            4.0,
-                            Color32::from_rgba_unmultiplied(255, 255, 255, 40),
+                            6.0,
+                            Color32::from_rgba_unmultiplied(255, 255, 255, 45),
                         );
                     }
-                    ui.painter().text(
-                        close_rect.center(),
-                        Align2::CENTER_CENTER,
-                        "✕",
-                        FontId::proportional(14.0),
-                        Color32::WHITE,
+                    let c = close_rect.center();
+                    let arm = 5.5;
+                    let x_stroke = Stroke::new(2.0_f32, Color32::WHITE);
+                    ui.painter().line_segment(
+                        [c + egui::vec2(-arm, -arm), c + egui::vec2(arm, arm)],
+                        x_stroke,
+                    );
+                    ui.painter().line_segment(
+                        [c + egui::vec2(-arm, arm), c + egui::vec2(arm, -arm)],
+                        x_stroke,
                     );
                     if close_resp.on_hover_text("Cerrar galería").clicked() {
                         open = false;
@@ -284,93 +363,246 @@ impl Gallery {
                 egui::vec2(ui.available_width(), 1.0),
                 egui::Sense::hover(),
             );
-            ui.painter()
-                .rect_filled(sep_rect, 0.0, border_orange);
+            ui.painter().rect_filled(sep_rect, 0.0, border_orange);
 
             egui::Frame::NONE
-                .inner_margin(egui::Margin::same(10))
-                .show(ui, |ui| self.contents(ui, ctx, &mut action));
+                .inner_margin(egui::Margin::same(14))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(10., 10.);
+                    ui.spacing_mut().button_padding = egui::vec2(14., 8.);
+                    self.contents(ui, ctx, &mut action);
+                });
         });
         self.open = open;
         if !open {
             self.preview = None;
-            self.delete = false;
         }
         action
     }
 
     fn contents(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, action: &mut GalleryAction) {
+        let dark = ui.visuals().dark_mode;
+        let text_primary = if dark {
+            Color32::from_rgb(0xe2, 0xe8, 0xf0)
+        } else {
+            Color32::from_rgb(0x0f, 0x17, 0x2a)
+        };
+        let text_muted = if dark {
+            Color32::from_rgb(0x94, 0xa3, 0xb8)
+        } else {
+            Color32::from_rgb(0x47, 0x55, 0x69)
+        };
+        let accent_info = if dark {
+            Color32::from_rgb(0x38, 0xbd, 0xf8)
+        } else {
+            Color32::from_rgb(0x02, 0x84, 0xc7)
+        };
+
         ui.horizontal_wrapped(|ui| {
             let tip =
                 "Orienta el frente hacia ti. Las vistas serán ligeramente elevadas y en ángulo.";
-            if ui.button("Generar 4 vistas").on_hover_text(tip).clicked() {
+            let gen_btn = egui::Button::new(
+                RichText::new("Generar 4 vistas")
+                    .size(15.0)
+                    .strong()
+                    .color(Color32::WHITE),
+            )
+            .fill(Color32::from_rgb(0x02, 0x84, 0xc7))
+            .corner_radius(6.0)
+            .min_size(egui::vec2(170., 36.));
+            if ui.add(gen_btn).on_hover_text(tip).clicked() {
                 *action = GalleryAction::Generate;
             }
-            ui.label("Frontal · Lateral der. · Trasera · Lateral izq.");
+            ui.label(
+                RichText::new("Frontal · Lateral der. · Trasera · Lateral izq.")
+                    .size(14.5)
+                    .color(text_primary),
+            );
             ui.separator();
-            ui.label(format!("{} imágenes", self.images.len()));
+            let count_txt = if self.images.len() == 1 {
+                "1 imagen".to_owned()
+            } else {
+                format!("{} imágenes", self.images.len())
+            };
+            ui.label(
+                RichText::new(count_txt)
+                    .size(14.5)
+                    .strong()
+                    .color(accent_info),
+            );
         });
-        ui.weak(
-            "La vista actual marca el frente. Flechas ← → para navegar. Ctrl+S guarda la galería en el proyecto.",
+        ui.label(
+            RichText::new(
+                "La vista actual marca el frente · Usa las flechas del teclado para navegar · Ctrl+Z deshace · Ctrl+S guarda en el proyecto.",
+            )
+            .size(13.0)
+            .color(text_muted),
         );
         if !self.message.is_empty() {
-            ui.label(&self.message);
+            ui.label(
+                RichText::new(&self.message)
+                    .size(13.5)
+                    .strong()
+                    .color(accent_info),
+            );
         }
         ui.separator();
         if self.images.is_empty() {
-            ui.label("Los renders que guardes en JPG también aparecerán aquí.");
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("Los renders que guardes en JPG también aparecerán aquí.")
+                    .size(14.5)
+                    .color(text_muted),
+            );
             return;
         }
         self.controls(ui, action);
         self.preview_area(ui, ctx);
     }
+
+    fn nav_button(ui: &mut egui::Ui, right: bool, tip: &str) -> bool {
+        let dark = ui.visuals().dark_mode;
+        let bg = if dark {
+            Color32::from_rgb(0x16, 0x20, 0x32)
+        } else {
+            Color32::from_rgb(0xd5, 0xda, 0xe2)
+        };
+        let hover_bg = if dark {
+            Color32::from_rgb(0x1e, 0x2c, 0x42)
+        } else {
+            Color32::from_rgb(0xc6, 0xcd, 0xd8)
+        };
+        let border = if dark {
+            Color32::from_rgb(0x28, 0x35, 0x48)
+        } else {
+            Color32::from_rgb(0xb2, 0xba, 0xc7)
+        };
+        let fg = if dark {
+            Color32::from_rgb(0xe2, 0xe8, 0xf0)
+        } else {
+            Color32::from_rgb(0x0f, 0x17, 0x2a)
+        };
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(38., 34.), egui::Sense::click());
+        let p = ui.painter();
+        p.rect_filled(rect, 6.0, if resp.hovered() { hover_bg } else { bg });
+        p.rect_stroke(
+            rect,
+            6.0,
+            Stroke::new(
+                1.0_f32,
+                if resp.hovered() {
+                    Color32::from_rgb(249, 115, 22)
+                } else {
+                    border
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+        let c = rect.center();
+        let dx = if right { 3.5 } else { -3.5 };
+        let dy = 6.0;
+        let stroke = Stroke::new(2.0_f32, fg);
+        p.line_segment([c + egui::vec2(-dx, -dy), c + egui::vec2(dx, 0.0)], stroke);
+        p.line_segment([c + egui::vec2(dx, 0.0), c + egui::vec2(-dx, dy)], stroke);
+        resp.on_hover_text(tip).clicked()
+    }
+
     fn controls(&mut self, ui: &mut egui::Ui, action: &mut GalleryAction) {
+        let dark = ui.visuals().dark_mode;
+        let btn_bg = if dark {
+            Color32::from_rgb(0x16, 0x20, 0x32)
+        } else {
+            Color32::from_rgb(0xd5, 0xda, 0xe2)
+        };
+        let btn_border = if dark {
+            Color32::from_rgb(0x28, 0x35, 0x48)
+        } else {
+            Color32::from_rgb(0xb2, 0xba, 0xc7)
+        };
+        let text_primary = if dark {
+            Color32::from_rgb(0xe2, 0xe8, 0xf0)
+        } else {
+            Color32::from_rgb(0x0f, 0x17, 0x2a)
+        };
+
         ui.horizontal_wrapped(|ui| {
-            if ui.button("‹").on_hover_text("Foto anterior (←)").clicked() {
+            if Self::nav_button(ui, false, "Foto anterior (flecha izquierda)") {
                 self.select_prev();
             }
-            if ui.button("›").on_hover_text("Foto siguiente (→)").clicked() {
+            if Self::nav_button(ui, true, "Foto siguiente (flecha derecha)") {
                 self.select_next();
             }
             let mut pick = self.index;
             egui::ComboBox::from_id_salt("images")
-                .width(185.)
-                .selected_text(format!(
-                    "Imagen {} de {}",
-                    self.index + 1,
-                    self.images.len()
-                ))
+                .width(215.)
+                .height(260.)
+                .selected_text(
+                    RichText::new(format!(
+                        "Imagen {} de {}",
+                        self.index + 1,
+                        self.images.len()
+                    ))
+                    .size(14.5),
+                )
                 .show_ui(ui, |ui| {
                     for (i, img) in self.images.iter().enumerate() {
-                        ui.selectable_value(&mut pick, i, format!("{} · {}", i + 1, img.name));
+                        ui.selectable_value(
+                            &mut pick,
+                            i,
+                            RichText::new(format!("{} · {}", i + 1, img.name)).size(14.0),
+                        );
                     }
                 });
             if pick != self.index {
                 self.select(pick);
             }
-            if ui.button("Guardar JPG…").clicked() {
+
+            let save_one_btn = egui::Button::new(
+                RichText::new("Guardar JPG...")
+                    .size(14.5)
+                    .strong()
+                    .color(text_primary),
+            )
+            .fill(btn_bg)
+            .stroke(Stroke::new(1.0_f32, btn_border))
+            .corner_radius(6.0)
+            .min_size(egui::vec2(134., 34.));
+            if ui.add(save_one_btn).clicked() {
                 *action = GalleryAction::ExportOne;
             }
+
+            let save_all_btn = egui::Button::new(
+                RichText::new("Guardar todas")
+                    .size(14.5)
+                    .strong()
+                    .color(Color32::WHITE),
+            )
+            .fill(Color32::from_rgb(0x15, 0x80, 0x3d))
+            .corner_radius(6.0)
+            .min_size(egui::vec2(140., 34.));
             if ui
-                .button("Guardar todas")
+                .add(save_all_btn)
                 .on_hover_text("Guardar todas las imágenes de la galería en una carpeta")
                 .clicked()
             {
                 *action = GalleryAction::ExportAll;
             }
-            if self.delete {
-                if ui.button("Confirmar borrado").clicked() {
-                    self.remove();
-                }
-                if ui.button("Cancelar").clicked() {
-                    self.delete = false;
-                }
-            } else if ui
-                .button("Borrar")
-                .on_hover_text("Quitar solo del proyecto")
+
+            let del_btn = egui::Button::new(
+                RichText::new("Borrar")
+                    .size(14.5)
+                    .strong()
+                    .color(Color32::WHITE),
+            )
+            .fill(Color32::from_rgb(0xb9, 0x1c, 0x1c))
+            .corner_radius(6.0)
+            .min_size(egui::vec2(92., 34.));
+            if ui
+                .add(del_btn)
+                .on_hover_text("Quitar del proyecto (Ctrl+Z para deshacer)")
                 .clicked()
             {
-                self.delete = true;
+                self.remove();
             }
         });
     }
@@ -383,18 +615,28 @@ impl Gallery {
             return;
         };
         ui.horizontal(|ui| {
-            ui.label("Nombre");
+            ui.label(RichText::new("Nombre").size(14.5).strong());
             ui.add(
                 egui::TextEdit::singleline(&mut img.name)
-                    .desired_width(300.)
+                    .font(FontId::proportional(15.0))
+                    .margin(egui::Margin::symmetric(10, 6))
+                    .desired_width(340.)
                     .char_limit(180),
             );
-            ui.weak(format!("{:.0} KB", img.bytes.len() as f64 / 1024.));
+            ui.label(
+                RichText::new(format!("{:.0} KB", img.bytes.len() as f64 / 1024.))
+                    .size(13.5)
+                    .color(if ui.visuals().dark_mode {
+                        Color32::from_rgb(0x94, 0xa3, 0xb8)
+                    } else {
+                        Color32::from_rgb(0x47, 0x55, 0x69)
+                    }),
+            );
         });
         if self.preview.is_none() {
             self.preview = Self::texture(ctx, img, ctx.input(|i| i.max_texture_side) as u32);
             if self.preview.is_none() {
-                ui.label("No se puede leer esta imagen.");
+                ui.label(RichText::new("No se puede leer esta imagen.").size(14.0));
             }
         }
         if let Some(texture) = &self.preview {
@@ -576,6 +818,7 @@ impl CadApp {
             photos.push((name.to_owned(), bytes));
         }
         let first = self.gallery.images.len();
+        self.gallery.push_undo();
         for (name, bytes) in photos {
             self.gallery.add(name, bytes);
         }
@@ -810,5 +1053,37 @@ mod tests {
         );
         assert_eq!(fs::read(dir.join("imagen_4.jpg")).unwrap(), vec![4u8; 4]);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn gallery_ctrl_z_undoes_delete_without_confirmation() {
+        let mut gallery = Gallery::default();
+        gallery.add("Frontal".into(), vec![1, 2, 3]);
+        gallery.add("Trasera".into(), vec![4, 5, 6]);
+        gallery.select(0);
+        gallery.open = true;
+
+        gallery.remove();
+        assert_eq!(gallery.images.len(), 1);
+        assert_eq!(gallery.images[0].name, "Trasera");
+
+        let ctx = egui::Context::default();
+        let ctrl_z = egui::RawInput {
+            modifiers: egui::Modifiers::COMMAND,
+            events: vec![egui::Event::Key {
+                key: egui::Key::Z,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(ctrl_z, |ctx| {
+            gallery.show(ctx, 0);
+        });
+        assert_eq!(gallery.images.len(), 2);
+        assert_eq!(gallery.images[0].name, "Frontal");
+        assert_eq!(gallery.index, 0);
     }
 }

@@ -156,25 +156,166 @@ impl Tray {
 }
 
 #[derive(Default)]
+struct TrayFields {
+    active_step: Option<usize>,
+    ids: Vec<egui::Id>,
+    text: std::collections::HashMap<egui::Id, String>,
+    select: Option<egui::Id>,
+    first: bool,
+    invalid: bool,
+}
+
+fn format_mm(v: f64) -> String {
+    let rounded = (v * 100.0).round() / 100.0;
+    let s = format!("{rounded:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+impl TrayFields {
+    fn begin(&mut self, ui: &egui::Ui, step: usize) {
+        let step_changed = self.active_step != Some(step);
+        self.first = step_changed;
+        if step_changed {
+            self.select = None;
+            self.active_step = Some(step);
+            self.text.clear();
+        } else if let Some(i) = self
+            .ids
+            .iter()
+            .position(|id| ui.memory(|m| m.has_focus(*id)))
+        {
+            let backwards = ui.input(|i| i.modifiers.shift);
+            if ui.input_mut(|i| {
+                i.consume_key(
+                    if backwards {
+                        egui::Modifiers::SHIFT
+                    } else {
+                        egui::Modifiers::NONE
+                    },
+                    egui::Key::Tab,
+                )
+            }) {
+                let n = self.ids.len();
+                let next = self.ids[(i + if backwards { n - 1 } else { 1 }) % n];
+                self.select = Some(next);
+            }
+        }
+        self.ids.clear();
+        self.invalid = false;
+    }
+
+    fn mm(
+        &mut self,
+        ui: &mut egui::Ui,
+        label: &str,
+        value: &mut f64,
+        min: f64,
+        max: f64,
+        step: f64,
+    ) {
+        let id = ui.make_persistent_id(("tray_mm", self.active_step, label));
+        self.ids.push(id);
+        let editing = ui.memory(|m| m.has_focus(id));
+        let before = *value;
+        let buffer = self.text.entry(id).or_insert_with(|| format_mm(before));
+        if !editing {
+            *buffer = format_mm(before);
+        }
+        let focus = self.first || self.select == Some(id);
+        if focus {
+            self.first = false;
+            self.select = None;
+        }
+        ui.vertical(|ui| {
+            ui.set_min_width(164.);
+            ui.set_max_width(164.);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(label).size(14.).strong());
+                ui.weak("mm");
+            });
+            let mut out = egui::TextEdit::singleline(buffer)
+                .id(id)
+                .lock_focus(true)
+                .font(egui::FontId::monospace(20.))
+                .desired_width(146.)
+                .margin(egui::Margin::symmetric(8, 6))
+                .show(ui);
+            if focus {
+                out.response.request_focus();
+            }
+            if focus || out.response.clicked() || out.response.gained_focus() {
+                out.state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        egui::text::CCursor::new(buffer.chars().count()),
+                    )));
+                out.state.store(ui.ctx(), id);
+            }
+            let mut invalid = false;
+            if out.response.changed() || out.response.has_focus() || out.response.lost_focus() {
+                if let Some(n) = buffer
+                    .trim()
+                    .replace(',', ".")
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| n.is_finite() && (min..=max).contains(n))
+                {
+                    *value = n;
+                } else {
+                    invalid = true;
+                }
+            }
+            let wheel = crate::numeric::field(&mut out.response, value, min..=max, step);
+            ui.spacing_mut().slider_width = 160.;
+            ui.spacing_mut().slider_rail_height = 6.;
+            ui.visuals_mut().widgets.inactive.bg_fill = Color32::from_rgb(79, 103, 133);
+            ui.visuals_mut().selection.bg_fill = Color32::from_rgb(14, 155, 201);
+            let slider = ui.add_enabled(
+                max > min,
+                crate::numeric::slider_stepped(value, min..=max, step, |s| {
+                    s.show_value(false)
+                        .step_by(step)
+                        .trailing_fill(true)
+                        .clamping(egui::SliderClamping::Edits)
+                        .max_decimals(2)
+                }),
+            );
+            if wheel || slider.changed() {
+                *buffer = format_mm(*value);
+                if out.response.has_focus() {
+                    crate::numeric::select_all(ui.ctx(), id);
+                }
+                ui.ctx().request_repaint();
+            } else if invalid {
+                self.invalid = true;
+                ui.colored_label(RED, format!("{} – {} mm", format_mm(min), format_mm(max)));
+            }
+        });
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Wizard {
     pub open: bool,
     step: usize,
     tray: Tray,
+    fields: TrayFields,
 }
 
 pub(super) fn icon(painter: &egui::Painter, rect: Rect, light: bool) {
     Tray::default().draw(painter, rect, light);
 }
 
-fn field(ui: &mut egui::Ui, label: &str, value: &mut f64, min: f64, max: f64) {
-    ui.vertical(|ui| {
-        ui.label(RichText::new(label).size(14.));
-        ui.add_sized(
-            [116., 32.],
-            crate::numeric::drag(value, min..=max, 0.1, |d| {
-                d.speed(0.1).suffix(" mm").max_decimals(2)
-            }),
+fn legend_item(ui: &mut egui::Ui, color: Color32, text: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.;
+        let (r, _) = ui.allocate_exact_size(vec2(14., 14.), egui::Sense::hover());
+        ui.painter().line_segment(
+            [r.left_center(), r.right_center()],
+            egui::Stroke::new(2.2_f32, color),
         );
+        ui.colored_label(color, text);
     });
 }
 
@@ -182,6 +323,7 @@ impl Wizard {
     pub fn start(&mut self) {
         self.step = 0;
         self.open = true;
+        self.fields = TrayFields::default();
     }
 
     fn content(&mut self, ui: &mut egui::Ui, size: egui::Vec2) -> Option<Document> {
@@ -218,35 +360,38 @@ impl Wizard {
             }
         });
         ui.separator();
+        self.fields.begin(ui, self.step);
         let m = &mut self.tray;
         let old_height = m.height;
         match self.step {
             0 => {
                 ui.label(
-                    "Indica las medidas de la base entre hendidos y la altura de las paredes.",
+                    "Indica las medidas de la base entre hendidos y la altura de las paredes (Shift + slider para ajuste fino).",
                 );
                 ui.horizontal_wrapped(|ui| {
-                    field(ui, "Ancho", &mut m.width, 60., 2500.);
-                    field(ui, "Largo", &mut m.length, 60., 2500.);
-                    field(ui, "Alto", &mut m.height, 15., 600.);
+                    self.fields.mm(ui, "Ancho", &mut m.width, 60., 2500., 1.);
+                    self.fields.mm(ui, "Largo", &mut m.length, 60., 2500., 1.);
+                    self.fields.mm(ui, "Alto", &mut m.height, 15., 600., 1.);
                 });
             }
             1 => {
                 ui.label("Las orejas quedan sujetas entre las dos paredes. El espesor ajusta el doble hendido.");
                 ui.horizontal_wrapped(|ui| {
-                    field(
+                    self.fields.mm(
                         ui,
                         "Espesor del cartón",
                         &mut m.thickness,
                         0.5,
                         (m.height / 8.).min(7.),
+                        0.5,
                     );
-                    field(
+                    self.fields.mm(
                         ui,
                         "Largo de oreja",
                         &mut m.ear,
                         m.height + m.thickness + 4.,
                         m.height + m.thickness + m.width * 0.46,
+                        1.,
                     );
                 });
             }
@@ -255,8 +400,16 @@ impl Wizard {
                     "Cada pared doble lleva dos pestañas. Sus ranuras se ajustan automáticamente.",
                 );
                 ui.horizontal_wrapped(|ui| {
-                    field(ui, "Ancho de pestaña", &mut m.tab, 6., m.width * 0.22);
-                    field(ui, "Saliente", &mut m.depth, 1., (m.height * 0.3).min(12.));
+                    self.fields
+                        .mm(ui, "Ancho de pestaña", &mut m.tab, 6., m.width * 0.22, 1.);
+                    self.fields.mm(
+                        ui,
+                        "Saliente",
+                        &mut m.depth,
+                        1.,
+                        (m.height * 0.3).min(12.),
+                        1.,
+                    );
                 });
             }
             _ => {
@@ -277,16 +430,17 @@ impl Wizard {
             ui.label(format!("Orejas  {:.2} mm    ·    Pestañas  {:.2} × {:.2} mm    ·    Ranuras  {:.2} × {:.2} mm",m.ear,m.tab,m.depth,m.tab,m.depth+m.thickness));
         }
         let (r, _) = ui.allocate_exact_size(
-            vec2(ui.available_width(), (size.y - 325.).clamp(110., 590.)),
+            vec2(ui.available_width(), (size.y - 360.).clamp(110., 560.)),
             egui::Sense::hover(),
         );
         ui.painter().rect_filled(r, 8., BG);
         m.draw(ui.painter(), r.shrink(16.), false);
         ui.horizontal_wrapped(|ui| {
-            ui.colored_label(BLUE, "━ Corte");
-            ui.colored_label(RED, "━ Hendido");
+            legend_item(ui, BLUE, "Corte");
+            legend_item(ui, RED, "Hendido");
             if ui.button("Cancelar").clicked() {
                 self.open = false;
+                self.fields.active_step = None;
             }
             if ui
                 .add_enabled(self.step > 0, egui::Button::new("Atrás"))
@@ -295,19 +449,17 @@ impl Wizard {
                 self.step -= 1;
             }
             let last = self.step == 3;
-            let label = if last {
-                "Crear bandeja"
-            } else {
-                "Siguiente →"
-            };
+            let label = if last { "Crear bandeja" } else { "Siguiente >" };
             if ui
-                .add(
+                .add_enabled(
+                    !self.fields.invalid,
                     egui::Button::new(RichText::new(label).strong().size(15.).color(BG)).fill(MINT),
                 )
                 .clicked()
             {
                 if last {
                     result = Some(m.document());
+                    self.fields.active_step = None;
                 } else {
                     self.step += 1;
                 }
@@ -318,6 +470,7 @@ impl Wizard {
 
     pub fn show(&mut self, ctx: &egui::Context) -> Option<Document> {
         if !self.open {
+            self.fields.active_step = None;
             return None;
         }
 
@@ -326,6 +479,7 @@ impl Wizard {
             egui::Modal::new("tray_wizard".into()).show(ctx, |ui| self.content(ui, size));
         if response.should_close() {
             self.open = false;
+            self.fields.active_step = None;
             return None;
         }
         response.inner
@@ -386,5 +540,56 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn opening_tray_focuses_first_field_and_tab_selects_next_for_direct_typing() {
+        let ctx = egui::Context::default();
+        let mut wizard = Wizard::default();
+        wizard.start();
+
+        // Opening the modal puts focus directly on the first field ("Ancho")
+        let _ = ctx.run(Default::default(), |ctx| {
+            assert!(wizard.show(ctx).is_none());
+        });
+        // Typing immediately replaces the existing value without needing Backspace
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![egui::Event::Text("320".into())],
+                ..Default::default()
+            },
+            |ctx| {
+                assert!(wizard.show(ctx).is_none());
+            },
+        );
+        assert_eq!(wizard.tray.width, 320.0);
+
+        // Pressing Tab moves focus to "Largo" and selects all its digits
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ctx| {
+                assert!(wizard.show(ctx).is_none());
+            },
+        );
+        // Typing immediately replaces "Largo" without deleting previous digits
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![egui::Event::Text("415".into())],
+                ..Default::default()
+            },
+            |ctx| {
+                assert!(wizard.show(ctx).is_none());
+            },
+        );
+        assert_eq!(wizard.tray.length, 415.0);
     }
 }

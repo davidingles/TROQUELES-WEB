@@ -167,6 +167,75 @@ pub fn field<N: Numeric>(
     true
 }
 
+const SHIFT_SLIDER_SCALE: f64 = 0.08;
+
+#[derive(Clone, Copy, Default)]
+struct FineSlider {
+    rail_id: Option<Id>,
+    engaged: bool,
+    last_pass: u64,
+    precise: f64,
+}
+
+#[derive(Clone, Copy, Default)]
+struct FocusSelectState {
+    last_selected: Option<Id>,
+}
+
+fn focus_select_id() -> Id {
+    Id::new("cad_numeric_focus_select")
+}
+
+/// Selects all text in a `TextEdit` (or focused `DragValue` editor) by ID.
+pub fn select_all(ctx: &Context, id: Id) {
+    let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+        egui::text::CCursor::new(0),
+        egui::text::CCursor::new(usize::MAX / 2),
+    )));
+    state.store(ctx, id);
+}
+
+/// Call once at the end of each frame so every `TextEdit` and `DragValue` in the
+/// app automatically selects all previous content when it gains focus.
+pub fn sync_focus_selection(ctx: &Context) {
+    let focused = ctx.memory(|m| m.focused());
+    let mut tracker = ctx.data(|d| d.get_temp::<FocusSelectState>(focus_select_id()).unwrap_or_default());
+    if focused != tracker.last_selected {
+        if let Some(id) = focused {
+            if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
+                if !ctx.input(|i| i.pointer.is_decidedly_dragging()) {
+                    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        egui::text::CCursor::new(usize::MAX / 2),
+                    )));
+                    state.store(ctx, id);
+                    ctx.request_repaint();
+                }
+                tracker.last_selected = Some(id);
+            } else {
+                // Focused widget has no TextEditState yet (e.g. DragValue focused via Tab
+                // that will open its TextEdit on the next frame). Keep last_selected cleared
+                // so we select all as soon as its TextEdit appears.
+                tracker.last_selected = None;
+            }
+        } else {
+            tracker.last_selected = None;
+        }
+        ctx.data_mut(|d| d.insert_temp(focus_select_id(), tracker));
+    }
+}
+
+/// Returns true on the single frame a modal transitions from closed to open.
+pub fn modal_just_opened(ctx: &Context, id: Id, open: bool) -> bool {
+    let key = id.with("modal_was_open");
+    let was_open = ctx.data(|d| d.get_temp::<bool>(key).unwrap_or(false));
+    if was_open != open {
+        ctx.data_mut(|d| d.insert_temp(key, open));
+    }
+    open && !was_open
+}
+
 pub fn measure<'a, N: Numeric>(
     value: &'a mut N,
     range: RangeInclusive<N>,
@@ -182,8 +251,102 @@ pub fn slider<'a, N: Numeric>(
     step: f64,
     configure: impl for<'b> FnOnce(egui::Slider<'b>) -> egui::Slider<'b> + 'a,
 ) -> impl Widget + 'a {
+    slider_impl(value, range, step, None, configure)
+}
+
+pub fn slider_stepped<'a, N: Numeric>(
+    value: &'a mut N,
+    range: RangeInclusive<N>,
+    step: f64,
+    configure: impl for<'b> FnOnce(egui::Slider<'b>) -> egui::Slider<'b> + 'a,
+) -> impl Widget + 'a {
+    slider_impl(value, range, step, Some(step), configure)
+}
+
+fn slider_impl<'a, N: Numeric>(
+    value: &'a mut N,
+    range: RangeInclusive<N>,
+    step: f64,
+    snap_step: Option<f64>,
+    configure: impl for<'b> FnOnce(egui::Slider<'b>) -> egui::Slider<'b> + 'a,
+) -> impl Widget + 'a {
     move |ui: &mut Ui| {
-        let mut r = configure(egui::Slider::new(value, range.clone())).ui(ui);
+        let min = range.start().to_f64();
+        let max = range.end().to_f64();
+        let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
+        let ctx = ui.ctx().clone();
+        let state_id = ui.id().with(ui.next_auto_id()).with("shift_fine");
+        let rail_width = f64::from(ui.spacing().slider_width).max(20.0);
+        let pass = ctx.cumulative_pass_nr();
+        let (shift, primary_down, primary_pressed, pointer_delta) = ctx.input(|i| {
+            (
+                i.modifiers.shift,
+                i.pointer.primary_down(),
+                i.pointer.primary_pressed(),
+                i.pointer.delta(),
+            )
+        });
+        let mut fine = ctx.data(|d| d.get_temp::<FineSlider>(state_id).unwrap_or_default());
+        let rail_id = fine.rail_id;
+        let span = hi - lo;
+
+        let mut r = {
+            let ctx_ref = &ctx;
+            let fine_ref = &mut fine;
+            let value_ref = &mut *value;
+            let slider = egui::Slider::from_get_set(min..=max, move |v| {
+                if let Some(raw) = v {
+                    let is_rail_dragged =
+                        primary_down && rail_id.is_some_and(|id| ctx_ref.dragged_id() == Some(id));
+                    let is_rail_stopped = !primary_down
+                        && fine_ref.engaged
+                        && rail_id.is_some_and(|id| ctx_ref.drag_stopped_id() == Some(id));
+                    if (is_rail_dragged && (shift || fine_ref.engaged)) || is_rail_stopped {
+                        let scale = if shift { SHIFT_SLIDER_SCALE } else { 1.0 };
+                        let delta_px = f64::from(pointer_delta.x);
+                        let delta_val = (delta_px / rail_width) * span * scale;
+                        if !fine_ref.engaged {
+                            fine_ref.engaged = true;
+                            fine_ref.precise = value_ref.to_f64();
+                            fine_ref.last_pass = pass;
+                            if !primary_pressed && delta_px != 0.0 {
+                                fine_ref.precise = (fine_ref.precise + delta_val).clamp(lo, hi);
+                            }
+                        } else if fine_ref.last_pass != pass {
+                            fine_ref.last_pass = pass;
+                            fine_ref.precise = (fine_ref.precise + delta_val).clamp(lo, hi);
+                        }
+                        let out = if N::INTEGRAL {
+                            fine_ref.precise.round().clamp(lo, hi)
+                        } else if let Some(s) = snap_step.filter(|s| *s > 0.0) {
+                            (lo + ((fine_ref.precise - lo) / s).round() * s).clamp(lo, hi)
+                        } else {
+                            round_decimal(fine_ref.precise, 1e6).clamp(lo, hi)
+                        };
+                        *value_ref = N::from_f64(out);
+                    } else {
+                        fine_ref.engaged = false;
+                        fine_ref.precise = raw;
+                        fine_ref.last_pass = pass;
+                        *value_ref = N::from_f64(raw);
+                    }
+                }
+                value_ref.to_f64()
+            });
+            configure(slider).ui(ui)
+        };
+
+        if !r.has_focus() && !r.gained_focus() && !r.lost_focus() {
+            fine.rail_id = Some(r.id);
+        }
+        if !primary_down {
+            fine.engaged = false;
+        }
+        ctx.data_mut(|d| d.insert_temp(state_id, fine));
+
+        if r.gained_focus() {
+            select_all(&ctx, r.id);
+        }
         if field(&mut r, value, range, step) && r.has_focus() {
             ui.data_mut(|d| d.remove::<String>(r.id));
         }
@@ -199,6 +362,9 @@ pub fn drag<'a, N: Numeric>(
 ) -> impl Widget + 'a {
     move |ui: &mut Ui| {
         let mut r = configure(egui::DragValue::new(value).range(range.clone())).ui(ui);
+        if r.gained_focus() {
+            select_all(&r.ctx, r.id);
+        }
         if field(&mut r, value, range, step) && r.has_focus() {
             // Discard the text cache so leaving the field cannot restore the old number.
             ui.data_mut(|d| d.remove::<String>(r.id));
@@ -375,5 +541,158 @@ mod tests {
             });
         }
         assert_eq!(buf, "20 124,5 50");
+    }
+
+    #[test]
+    fn shift_drag_makes_slider_slower_and_more_precise() {
+        let ctx = Context::default();
+        let mut normal_val = 50.0_f64;
+        let mut shift_val = 50.0_f64;
+        let mut normal_rect = Rect::NOTHING;
+        let mut shift_rect = Rect::NOTHING;
+
+        let run = |events: Vec<Event>,
+                   modifiers: Modifiers,
+                   n: &mut f64,
+                   s: &mut f64,
+                   nr: &mut Rect,
+                   sr: &mut Rect| {
+            let raw = RawInput {
+                events,
+                modifiers,
+                ..Default::default()
+            };
+            let _ = ctx.run(raw, |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    ui.spacing_mut().slider_width = 200.0;
+                    *nr = ui
+                        .add(slider(n, 0.0..=100.0, 1.0, |sl| sl.show_value(false)))
+                        .rect;
+                    *sr = ui
+                        .add(slider(s, 0.0..=100.0, 1.0, |sl| sl.show_value(false)))
+                        .rect;
+                });
+            });
+        };
+
+        // Initial layout frame
+        run(vec![], Modifiers::NONE, &mut normal_val, &mut shift_val, &mut normal_rect, &mut shift_rect);
+
+        // Drag normal slider right by 40px from center
+        let p0 = normal_rect.center();
+        run(
+            vec![
+                Event::PointerMoved(p0),
+                Event::PointerButton {
+                    pos: p0,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            Modifiers::NONE,
+            &mut normal_val,
+            &mut shift_val,
+            &mut normal_rect,
+            &mut shift_rect,
+        );
+        let p1 = p0 + vec2(40.0, 0.0);
+        run(
+            vec![Event::PointerMoved(p1)],
+            Modifiers::NONE,
+            &mut normal_val,
+            &mut shift_val,
+            &mut normal_rect,
+            &mut shift_rect,
+        );
+        run(
+            vec![Event::PointerButton {
+                pos: p1,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+            Modifiers::NONE,
+            &mut normal_val,
+            &mut shift_val,
+            &mut normal_rect,
+            &mut shift_rect,
+        );
+
+        // Drag shift slider right by 40px from center while holding Shift
+        let q0 = shift_rect.center();
+        run(
+            vec![
+                Event::PointerMoved(q0),
+                Event::PointerButton {
+                    pos: q0,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::SHIFT,
+                },
+            ],
+            Modifiers::SHIFT,
+            &mut normal_val,
+            &mut shift_val,
+            &mut normal_rect,
+            &mut shift_rect,
+        );
+        let q1 = q0 + vec2(40.0, 0.0);
+        run(
+            vec![Event::PointerMoved(q1)],
+            Modifiers::SHIFT,
+            &mut normal_val,
+            &mut shift_val,
+            &mut normal_rect,
+            &mut shift_rect,
+        );
+        run(
+            vec![Event::PointerButton {
+                pos: q1,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::SHIFT,
+            }],
+            Modifiers::SHIFT,
+            &mut normal_val,
+            &mut shift_val,
+            &mut normal_rect,
+            &mut shift_rect,
+        );
+
+        let normal_delta = normal_val - 50.0;
+        let shift_delta = shift_val - 50.0;
+        assert!(normal_delta > 15.0, "normal drag delta too small: {normal_delta}");
+        assert!(
+            shift_delta > 0.5 && shift_delta < normal_delta * 0.25,
+            "shift drag should be much finer than normal: shift={shift_delta}, normal={normal_delta}"
+        );
+    }
+
+    #[test]
+    fn focus_selects_all_text_in_text_edit() {
+        let ctx = Context::default();
+        let mut buf = "250.0".to_string();
+        let id = Id::new("focus_select_test_input");
+        let _ = ctx.run(Default::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                let r = ui.add(TextEdit::singleline(&mut buf).id(id));
+                r.request_focus();
+            });
+            sync_focus_selection(ctx);
+        });
+        let _ = ctx.run(
+            RawInput {
+                events: vec![Event::Text("99".into())],
+                ..Default::default()
+            },
+            |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    ui.add(TextEdit::singleline(&mut buf).id(id));
+                });
+                sync_focus_selection(ctx);
+            },
+        );
+        assert_eq!(buf, "99");
     }
 }
