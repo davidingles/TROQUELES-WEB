@@ -61,6 +61,18 @@ impl Gallery {
         self.delete = false;
     }
 
+    fn select_prev(&mut self) {
+        if !self.images.is_empty() {
+            self.select((self.index + self.images.len() - 1) % self.images.len());
+        }
+    }
+
+    fn select_next(&mut self) {
+        if !self.images.is_empty() {
+            self.select((self.index + 1) % self.images.len());
+        }
+    }
+
     fn remove(&mut self) {
         self.images.remove(self.index);
         if self.index < self.thumbnails.len() {
@@ -108,7 +120,7 @@ impl Gallery {
             FontId::proportional(12.5),
             text,
         );
-        if r.on_hover_text("Ver los JPG del proyecto o generar tres vistas 3D")
+        if r.on_hover_text("Ver los JPG del proyecto o generar cuatro vistas 3D")
             .clicked()
         {
             self.open = !self.open;
@@ -181,40 +193,126 @@ impl Gallery {
             });
     }
 
-    fn show(&mut self, ctx: &egui::Context, id: usize) -> (bool, bool) {
+    fn show(&mut self, ctx: &egui::Context, id: usize) -> GalleryAction {
         let mut open = self.open;
-        let mut generate = false;
-        let mut export = false;
+        let mut action = GalleryAction::None;
+
+        if open && self.images.len() > 1 && !ctx.wants_keyboard_input() {
+            let (prev, next) = ctx.input_mut(|i| {
+                let prev = i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft)
+                    || i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
+                let next = i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight)
+                    || i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
+                (prev, next)
+            });
+            if prev {
+                self.select_prev();
+            } else if next {
+                self.select_next();
+            }
+        }
+
+        let border_orange = Color32::from_rgb(249, 115, 22);
+        let header_orange = Color32::from_rgb(194, 65, 12);
+        let frame = egui::Frame::window(&ctx.style())
+            .stroke(Stroke::new(2.0_f32, border_orange))
+            .corner_radius(egui::CornerRadius::same(8))
+            .inner_margin(egui::Margin::ZERO);
+
         let window = egui::Window::new("Galería")
             .id(egui::Id::new(("gallery", id)))
-            .open(&mut open)
+            .title_bar(false)
+            .collapsible(false)
+            .frame(frame)
             .default_size([760., 580.])
             .min_width(400.);
-        window.show(ctx, |ui| self.contents(ui, ctx, &mut generate, &mut export));
+        window.show(ctx, |ui| {
+            // Cabecera naranja personalizada
+            egui::Frame::NONE
+                .fill(header_orange)
+                .corner_radius(egui::CornerRadius {
+                    nw: 6,
+                    ne: 6,
+                    sw: 0,
+                    se: 0,
+                })
+                .inner_margin(egui::Margin::symmetric(12, 7))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let header_h = 20.0;
+                    let (rect, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), header_h),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().text(
+                        rect.center(),
+                        Align2::CENTER_CENTER,
+                        "Galería",
+                        FontId::proportional(15.0),
+                        Color32::WHITE,
+                    );
+                    let close_rect = Rect::from_center_size(
+                        Pos2::new(rect.right() - 10.0, rect.center().y),
+                        egui::vec2(22.0, 22.0),
+                    );
+                    let close_resp = ui.interact(
+                        close_rect,
+                        ui.id().with("gallery_close"),
+                        egui::Sense::click(),
+                    );
+                    if close_resp.hovered() {
+                        ui.painter().rect_filled(
+                            close_rect,
+                            4.0,
+                            Color32::from_rgba_unmultiplied(255, 255, 255, 40),
+                        );
+                    }
+                    ui.painter().text(
+                        close_rect.center(),
+                        Align2::CENTER_CENTER,
+                        "✕",
+                        FontId::proportional(14.0),
+                        Color32::WHITE,
+                    );
+                    if close_resp.on_hover_text("Cerrar galería").clicked() {
+                        open = false;
+                    }
+                });
+
+            // Línea divisoria fina bajo la cabecera
+            let (sep_rect, _) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), 1.0),
+                egui::Sense::hover(),
+            );
+            ui.painter()
+                .rect_filled(sep_rect, 0.0, border_orange);
+
+            egui::Frame::NONE
+                .inner_margin(egui::Margin::same(10))
+                .show(ui, |ui| self.contents(ui, ctx, &mut action));
+        });
         self.open = open;
         if !open {
             self.preview = None;
             self.delete = false;
         }
-        (generate, export)
+        action
     }
 
-    fn contents(
-        &mut self,
-        ui: &mut egui::Ui,
-        ctx: &egui::Context,
-        generate: &mut bool,
-        export: &mut bool,
-    ) {
+    fn contents(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, action: &mut GalleryAction) {
         ui.horizontal_wrapped(|ui| {
             let tip =
                 "Orienta el frente hacia ti. Las vistas serán ligeramente elevadas y en ángulo.";
-            *generate = ui.button("Generar 3 vistas").on_hover_text(tip).clicked();
-            ui.label("Frontal · Lateral · Trasera");
+            if ui.button("Generar 4 vistas").on_hover_text(tip).clicked() {
+                *action = GalleryAction::Generate;
+            }
+            ui.label("Frontal · Lateral der. · Trasera · Lateral izq.");
             ui.separator();
             ui.label(format!("{} imágenes", self.images.len()));
         });
-        ui.weak("La vista actual marca el frente. Ctrl+S guarda la galería en el proyecto.");
+        ui.weak(
+            "La vista actual marca el frente. Flechas ← → para navegar. Ctrl+S guarda la galería en el proyecto.",
+        );
         if !self.message.is_empty() {
             ui.label(&self.message);
         }
@@ -223,16 +321,16 @@ impl Gallery {
             ui.label("Los renders que guardes en JPG también aparecerán aquí.");
             return;
         }
-        self.controls(ui, export);
+        self.controls(ui, action);
         self.preview_area(ui, ctx);
     }
-    fn controls(&mut self, ui: &mut egui::Ui, export: &mut bool) {
+    fn controls(&mut self, ui: &mut egui::Ui, action: &mut GalleryAction) {
         ui.horizontal_wrapped(|ui| {
-            if ui.button("‹").clicked() {
-                self.select((self.index + self.images.len() - 1) % self.images.len());
+            if ui.button("‹").on_hover_text("Foto anterior (←)").clicked() {
+                self.select_prev();
             }
-            if ui.button("›").clicked() {
-                self.select((self.index + 1) % self.images.len());
+            if ui.button("›").on_hover_text("Foto siguiente (→)").clicked() {
+                self.select_next();
             }
             let mut pick = self.index;
             egui::ComboBox::from_id_salt("images")
@@ -250,7 +348,16 @@ impl Gallery {
             if pick != self.index {
                 self.select(pick);
             }
-            *export = ui.button("Guardar JPG…").clicked();
+            if ui.button("Guardar JPG…").clicked() {
+                *action = GalleryAction::ExportOne;
+            }
+            if ui
+                .button("Guardar todas")
+                .on_hover_text("Guardar todas las imágenes de la galería en una carpeta")
+                .clicked()
+            {
+                *action = GalleryAction::ExportAll;
+            }
             if self.delete {
                 if ui.button("Confirmar borrado").clicked() {
                     self.remove();
@@ -320,37 +427,94 @@ fn frame(cam: &mut Camera3D, mesh: &FoldedMesh3D, aspect: f64) {
     cam.auto_fitted = true;
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GalleryAction {
+    None,
+    Generate,
+    ExportOne,
+    ExportAll,
+}
+
+fn sanitized_jpg_stem(raw: &str, index: usize) -> String {
+    let cleaned = raw
+        .replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_")
+        .trim()
+        .to_owned();
+    let lower = cleaned.to_lowercase();
+    let stem = if lower.ends_with(".jpeg") {
+        &cleaned[..cleaned.len() - 5]
+    } else if lower.ends_with(".jpg") {
+        &cleaned[..cleaned.len() - 4]
+    } else {
+        cleaned.as_str()
+    }
+    .trim();
+    if stem.is_empty() || stem.chars().all(|c| c == '.') {
+        format!("imagen_{}", index + 1)
+    } else {
+        stem.to_owned()
+    }
+}
+
+fn save_all_images(dir: &std::path::Path, images: &[Render]) -> Result<usize, String> {
+    let mut used = std::collections::HashSet::new();
+    let mut saved = 0usize;
+    for (i, img) in images.iter().enumerate() {
+        let stem = sanitized_jpg_stem(&img.name, i);
+        let mut candidate = format!("{stem}.jpg");
+        let mut n = 2usize;
+        while !used.insert(candidate.to_lowercase()) {
+            candidate = format!("{stem}_{n}.jpg");
+            n += 1;
+        }
+        let path = dir.join(&candidate);
+        std::fs::write(&path, &img.bytes)
+            .map_err(|e| format!("No se pudo guardar {candidate}: {e}"))?;
+        saved += 1;
+    }
+    Ok(saved)
+}
+
 impl CadApp {
     pub(super) fn show_gallery(&mut self, ctx: &egui::Context) {
         if !self.gallery.open {
             self.gallery.preview = None;
             return;
         }
-        let (generate, export) = self.gallery.show(ctx, self.tab_number);
-        if generate {
-            self.gallery.message = match self.generate_views() {
-                Ok(()) => "Tres vistas añadidas a la galería.".into(),
-                Err(e) => e,
-            };
-        } else if export {
-            if let Some(img) = self.gallery.images.get(self.gallery.index) {
-                let name = img
-                    .name
-                    .replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
-                let name = if name.to_lowercase().ends_with(".jpg") {
-                    name
-                } else {
-                    format!("{name}.jpg")
+        match self.gallery.show(ctx, self.tab_number) {
+            GalleryAction::None => {}
+            GalleryAction::Generate => {
+                self.gallery.message = match self.generate_views() {
+                    Ok(()) => "Cuatro vistas añadidas a la galería.".into(),
+                    Err(e) => e,
                 };
-                let dialog = rfd::FileDialog::new()
-                    .set_title("Guardar imagen de la galería")
-                    .set_file_name(name)
-                    .add_filter("JPEG", &["jpg", "jpeg"]);
-                if let Some(path) = self.folders.save(dialog) {
-                    self.gallery.message = match std::fs::write(&path, &img.bytes) {
-                        Ok(()) => "JPG guardado.".into(),
-                        Err(e) => format!("No se pudo guardar el JPG: {e}"),
-                    };
+            }
+            GalleryAction::ExportOne => {
+                if let Some(img) = self.gallery.images.get(self.gallery.index) {
+                    let stem = sanitized_jpg_stem(&img.name, self.gallery.index);
+                    let dialog = rfd::FileDialog::new()
+                        .set_title("Guardar imagen de la galería")
+                        .set_file_name(format!("{stem}.jpg"))
+                        .add_filter("JPEG", &["jpg", "jpeg"]);
+                    if let Some(path) = self.folders.save(dialog) {
+                        self.gallery.message = match std::fs::write(&path, &img.bytes) {
+                            Ok(()) => "JPG guardado.".into(),
+                            Err(e) => format!("No se pudo guardar el JPG: {e}"),
+                        };
+                    }
+                }
+            }
+            GalleryAction::ExportAll => {
+                if !self.gallery.images.is_empty() {
+                    let dialog = rfd::FileDialog::new()
+                        .set_title("Elegir carpeta para guardar todas las imágenes");
+                    if let Some(dir) = self.folders.save_folder(dialog) {
+                        self.gallery.message = match save_all_images(&dir, &self.gallery.images) {
+                            Ok(1) => format!("1 imagen guardada en {}.", dir.display()),
+                            Ok(n) => format!("{n} imágenes guardadas en {}.", dir.display()),
+                            Err(e) => e,
+                        };
+                    }
                 }
             }
         }
@@ -375,8 +539,9 @@ impl CadApp {
         };
         for (name, angle, elevation) in [
             ("Frontal", 18_f64, 16_f64),
-            ("Lateral", 108., 20.),
+            ("Lateral derecho", 108., 20.),
             ("Trasera", 198., 16.),
+            ("Lateral izquierdo", 288., 20.),
         ] {
             cam.yaw = self.cam_3d.yaw + angle.to_radians();
             cam.pitch = elevation.to_radians();
@@ -488,7 +653,7 @@ mod tests {
     }
 
     #[test]
-    fn gallery_three_gpu_views_and_jpeg_roundtrip() {
+    fn gallery_four_gpu_views_and_jpeg_roundtrip() {
         let Some(renderer) = crate::photo_3d::tests::test_renderer() else {
             return;
         };
@@ -533,7 +698,7 @@ mod tests {
         app.generate_views().unwrap();
         assert_eq!(app.mesh_3d_key, key);
         assert_eq!(app.cam_3d.yaw, cam.yaw);
-        assert_eq!(app.gallery.images.len(), 4);
+        assert_eq!(app.gallery.images.len(), 5);
         for (i, img) in app.gallery.images.iter().enumerate().skip(1) {
             assert_ne!(img.bytes, app.gallery.images[i - 1].bytes);
             let image = image::load_from_memory(&img.bytes).unwrap();
@@ -561,11 +726,89 @@ mod tests {
         assert!(app.gallery.preview.is_some());
         app.gallery.remove();
         assert!(app.has_unsaved_changes());
-        assert_eq!(app.gallery.images.len(), 3);
+        assert_eq!(app.gallery.images.len(), 4);
         app.gallery.open = false;
         app.switch_instance();
         assert!((angle(&app) - 90.).abs() < 0.1);
         app.switch_instance();
         assert!((angle(&app) - 5.).abs() < 0.1);
+    }
+
+    #[test]
+    fn gallery_arrow_keys_navigate_and_wrap() {
+        let mut gallery = Gallery::default();
+        gallery.add("Frontal".into(), vec![1, 2, 3]);
+        gallery.add("Lateral derecho".into(), vec![4, 5, 6]);
+        gallery.add("Trasera".into(), vec![7, 8, 9]);
+        gallery.add("Lateral izquierdo".into(), vec![10, 11, 12]);
+        gallery.select(0);
+        gallery.open = true;
+
+        let ctx = egui::Context::default();
+        let press = |key: egui::Key| egui::RawInput {
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+
+        let _ = ctx.run(press(egui::Key::ArrowRight), |ctx| {
+            gallery.show(ctx, 0);
+        });
+        assert_eq!(gallery.index, 1);
+
+        let _ = ctx.run(press(egui::Key::ArrowLeft), |ctx| {
+            gallery.show(ctx, 0);
+        });
+        assert_eq!(gallery.index, 0);
+
+        let _ = ctx.run(press(egui::Key::ArrowLeft), |ctx| {
+            gallery.show(ctx, 0);
+        });
+        assert_eq!(gallery.index, 3);
+
+        let _ = ctx.run(press(egui::Key::ArrowRight), |ctx| {
+            gallery.show(ctx, 0);
+        });
+        assert_eq!(gallery.index, 0);
+    }
+
+    #[test]
+    fn gallery_save_all_deduplicates_and_sanitizes() {
+        let dir = std::env::temp_dir().join(format!("gallery-all-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let images = vec![
+            Render {
+                name: "Frontal".into(),
+                bytes: vec![1u8; 4].into(),
+            },
+            Render {
+                name: "Frontal.jpg".into(),
+                bytes: vec![2u8; 4].into(),
+            },
+            Render {
+                name: "Vista: trasera/1".into(),
+                bytes: vec![3u8; 4].into(),
+            },
+            Render {
+                name: "   ".into(),
+                bytes: vec![4u8; 4].into(),
+            },
+        ];
+        let count = save_all_images(&dir, &images).unwrap();
+        assert_eq!(count, 4);
+        assert_eq!(fs::read(dir.join("Frontal.jpg")).unwrap(), vec![1u8; 4]);
+        assert_eq!(fs::read(dir.join("Frontal_2.jpg")).unwrap(), vec![2u8; 4]);
+        assert_eq!(
+            fs::read(dir.join("Vista_ trasera_1.jpg")).unwrap(),
+            vec![3u8; 4]
+        );
+        assert_eq!(fs::read(dir.join("imagen_4.jpg")).unwrap(), vec![4u8; 4]);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

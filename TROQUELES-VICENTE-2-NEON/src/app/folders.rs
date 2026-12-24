@@ -53,6 +53,13 @@ impl Folders {
         let Some(dir) = file.parent().filter(|dir| dir.is_absolute()) else {
             return Ok(());
         };
+        self.remember_dir(action, dir)
+    }
+
+    fn remember_dir(&mut self, action: Action, dir: &Path) -> std::io::Result<()> {
+        if !dir.is_absolute() {
+            return Ok(());
+        }
         let slot = match action {
             Action::Open => &mut self.open,
             Action::Save => &mut self.save,
@@ -88,6 +95,17 @@ impl Folders {
 
     pub fn save(&mut self, dialog: FileDialog) -> Option<PathBuf> {
         self.show(Action::Save, dialog)
+    }
+
+    pub fn save_folder(&mut self, mut dialog: FileDialog) -> Option<PathBuf> {
+        if let Some(dir) = self.initial(Action::Save) {
+            dialog = dialog.set_directory(dir);
+        }
+        let folder = dialog.pick_folder()?;
+        if let Err(err) = self.remember_dir(Action::Save, &folder) {
+            eprintln!("No se pudo guardar la carpeta del diálogo ({err}).");
+        }
+        Some(folder)
     }
 }
 

@@ -217,7 +217,7 @@ pub(super) const LESSONS: &[Lesson] = &[
         ], tip: "Elige Original o Copia antes de modificar un pliegue. Colocar 3D te permite ajustar su posición." },
     Lesson { page: Delivery, picture: Icon(Tool::View3D), title: "Galería de renders",
         steps: &[
-            "Orienta el frente hacia ti. Abre Galería y pulsa Generar 3 vistas para crear la frontal, la lateral y la trasera.",
+            "Orienta el frente hacia ti. Abre Galería y pulsa Generar 4 vistas para crear la frontal, los dos laterales y la trasera.",
             "Selecciona una miniatura para cambiar el nombre, guardar el JPG o quitar la imagen del proyecto.",
         ], tip: "Los JPG del render 3D también se añaden a la galería. Guarda con Ctrl+S para incluirlos en el JSON." },
     Lesson { page: Delivery, picture: Icon(Tool::Texture), title: "Abrir un AI o PDF por capas",
