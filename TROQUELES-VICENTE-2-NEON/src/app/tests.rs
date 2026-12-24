@@ -766,6 +766,274 @@ fn key_down(key: Key) -> egui::Event {
     }
 }
 
+fn cad_frame(app: &mut CadApp, ctx: &egui::Context, events: Vec<egui::Event>) -> egui::FullOutput {
+    let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1640., 960.))),
+        events, ..Default::default()
+    };
+    ctx.run(input, |ctx| app.draw_frame(ctx))
+}
+
+fn pointer_button(pos: Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE }
+}
+
+fn click_canvas(app: &mut CadApp, ctx: &egui::Context, pos: Pos2, button: egui::PointerButton) {
+    cad_frame(app, ctx, vec![egui::Event::PointerMoved(pos), pointer_button(pos, button, true)]);
+    cad_frame(app, ctx, vec![pointer_button(pos, button, false)]);
+}
+
+#[test]
+fn canvas_input_stretch_middle_click_decimal_and_undo() {
+    use egui::{Event::{PointerMoved, Text}, PointerButton::{Primary, Middle}};
+    let mut app = CadApp::default();
+    let ctx = egui::Context::default();
+    app.set_tool(Tool::Stretch);
+    let points = [Vec2::new(-40., -30.), Vec2::new(-40., 20.), Vec2::new(40., 20.), Vec2::new(40., -30.)];
+    for pair in points.windows(2) {
+        app.doc.add_segment(pair[0], pair[1], StrokeKind::Cut, None, None).unwrap();
+    }
+    app.pending_fit = false;
+    app.cam.center = Vec2::ZERO;
+    app.cam.zoom = 3.;
+    cad_frame(&mut app, &ctx, vec![]);
+    cad_frame(&mut app, &ctx, vec![]);
+    let rect = app.last_canvas_rect.unwrap();
+    let pos = |x,y| app.cam.world_to_screen(rect, Vec2::new(x,y));
+    let (a,b,origin,aim) = (pos(-54., 31.), pos(52., 8.), pos(0., 20.), pos(10., 75.));
+    cad_frame(&mut app, &ctx, vec![PointerMoved(a), pointer_button(a, Primary, true)]);
+    cad_frame(&mut app, &ctx, vec![PointerMoved(b)]);
+    cad_frame(&mut app, &ctx, vec![pointer_button(b, Primary, false)]);
+    assert_eq!(app.selected.len(), 3, "{}", app.status);
+    click_canvas(&mut app, &ctx, origin, Primary);
+    click_canvas(&mut app, &ctx, aim, Middle);
+    assert!(matches!(app.draft, Some(Draft::StretchReady { ortho_lock: true, drag_origin: Some(_), .. })), "{}", app.status);
+    for digit in ["1", "2", ",", "2", "5"] {
+        cad_frame(&mut app, &ctx, vec![Text(digit.into())]);
+    }
+    assert_eq!(app.typed_buf, "12,25");
+    let frame = cad_frame(&mut app, &ctx, vec![]);
+    assert!(frame.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t)
+        if t.galley.text() == "12,25" && rect.contains(t.pos) && t.pos.y > rect.bottom() - 90. && s.clip_rect.contains(t.pos))));
+    assert!(frame.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t)
+        if t.galley.text().contains("ΔY +12.250 mm [Ortogonal]"))));
+    assert_eq!(app.doc.segments[0].p2, points[1]);
+    cad_frame(&mut app, &ctx, vec![PointerMoved(a), key_down(Key::Enter)]);
+    assert!(app.draft.is_none(), "{}", app.status);
+    assert_eq!(app.doc.segments[0].p1, points[0]);
+    assert_eq!(app.doc.segments[0].p2, Vec2::new(-40., 32.25));
+    assert_eq!(app.doc.segments[1].p1, app.doc.segments[0].p2);
+    assert_eq!(app.doc.segments[1].p2, Vec2::new(40., 32.25));
+    assert_eq!(app.doc.segments[2].p1, app.doc.segments[1].p2);
+    assert_eq!(app.doc.segments[2].p2, points[3]);
+    assert!(app.doc.undo());
+    assert_eq!(app.doc.segments[0].p2, points[1]);
+    assert_eq!(app.doc.segments[2].p1, points[2]);
+    assert!(!app.doc.undo());
+}
+
+#[test]
+fn canvas_input_rotate_with_signed_angle() {
+    let ctx = egui::Context::default();
+    let mut app = CadApp::default();
+    let id = app.doc.add_segment(Vec2::ZERO, Vec2::new(40., 0.), StrokeKind::Cut, None, None).unwrap();
+    app.set_tool(Tool::Array);
+    app.draft = Some(Draft::ArrayCenter { center: Vec2::ZERO, ids: vec![id] });
+    cad_frame(&mut app, &ctx, vec![]);
+    cad_frame(&mut app, &ctx, vec![egui::Event::Text("-90".into())]);
+    assert_eq!(app.array_angle_deg, -90.);
+    cad_frame(&mut app, &ctx, vec![key_down(Key::Enter)]);
+    assert!(app.doc.segments[0].p2.dist(Vec2::new(0., -40.)) < 1e-8);
+    assert!(app.draft.is_none());
+}
+
+fn stretch_fixture(origin: Option<Vec2>, ortho: bool) -> (CadApp, egui::Context) {
+    let mut app = CadApp::default();
+    let ctx = egui::Context::default();
+    app.set_tool(Tool::Stretch);
+    let id = app.doc.add_segment(Vec2::ZERO, Vec2::new(40., 0.), StrokeKind::Cut, None, None).unwrap();
+    let (min, max) = (Vec2::new(-1., -1.), Vec2::new(1., 1.));
+    app.selected.insert(id);
+    app.draft = Some(Draft::StretchReady {
+        box_min: min, box_max: max, drag_origin: origin, ortho_lock: ortho, typed_direction: None,
+        targets: geometry::collect_stretch_targets(&app.doc, min, max),
+    });
+    app.pending_fit = false;
+    cad_frame(&mut app, &ctx, vec![]);
+    cad_frame(&mut app, &ctx, vec![]);
+    (app, ctx)
+}
+
+#[test]
+fn canvas_input_stretch_xy_space_and_backspace_do_not_drop_selection() {
+    use egui::Event::Text;
+    let (mut app, ctx) = stretch_fixture(None, false);
+    cad_frame(&mut app, &ctx, vec![key_down(Key::Backspace)]);
+    assert_eq!(app.selected.len(), 1);
+    cad_frame(&mut app, &ctx, vec![Text("10.75".into())]);
+    cad_frame(&mut app, &ctx, vec![key_down(Key::Space), Text(" ".into())]);
+    cad_frame(&mut app, &ctx, vec![Text("-2,57".into())]);
+    cad_frame(&mut app, &ctx, vec![key_down(Key::Backspace)]);
+    assert_eq!(app.typed_buf, "10.75 -2,5");
+    cad_frame(&mut app, &ctx, vec![key_down(Key::Enter)]);
+    assert_eq!(app.doc.segments[0].p1, Vec2::new(10.75, -2.5));
+    assert_eq!(app.doc.segments[0].p2, Vec2::new(40., 0.));
+}
+
+#[test]
+fn canvas_input_stretch_bad_distance_then_escape_preserves_geometry() {
+    let (mut app, ctx) = stretch_fixture(Some(Vec2::ZERO), true);
+    let pos = app.last_canvas_rect.unwrap().center() - egui::vec2(80., 2.);
+    cad_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pos), egui::Event::Text("3..2".into())]);
+    cad_frame(&mut app, &ctx, vec![key_down(Key::Enter)]);
+    assert!(matches!(app.draft, Some(Draft::StretchReady { .. })));
+    assert_eq!(app.doc.segments[0].p1, Vec2::ZERO);
+    click_canvas(&mut app, &ctx, pos, egui::PointerButton::Primary);
+    assert!(matches!(app.draft, Some(Draft::StretchReady { .. })));
+    cad_frame(&mut app, &ctx, vec![key_down(Key::Escape)]);
+    assert!(app.draft.is_none());
+    assert!(app.typed_buf.is_empty());
+    assert_eq!(app.doc.segments[0].p1, Vec2::ZERO);
+    assert!(!app.doc.undo());
+}
+
+#[test]
+fn canvas_input_stretch_signed_ortho_or_free_uses_same_delta_on_click() {
+    for (ortho, cursor, input, delta) in [
+        (true, Vec2::new(-8., 2.), "1.25", Vec2::new(-1.25, 0.)),
+        (true, Vec2::new(8., 2.), "-1.25", Vec2::new(-1.25, 0.)),
+        (true, Vec2::new(2., -8.), "1.25", Vec2::new(0., -1.25)),
+        (false, Vec2::new(3., 4.), "10", Vec2::new(6., 8.)),
+    ] {
+        let (mut app, _) = stretch_fixture(Some(Vec2::ZERO), ortho);
+        app.last_snap.point = cursor;
+        app.typed_buf = input.into();
+        assert!(app.stretch_delta(cursor, false).unwrap().dist(delta) < 1e-8);
+        app.handle_canvas_click(cursor, cursor, 1., false, false);
+        assert!(app.doc.segments[0].p1.dist(delta) < 1e-8);
+        assert_eq!(app.doc.segments[0].p2, Vec2::new(40., 0.));
+    }
+}
+
+#[test]
+fn canvas_input_can_click_the_field_and_confirm_without_moving_the_aim() {
+    let (mut app, ctx) = stretch_fixture(Some(Vec2::ZERO), true);
+    let rect = app.last_canvas_rect.unwrap();
+    let aim = app.cam.world_to_screen(rect, Vec2::new(-50., 4.));
+    cad_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(aim)]);
+    let frame = cad_frame(&mut app, &ctx, vec![]);
+    let control = |text: &str| frame.shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Text(t) if t.galley.text() == text && rect.contains(t.pos) => Some(t.pos + t.galley.size() * 0.5),
+        _ => None,
+    }).unwrap_or_else(|| panic!("Falta el control {text}"));
+    click_canvas(&mut app, &ctx, control("Distancia o X Y"), egui::PointerButton::Primary);
+    assert!(app.draft.is_some());
+    assert!(ctx.wants_keyboard_input());
+    cad_frame(&mut app, &ctx, vec![egui::Event::Text("22,25".into())]);
+    click_canvas(&mut app, &ctx, control("↵"), egui::PointerButton::Primary);
+    assert_eq!(app.doc.segments[0].p1, Vec2::new(-22.25, 0.));
+}
+
+#[test]
+fn canvas_input_move_line_and_circle_keep_fractional_millimetres() {
+    for tool in [Tool::Move, Tool::Line, Tool::Circle] {
+        let ctx = egui::Context::default();
+        let mut app = CadApp::default();
+        app.set_tool(tool);
+        match tool {
+            Tool::Move => {
+                let id = app.doc.add_segment(Vec2::ZERO, Vec2::new(20., 0.), StrokeKind::Fold, None, None).unwrap();
+                app.selected.insert(id);
+                app.start_move_at(Vec2::ZERO);
+                app.move_copy = false;
+            }
+            Tool::Line => app.draft = Some(Draft::LineStart(Vec2::ZERO)),
+            _ => app.draft = Some(Draft::CircleCenter(Vec2::ZERO)),
+        }
+        app.pending_fit = false;
+        cad_frame(&mut app, &ctx, vec![]);
+        let aim = app.cam.world_to_screen(app.last_canvas_rect.unwrap(), Vec2::new(0., 50.));
+        cad_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(aim)]);
+        cad_frame(&mut app, &ctx, vec![egui::Event::Text("8,125".into())]);
+        cad_frame(&mut app, &ctx, vec![key_down(Key::Enter)]);
+        let s = &app.doc.segments[0];
+        let length = if tool == Tool::Line { s.p2.len() } else { s.p1.len() };
+        assert!((length - 8.125).abs() < 1e-8, "{tool:?} · {length} mm");
+    }
+}
+
+#[test]
+fn canvas_input_transform_handles_use_initial_geometry_and_one_undo() {
+    for (handle, value, expected) in [
+        (TransformHandle::Move, "2,75 -1", Vec2::new(22.75, -1.)),
+        (TransformHandle::Rotate, "90", Vec2::new(10., 10.)),
+        (TransformHandle::Right, "1,125", Vec2::new(22.5, 0.)),
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = CadApp::default();
+        app.set_tool(Tool::Transform);
+        let end = Vec2::new(20., 0.);
+        let id = app.doc.add_segment(Vec2::ZERO, end, StrokeKind::Cut, None, None).unwrap();
+        app.selected.insert(id);
+        app.doc.push_undo();
+        app.transform_drag = Some(TransformDragState {
+            handle, orig_min: Vec2::ZERO, orig_max: end, orig_segs: vec![(id, Vec2::ZERO, end)],
+            start_world: Vec2::ZERO, start_angle_rad: 0., last_angle_deg: 0.,
+        });
+        cad_frame(&mut app, &ctx, vec![]);
+        cad_frame(&mut app, &ctx, vec![egui::Event::Text(value.into())]);
+        assert!(app.doc.segments[0].p2.dist(expected) < 1e-8, "{handle:?}");
+        cad_frame(&mut app, &ctx, vec![key_down(Key::Enter)]);
+        assert!(app.transform_drag.is_none());
+        assert!(app.doc.segments[0].p2.dist(expected) < 1e-8);
+        assert!(app.doc.undo());
+        assert_eq!(app.doc.segments[0].p2, end);
+        assert!(!app.doc.undo());
+    }
+}
+
+#[test]
+fn canvas_input_scale_line_and_selected_vertex_take_exact_lengths() {
+    for tool in [Tool::Scale, Tool::Select] {
+        let ctx = egui::Context::default();
+        let mut app = CadApp::default();
+        let end = Vec2::new(20., 0.);
+        let id = app.doc.add_segment(Vec2::ZERO, end, StrokeKind::Fold, None, None).unwrap();
+        app.set_tool(tool);
+        app.selected.insert(id);
+        if tool == Tool::Scale {
+            app.spatial.ensure_fresh(&app.doc);
+            assert!(app.start_scale_extend_at(end));
+        } else {
+            app.draft = Some(Draft::SelectVertexMove { seg_id: id, move_p1: false, fixed_pt: Vec2::ZERO });
+        }
+        cad_frame(&mut app, &ctx, vec![]);
+        let aim = app.cam.world_to_screen(app.last_canvas_rect.unwrap(), Vec2::new(0., 25.));
+        cad_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(aim)]);
+        cad_frame(&mut app, &ctx, vec![egui::Event::Text("25.75".into()), key_down(Key::Enter)]);
+        let expected = if tool == Tool::Scale { Vec2::new(25.75, 0.) } else { Vec2::new(0., 25.75) };
+        assert!(app.doc.segments[0].p2.dist(expected) < 0.001, "{tool:?} · {:?}", app.doc.segments[0].p2);
+    }
+}
+
+#[test]
+fn canvas_input_does_not_steal_typing_from_another_editor() {
+    let (mut app, ctx) = stretch_fixture(Some(Vec2::ZERO), true);
+    let id = egui::Id::new("other_editor");
+    let mut buffer = String::new();
+    let input = egui::RawInput { events: vec![egui::Event::Text("35".into())], ..Default::default() };
+    let _ = ctx.run(input, |ctx| {
+        ctx.memory_mut(|m| m.request_focus(id));
+        app.handle_shortcuts(ctx);
+        egui::CentralPanel::default().show(ctx, |ui| {
+            egui::TextEdit::singleline(&mut buffer).id(id).show(ui);
+        });
+    });
+    assert_eq!(buffer, "35");
+    assert!(app.typed_buf.is_empty());
+    assert_eq!(app.doc.segments[0].p1, Vec2::ZERO);
+}
+
 fn shortcut_frame(app: &mut CadApp, ctx: &egui::Context, events: Vec<egui::Event>) {
     let input = egui::RawInput { events, ..Default::default() };
     let _ = ctx.run(input, |ctx| app.handle_shortcuts(ctx));
@@ -832,6 +1100,7 @@ fn enter_focuses_offset_field_and_applies_decimal_xy_as_one_undo() {
             app.handle_shortcuts(ctx);
             app.show_bottom_help(ctx, false, Color32::GRAY, Color32::WHITE);
             let area = ctx.available_rect();
+            app.show_canvas_input(ctx, area);
             assert_eq!(area, *canvas.get_or_insert(area));
         });
     };

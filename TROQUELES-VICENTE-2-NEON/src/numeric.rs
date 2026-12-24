@@ -186,6 +186,13 @@ fn focus_select_id() -> Id {
     Id::new("cad_numeric_focus_select")
 }
 
+/// When the first keystroke opens an editor, the new character must not be
+/// selected at the end of the frame and replaced by the second keystroke.
+pub fn focus_for_typing(ctx: &Context, id: Id) {
+    ctx.memory_mut(|m| m.request_focus(id));
+    ctx.data_mut(|d| d.insert_temp(focus_select_id(), FocusSelectState { last_selected: Some(id) }));
+}
+
 /// Selects all text in a `TextEdit` (or focused `DragValue` editor) by ID.
 pub fn select_all(ctx: &Context, id: Id) {
     let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
