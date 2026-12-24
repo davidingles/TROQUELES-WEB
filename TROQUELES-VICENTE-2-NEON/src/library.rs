@@ -381,7 +381,7 @@ impl LibraryState {
         let mut min_y = f64::INFINITY;
         let mut max_x = f64::NEG_INFINITY;
         let mut max_y = f64::NEG_INFINITY;
-        for s in &doc.segments {
+        for s in doc.segments.iter().filter(|s| s.kind != StrokeKind::Reference) {
             for pt in [s.p1, s.p2] {
                 min_x = min_x.min(pt.x);
                 min_y = min_y.min(pt.y);
@@ -395,16 +395,18 @@ impl LibraryState {
         let mut cut_segs = Vec::new();
         let mut fold_segs = Vec::new();
         for s in &doc.segments {
+            let target = match s.kind {
+                StrokeKind::Cut => &mut cut_segs,
+                StrokeKind::Fold => &mut fold_segs,
+                StrokeKind::Reference => continue,
+            };
             let obj = serde_json::json!({
                 "x1": s.p1.x - min_x,
                 "y1": max_y - s.p1.y,
                 "x2": s.p2.x - min_x,
                 "y2": max_y - s.p2.y,
             });
-            match s.kind {
-                StrokeKind::Cut => cut_segs.push(obj),
-                StrokeKind::Fold => fold_segs.push(obj),
-            }
+            target.push(obj);
         }
 
         let mut cats = vec![category_slug.to_string()];
@@ -1465,6 +1467,7 @@ pub fn draw_library_card_preview_2d(
             match kind {
                 StrokeKind::Cut => cut_s,
                 StrokeKind::Fold => fold_s,
+                StrokeKind::Reference => Stroke::new(1.0_f32, Color32::from_rgb(22, 163, 120)),
             },
         );
     }

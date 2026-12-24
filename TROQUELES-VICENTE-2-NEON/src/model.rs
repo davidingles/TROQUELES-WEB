@@ -107,6 +107,8 @@ impl std::ops::Mul<f64> for Vec2 {
 pub enum StrokeKind {
     Cut,
     Fold,
+    /// Geometría editable de referencia, sin cuchilla ni hendido.
+    Reference,
 }
 
 impl StrokeKind {
@@ -114,6 +116,7 @@ impl StrokeKind {
         match self {
             StrokeKind::Cut => [0x00, 0x5c, 0xc5],  // #005cc5 Azul corte (más oscuro)
             StrokeKind::Fold => [0xe5, 0x22, 0x22], // #e52222 Rojo hendido
+            StrokeKind::Reference => [0x16, 0xa3, 0x78],
         }
     }
 }

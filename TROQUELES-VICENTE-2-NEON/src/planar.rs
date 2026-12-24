@@ -32,11 +32,11 @@ pub fn is_pallet_segment(s: &Segment) -> bool {
     )
 }
 
-/// Returns `true` if the segment is auxiliary (wooden dieboard or palletization)
+/// Returns `true` if the segment is auxiliary (reference, dieboard or palletization)
 /// and must be excluded from dieline face detection, 3D folding, and auto-cotas.
 #[inline]
 pub fn is_auxiliary_segment(s: &Segment) -> bool {
-    is_dieboard_segment(s) || is_pallet_segment(s)
+    s.kind == StrokeKind::Reference || is_dieboard_segment(s) || is_pallet_segment(s)
 }
 
 const WELD_EPS: f64 = 0.25;

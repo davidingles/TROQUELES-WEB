@@ -69,6 +69,8 @@ impl SmartGuidesResult {
 
 pub struct SpatialIndex {
     revision: u64,
+    hidden: HashSet<u64>,
+    visible_vectors: Option<Box<Document>>,
     tree: RTree<IndexedSegment>,
     pub cut_mm: f64,
     pub fold_mm: f64,
@@ -81,6 +83,8 @@ impl Default for SpatialIndex {
     fn default() -> Self {
         Self {
             revision: 0,
+            hidden: HashSet::new(),
+            visible_vectors: None,
             tree: RTree::new(),
             cut_mm: 0.0,
             fold_mm: 0.0,
@@ -92,10 +96,35 @@ impl Default for SpatialIndex {
 }
 
 impl SpatialIndex {
+    pub fn set_hidden(&mut self, hidden: HashSet<u64>) {
+        if self.hidden == hidden {
+            return;
+        }
+        self.hidden = hidden;
+        self.revision = 0;
+        self.visible_vectors = None;
+    }
+
+    pub fn is_hidden(&self, id: u64) -> bool {
+        self.hidden.contains(&id)
+    }
+
     pub fn ensure_fresh(&mut self, doc: &Document) {
         if self.revision == doc.revision {
             return;
         }
+        self.visible_vectors = (!self.hidden.is_empty()).then(|| {
+            let mut visible = Box::<Document>::default();
+            visible.revision = doc.revision;
+            visible.segments = doc.segments.iter()
+                .filter(|s| !self.is_hidden(s.id)).cloned().collect();
+            visible.bezier_paths = doc.bezier_paths.iter()
+                .filter(|p| !self.is_hidden(p.id)).cloned().collect();
+            visible.guides = doc.guides.iter()
+                .filter(|g| !self.is_hidden(g.id)).cloned().collect();
+            visible
+        });
+        let doc = self.visible_vectors.as_deref().unwrap_or(doc);
         let entries: Vec<IndexedSegment> = doc
             .segments
             .iter()
@@ -204,7 +233,7 @@ impl SpatialIndex {
     pub fn nearest_guide_with_dist<'a>(&self, doc: &'a Document, pt: Vec2, max_dist: f64) -> Option<(&'a Guide, f64)> {
         let mut best_d = max_dist;
         let mut best = None;
-        for g in &doc.guides {
+        for g in doc.guides.iter().filter(|g| !self.is_hidden(g.id)) {
             let (p0, v) = g.line_def();
             let d = (pt.sub(p0).cross(v)).abs();
             if d < best_d {
@@ -224,7 +253,7 @@ impl SpatialIndex {
             Vec2::new(min.x, max.y),
         ];
         let mut out = Vec::new();
-        for g in &doc.guides {
+        for g in doc.guides.iter().filter(|g| !self.is_hidden(g.id)) {
             let (p0, v) = g.line_def();
             let mut has_pos = false;
             let mut has_neg = false;
@@ -258,6 +287,7 @@ impl SpatialIndex {
     /// O(log N) magnetic snap: Endpoints > Midpoints > Guide Intersections > Edges > Guides.
     pub fn snap(&mut self, doc: &Document, pt: Vec2, tol: f64) -> SnapResult {
         self.ensure_fresh(doc);
+        let doc = self.visible_vectors.as_deref().unwrap_or(doc);
         let search_env = AABB::from_corners([pt.x - tol, pt.y - tol], [pt.x + tol, pt.y + tol]);
         let candidates: Vec<&IndexedSegment> = self
             .tree
@@ -570,6 +600,7 @@ impl SpatialIndex {
         exclude_pt: Option<Vec2>,
     ) -> Option<(Vec2, SnapKind)> {
         self.ensure_fresh(doc);
+        let doc = self.visible_vectors.as_deref().unwrap_or(doc);
         let mut best_d = f64::INFINITY;
         let mut best_pt = pt;
         let mut best_kind: Option<SnapKind> = None;
@@ -737,6 +768,7 @@ impl SpatialIndex {
         }
 
         self.ensure_fresh(doc);
+        let doc = self.visible_vectors.as_deref().unwrap_or(doc);
 
         // Collect all external reference anchors (other segment endpoints, Bezier anchors, circle centers/quadrants).
         let mut anchors: Vec<Vec2> = Vec::with_capacity(doc.segments.len() * 2 + doc.bezier_paths.len() * 2);

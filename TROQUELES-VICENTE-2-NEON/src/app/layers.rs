@@ -90,6 +90,31 @@ impl Kind {
 }
 
 impl Layers {
+    pub(super) fn from_cim(layers: Vec<io_cad::cim::ImportedLayer>) -> Self {
+        let mut result = Self::default();
+        let has_die = layers.iter().any(|l| !l.die.is_empty());
+        // Una misma capa CIM puede mezclar cuchillas con textos y sellos.
+        // Mantenerlos separados permite exportar únicamente el troquel.
+        for auxiliary in [false, true] {
+            for layer in &layers {
+                let ids = if auxiliary { &layer.references } else { &layer.die };
+                if ids.is_empty() {
+                    continue;
+                }
+                let kind = Kind::Custom(result.custom.len());
+                result.custom.push(Layer { hidden: auxiliary && has_die, locked: false });
+                let name = if auxiliary {
+                    format!("Aux · {}", layer.name)
+                } else {
+                    layer.name.clone()
+                };
+                result.names.insert(kind.index(), name);
+                result.owners.extend(ids.iter().map(|&id| (id, kind)));
+            }
+        }
+        result
+    }
+
     fn rows(&self) -> Vec<Kind> {
         ROWS.into_iter()
             .chain((0..self.custom.len()).map(Kind::Custom))
@@ -334,6 +359,15 @@ impl CadApp {
         self.mesh_3d_key = u64::MAX;
     }
 
+    // Los auxiliares de un CIM pueden tener miles de vértices. Cuando su
+    // capa está oculta tampoco deben atraer el cursor ni las guías inteligentes.
+    pub(super) fn sync_hidden_vectors(&mut self) {
+        let hidden = self.layers.owners.iter()
+            .filter_map(|(&id, &kind)| self.layers.state(kind).hidden.then_some(id))
+            .collect();
+        self.spatial.set_hidden(hidden);
+    }
+
     pub(super) fn change_layer(&mut self, kind: Kind, visibility: bool) {
         if matches!(kind, Kind::Die | Kind::Dims) || self.layers.owners.values().any(|&k| k == kind)
         {
@@ -398,6 +432,9 @@ impl CadApp {
             } else {
                 self.refresh_art_flags();
             }
+        }
+        if visibility {
+            self.sync_hidden_vectors();
         }
         self.filter_layer_selection();
         self.status = format!("Capa «{}» {desc}.", self.layers.name(kind));

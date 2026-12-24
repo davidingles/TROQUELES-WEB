@@ -1930,6 +1930,7 @@ pub fn draw_dieline_preview(painter: &Painter, rect: Rect, segs: &[(Vec2, Vec2, 
         let s = match kind {
             StrokeKind::Cut => cut_s,
             StrokeKind::Fold => fold_s,
+            StrokeKind::Reference => Stroke::new(1.0_f32, Color32::from_rgb(22, 163, 120)),
         };
         p.line_segment([to_screen(a), to_screen(b)], s);
     }

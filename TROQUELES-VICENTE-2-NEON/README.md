@@ -8,7 +8,7 @@ Abre **troqueles-vicente-2.exe**. Necesitas un controlador gráfico compatible c
 
 | Acción | Teclas |
 | --- | --- |
-| Abrir AI, PDF, SVG, DXF o proyecto JSON | Ctrl+O |
+| Abrir AI, PDF, SVG, DXF, DWG, CIM o proyecto JSON | Ctrl+O |
 | Guardar proyecto editable, con diálogo de destino | Ctrl+S |
 | Seleccionar, mover, acotar | S, G, M |
 | Línea, lápiz, texto | L, N, A |
@@ -19,6 +19,16 @@ Abre **troqueles-vicente-2.exe**. Necesitas un controlador gráfico compatible c
 | Recortar, intersección, extender | T, I, F |
 | Espejo, matriz, encuadrar todo | O, R, Q |
 | Deshacer y rehacer | Ctrl+Z, Ctrl+Y |
+
+## CimPACK (.cim)
+
+Pulsa **CIM** junto al icono de carpeta, usa **Ctrl+O** o arrastra el archivo desde el Explorador. El lector funciona en local y convierte las pulgadas internas a milímetros. **Ctrl+S** guarda una copia editable en `.tv2.json`. El CIM original se conserva.
+
+- Los códigos 93 y 110 se interpretan como corte azul y el 120 como hendido rojo. Se conservan las capas de origen y se despliegan los bloques. Las curvas se pueden editar y los círculos se mantienen agrupados.
+- Los recortes, la madera, los registros, los sellos, las notas y los códigos desconocidos se separan como referencias. Si hay cortes o hendidos, estas capas empiezan ocultas. En **Capas**, activa el ojo de **Aux ·** para verlas y pulsa **Q** para encuadrar. Si solo hay referencias, se muestran desde el inicio.
+- SVG y DXF exportan los vectores visibles a escala 1:1. Las referencias visibles se agrupan en `TV2_REFERENCE`. Desactiva las capas auxiliares antes de preparar el corte. Mide una distancia conocida y revisa la leyenda y los rótulos, que pueden llevar códigos de cuchilla o de hendido en el original.
+
+Se ha probado la lectura con CimPACK P11.0.3. Las líneas de construcción ocultas se omiten, los textos se leen en horizontal y los puentes de cuchilla no se reproducen. Si encuentra una entidad binaria incompatible o un bloque ausente, el lector avisa y conserva el dibujo abierto.
 
 ## PDF con capas
 

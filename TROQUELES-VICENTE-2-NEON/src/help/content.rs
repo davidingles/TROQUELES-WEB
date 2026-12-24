@@ -10,7 +10,7 @@ pub(super) const KEYS: &[Group] = &[
     Group { title: "Archivo e historial", rows: &[
         ("Ctrl+N", "Nuevo archivo en una pestaña en blanco."),
         ("Ctrl+F", "Buscar troqueles DWG. El reloj muestra los 15 últimos modificados."),
-        ("Ctrl+O", "Abrir un proyecto, AI, PDF, SVG, DXF o DWG en otra pestaña."),
+        ("Ctrl+O", "Abrir un proyecto, AI, PDF, SVG, DXF, DWG o CIM en otra pestaña."),
         ("Ctrl+< / Ctrl+Tab", "Pasar al siguiente proyecto abierto."),
         ("Ctrl+W", "Confirmar el cierre del documento activo."),
         ("Ctrl+Q", "Salir de la aplicación. Enter acepta y Esc cancela."),
@@ -225,6 +225,11 @@ pub(super) const LESSONS: &[Lesson] = &[
             "Pulsa Ctrl+O y abre el archivo. Elige la mesa de trabajo o página y la capa que contiene solo el troquel. Pulsa Importar.",
             "Las demás capas visibles forman la gráfica. En Capas AI o Capas PDF elige cuáles mostrar y actualiza la textura desde el original.",
         ], tip: "Si el troquel aparece impreso sobre la caja, revisa las capas visibles. Si el PDF está acoplado, pide una versión con capas separadas." },
+    Lesson { page: Delivery, picture: BoxPlan, title: "Recuperar vectores de CimPACK",
+        steps: &[
+            "Pulsa CIM junto a la carpeta o arrastra un archivo .cim. El CAD lee los cortes y hendidos en milímetros. Guarda el proyecto con Ctrl+S.",
+            "En Capas, activa el ojo de las capas Aux para ver la madera, los recortes y las anotaciones. Pulsa Q para encuadrar lo visible.",
+        ], tip: "Antes de cortar, oculta los auxiliares y comprueba la escala. Algunas leyendas y letras usan los mismos códigos que el corte o el hendido." },
     Lesson { page: Delivery, picture: BoxPlan, title: "Preparar el tablero y el archivo de corte",
         steps: &[
             "La tarjeta Troquel añade la madera con esquinas R10, asa superior y taco de pinza. Las cotas generales miden el dibujo sin el tablero.",

@@ -87,81 +87,50 @@ pub fn export_svg_1to1(doc: &Document) -> String {
         }
     };
 
-    // Cut layer
-    let [cr, cg, cb] = StrokeKind::Cut.default_rgb();
-    out.push_str(&format!(
-        "  <g id=\"CUT\" fill=\"none\" stroke=\"#{cr:02x}{cg:02x}{cb:02x}\" stroke-width=\"0.35\" stroke-linecap=\"round\">\n"
-    ));
-    for c in &circles {
-        let first_seg = c.seg_ids.first().and_then(|id| doc.find_segment_index(*id)).map(|i| &doc.segments[i]);
-        if first_seg.map_or(true, |s| s.kind == StrokeKind::Cut) {
-            let cx = c.center.x - min_x + margin;
-            let cy = max_y - c.center.y + margin;
-            let r = c.radius;
-            if let Some(Some([cr, cg, cb])) = first_seg.map(|s| s.stroke_color) {
-                out.push_str(&format!(
-                    "    <circle cx=\"{cx:.4}\" cy=\"{cy:.4}\" r=\"{r:.4}\" stroke=\"#{cr:02x}{cg:02x}{cb:02x}\"/>\n"
-                ));
-            } else {
-                out.push_str(&format!(
-                    "    <circle cx=\"{cx:.4}\" cy=\"{cy:.4}\" r=\"{r:.4}\"/>\n"
-                ));
+    for (kind, layer) in [
+        (StrokeKind::Cut, "CUT"),
+        (StrokeKind::Fold, "CREASE"),
+        (StrokeKind::Reference, "TV2_REFERENCE"),
+    ] {
+        if kind == StrokeKind::Reference && !doc.segments.iter().any(|s| s.kind == kind) {
+            continue;
+        }
+        let [r, g, b] = kind.default_rgb();
+        out.push_str(&format!(
+            "  <g id=\"{layer}\" fill=\"none\" stroke=\"#{r:02x}{g:02x}{b:02x}\" stroke-width=\"0.35\" stroke-linecap=\"round\">\n"
+        ));
+        let stroke = |rgb: Option<[u8; 3]>| {
+            rgb.filter(|_| kind != StrokeKind::Fold)
+                .map(|[r, g, b]| format!(" stroke=\"#{r:02x}{g:02x}{b:02x}\""))
+                .unwrap_or_default()
+        };
+        for c in &circles {
+            let Some(first) = c.seg_ids.first().and_then(|id| doc.find_segment_index(*id)) else { continue };
+            let s = &doc.segments[first];
+            if s.kind == kind {
+                let cx = c.center.x - min_x + margin;
+                let cy = max_y - c.center.y + margin;
+                let r = c.radius;
+                out.push_str(&format!("    <circle cx=\"{cx:.4}\" cy=\"{cy:.4}\" r=\"{r:.4}\"{}/>\n", stroke(s.stroke_color)));
             }
         }
-    }
-    export_curves(&mut out, StrokeKind::Cut);
-    for s in &doc.segments {
-        if s.kind != StrokeKind::Cut || circle_seg_ids.contains(&s.id)
-            || s.group_id.is_some_and(|id| curves.contains_key(&id)) {
-            continue;
-        }
-        let x1 = s.p1.x - min_x + margin;
-        let y1 = max_y - s.p1.y + margin;
-        let x2 = s.p2.x - min_x + margin;
-        let y2 = max_y - s.p2.y + margin;
-        if let Some([r, g, b]) = s.stroke_color {
+        export_curves(&mut out, kind);
+        for s in &doc.segments {
+            if s.kind != kind || circle_seg_ids.contains(&s.id)
+                || s.group_id.is_some_and(|id| curves.contains_key(&id)) {
+                continue;
+            }
+            let x1 = s.p1.x - min_x + margin;
+            let y1 = max_y - s.p1.y + margin;
+            let x2 = s.p2.x - min_x + margin;
+            let y2 = max_y - s.p2.y + margin;
             out.push_str(&format!(
-                "    <line x1=\"{x1:.4}\" y1=\"{y1:.4}\" x2=\"{x2:.4}\" y2=\"{y2:.4}\" stroke=\"#{r:02x}{g:02x}{b:02x}\"/>\n"
-            ));
-        } else {
-            out.push_str(&format!(
-                "    <line x1=\"{x1:.4}\" y1=\"{y1:.4}\" x2=\"{x2:.4}\" y2=\"{y2:.4}\"/>\n"
+                "    <line x1=\"{x1:.4}\" y1=\"{y1:.4}\" x2=\"{x2:.4}\" y2=\"{y2:.4}\"{}/>\n",
+                stroke(s.stroke_color)
             ));
         }
+        out.push_str("  </g>\n");
     }
-    out.push_str("  </g>\n");
-
-    // Fold / Crease layer
-    let [fr, fg, fb] = StrokeKind::Fold.default_rgb();
-    out.push_str(&format!(
-        "  <g id=\"CREASE\" fill=\"none\" stroke=\"#{fr:02x}{fg:02x}{fb:02x}\" stroke-width=\"0.35\" stroke-linecap=\"round\">\n"
-    ));
-    for c in &circles {
-        let first_seg = c.seg_ids.first().and_then(|id| doc.find_segment_index(*id)).map(|i| &doc.segments[i]);
-        if first_seg.map_or(false, |s| s.kind == StrokeKind::Fold) {
-            let cx = c.center.x - min_x + margin;
-            let cy = max_y - c.center.y + margin;
-            let r = c.radius;
-            out.push_str(&format!(
-                "    <circle cx=\"{cx:.4}\" cy=\"{cy:.4}\" r=\"{r:.4}\"/>\n"
-            ));
-        }
-    }
-    export_curves(&mut out, StrokeKind::Fold);
-    for s in &doc.segments {
-        if s.kind != StrokeKind::Fold || circle_seg_ids.contains(&s.id)
-            || s.group_id.is_some_and(|id| curves.contains_key(&id)) {
-            continue;
-        }
-        let x1 = s.p1.x - min_x + margin;
-        let y1 = max_y - s.p1.y + margin;
-        let x2 = s.p2.x - min_x + margin;
-        let y2 = max_y - s.p2.y + margin;
-        out.push_str(&format!(
-            "    <line x1=\"{x1:.4}\" y1=\"{y1:.4}\" x2=\"{x2:.4}\" y2=\"{y2:.4}\"/>\n"
-        ));
-    }
-    out.push_str("  </g>\n");
     out.push_str("</svg>\n");
     out
 }
@@ -1080,6 +1049,7 @@ pub fn import_svg(svg_text: &str) -> Result<Document, String> {
     let mut raw_segs: Vec<(Vec2, Vec2, StrokeKind, Option<[u8; 3]>)> = Vec::new();
     let mut raw_beziers: Vec<(Vec<BezierNode>, bool, StrokeKind, Option<[u8; 3]>)> = Vec::new();
     let mut group_fold_stack: Vec<bool> = vec![false];
+    let mut group_reference_stack = vec![false];
     let mut group_color_stack: Vec<Option<[u8; 3]>> = vec![None];
     let mut group_xf_stack: Vec<Affine2D> = vec![Affine2D::identity()];
 
@@ -1102,6 +1072,7 @@ pub fn import_svg(svg_text: &str) -> Result<Document, String> {
         if trimmed_lower.starts_with("</g") {
             if group_fold_stack.len() > 1 {
                 group_fold_stack.pop();
+                group_reference_stack.pop();
             }
             if group_color_stack.len() > 1 {
                 group_color_stack.pop();
@@ -1120,6 +1091,8 @@ pub fn import_svg(svg_text: &str) -> Result<Document, String> {
             let parent_xf = *group_xf_stack.last().unwrap_or(&Affine2D::identity());
             let (col, is_fold) = resolve_svg_stroke(trimmed, parent_col, parent_fold, &css_classes);
             group_fold_stack.push(is_fold);
+            group_reference_stack.push(*group_reference_stack.last().unwrap()
+                || extract_attr(trimmed, "id") == Some("TV2_REFERENCE"));
             group_color_stack.push(col);
             group_xf_stack.push(parent_xf.mul(parse_svg_transform(trimmed)));
             continue;
@@ -1129,7 +1102,9 @@ pub fn import_svg(svg_text: &str) -> Result<Document, String> {
         let group_col = *group_color_stack.last().unwrap_or(&None);
         let group_xf = *group_xf_stack.last().unwrap_or(&Affine2D::identity());
         let (raw_stroke_col, is_fold) = resolve_svg_stroke(trimmed, group_col, group_fold, &css_classes);
-        let kind = if is_fold {
+        let kind = if *group_reference_stack.last().unwrap() {
+            StrokeKind::Reference
+        } else if is_fold {
             StrokeKind::Fold
         } else {
             StrokeKind::Cut
@@ -1347,13 +1322,22 @@ pub fn export_dxf_1to1(doc: &Document) -> String {
     let mut out = String::with_capacity(doc.segments.len() * 110 + 600);
     // Header
     out.push_str("0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1009\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n");
-    // Layer table (CUT = color 5 blue, CREASE = color 1 red)
+    let layer_for = |kind| match kind {
+        StrokeKind::Cut => ("CUT", 5),
+        StrokeKind::Fold => ("CREASE", 1),
+        StrokeKind::Reference => ("TV2_REFERENCE", 3),
+    };
+    let references = doc.segments.iter().any(|s| s.kind == StrokeKind::Reference);
+    out.push_str("0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n");
+    out.push_str(if references { "3\n" } else { "2\n" });
     out.push_str(
-        "0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n2\n\
-         0\nLAYER\n2\nCUT\n70\n0\n62\n5\n6\nCONTINUOUS\n\
-         0\nLAYER\n2\nCREASE\n70\n0\n62\n1\n6\nCONTINUOUS\n\
-         0\nENDTAB\n0\nENDSEC\n",
+        "0\nLAYER\n2\nCUT\n70\n0\n62\n5\n6\nCONTINUOUS\n\
+         0\nLAYER\n2\nCREASE\n70\n0\n62\n1\n6\nCONTINUOUS\n",
     );
+    if references {
+        out.push_str("0\nLAYER\n2\nTV2_REFERENCE\n70\n0\n62\n3\n6\nCONTINUOUS\n");
+    }
+    out.push_str("0\nENDTAB\n0\nENDSEC\n");
     // Entities
     out.push_str("0\nSECTION\n2\nENTITIES\n");
     let circles = crate::geometry::detect_circles(doc);
@@ -1368,10 +1352,7 @@ pub fn export_dxf_1to1(doc: &Document) -> String {
             .and_then(|id| doc.find_segment_index(*id))
             .map(|i| doc.segments[i].kind)
             .unwrap_or(StrokeKind::Cut);
-        let (layer, color) = match kind {
-            StrokeKind::Cut => ("CUT", 5),
-            StrokeKind::Fold => ("CREASE", 1),
-        };
+        let (layer, color) = layer_for(kind);
         out.push_str(&format!(
             "0\nCIRCLE\n8\n{layer}\n62\n{color}\n10\n{:.4}\n20\n{:.4}\n30\n0.0\n40\n{:.4}\n",
             c.center.x, c.center.y, c.radius
@@ -1385,7 +1366,7 @@ pub fn export_dxf_1to1(doc: &Document) -> String {
             curves.remove(&path.id);
             continue;
         };
-        let (layer,color) = if path.kind == StrokeKind::Cut {("CUT",5)} else {("CREASE",1)};
+        let (layer, color) = layer_for(path.kind);
         for (center,r,start,end) in spans {
             out.push_str(&format!(
                 "0\nARC\n8\n{layer}\n62\n{color}\n10\n{:.6}\n20\n{:.6}\n30\n0.0\n40\n{r:.6}\n50\n{start:.8}\n51\n{end:.8}\n",
@@ -1397,10 +1378,7 @@ pub fn export_dxf_1to1(doc: &Document) -> String {
         if circle_seg_ids.contains(&s.id) || s.group_id.is_some_and(|id|curves.contains_key(&id)) {
             continue;
         }
-        let (layer, color) = match s.kind {
-            StrokeKind::Cut => ("CUT", 5),
-            StrokeKind::Fold => ("CREASE", 1),
-        };
+        let (layer, color) = layer_for(s.kind);
         out.push_str(&format!(
             "0\nLINE\n8\n{layer}\n62\n{color}\n10\n{:.4}\n20\n{:.4}\n30\n0.0\n11\n{:.4}\n21\n{:.4}\n31\n0.0\n",
             s.p1.x, s.p1.y, s.p2.x, s.p2.y
@@ -1414,6 +1392,7 @@ pub fn export_dxf_1to1(doc: &Document) -> String {
 // IMPORT DXF 1:1 MILLIMETERS
 // ============================================================================
 
+pub mod cim;
 pub mod dwg;
 
 // The drawing graph needs samples, but the editable curve keeps its own
@@ -1436,6 +1415,9 @@ fn preserve_arc(doc: &mut Document, first:usize, start:f64, sweep:f64, point:imp
 }
 
 fn dxf_kind(layer: &str, color: i32, linetype: &str) -> StrokeKind {
+    if layer.eq_ignore_ascii_case("TV2_REFERENCE") {
+        return StrokeKind::Reference;
+    }
     let l = layer.to_ascii_lowercase();
     let lt = linetype.to_ascii_lowercase();
     if l.contains("crease")

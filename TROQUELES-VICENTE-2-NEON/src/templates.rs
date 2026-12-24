@@ -725,7 +725,7 @@ pub fn load_recent_files() -> Vec<PathBuf> {
     let list: Vec<String> = serde_json::from_str(&text).unwrap_or_default();
     list.into_iter().map(PathBuf::from)
         .filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
-            ["svg", "dxf", "dwg", "json"].iter().any(|e| ext.eq_ignore_ascii_case(e))
+            ["svg", "dxf", "dwg", "cim", "json"].iter().any(|e| ext.eq_ignore_ascii_case(e))
         }))
         .take(5)
         .collect()

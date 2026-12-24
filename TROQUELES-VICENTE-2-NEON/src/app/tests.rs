@@ -2,6 +2,64 @@ use super::*;
 use std::fs;
 
 #[test]
+fn dropped_cim_preserves_work_layers_and_editable_vectors() {
+    let ctx = egui::Context::default();
+    let mut app = CadApp::default();
+    app.doc.add_guide(GuideOrientation::Vertical(12.));
+    let original = app.doc.snapshot();
+    let path = std::env::temp_dir().join(format!("tv2-ñ-{}.CIM", std::process::id()));
+    let drop_file = |app: &mut CadApp| {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1440., 900.))),
+            dropped_files: vec![egui::DroppedFile {
+                path: Some(path.clone()), ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let frame = ctx.run(input, |ctx| app.draw_frame(ctx));
+        assert!(frame.shapes.iter().any(|s| {
+            matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "CIM" && s.clip_rect.contains(t.pos))
+        }));
+    };
+    fs::write(&path, b"incompleto").unwrap();
+    drop_file(&mut app);
+    assert!(app.status.contains("CIM"));
+    assert_eq!(app.doc.snapshot(), original);
+    assert_eq!(app.tab_number, 1);
+    let bytes = io_cad::cim::tests::example();
+    fs::write(&path, &bytes).unwrap();
+    drop_file(&mut app);
+    assert_eq!(app.tab_number, 2);
+    assert_eq!(app.last_project_path.as_ref(), Some(&path));
+    assert!(app.recent_files.contains(&path));
+    assert!(!app.has_unsaved_changes());
+    let visible = app.visible_export();
+    assert_eq!(visible.segments.len(), 2);
+    assert!(visible.texts.is_empty());
+    let aux = LayerKind::Custom(1);
+    let mark = Vec2::new(0., 254.);
+    assert!(app.spatial.snap(&app.doc, mark, 0.1).kind.is_none());
+    app.change_layer(aux, true);
+    assert!(app.spatial.snap(&app.doc, mark, 0.1).kind.is_some());
+    assert_eq!(app.visible_export().texts[0].content, "Cañón");
+    app.change_layer(aux, true);
+    let saved = path.with_extension("tv2.json");
+    project::save(&saved, &app.project()).unwrap();
+    let mut copy = CadApp::default();
+    copy.restore_project(&ctx, project::load(&saved, 4096).unwrap());
+    assert!(copy.layers == app.layers);
+    assert_eq!(copy.visible_export().snapshot(), visible.snapshot());
+    assert!(copy.spatial.snap(&copy.doc, mark, 0.1).kind.is_none());
+    app.next_tab();
+    assert_eq!(app.doc.snapshot(), original);
+    drop_file(&mut app);
+    assert_eq!(app.tab_number, 2);
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    fs::remove_file(path).unwrap();
+    fs::remove_file(saved).unwrap();
+}
+
+#[test]
 fn dropped_json_opens_once_and_invalid_json_keeps_document() {
     let ctx = egui::Context::default();
     let mut app = CadApp::default();

@@ -809,6 +809,7 @@ pub struct CadApp {
     pub xy_dim_focus: bool,
     pub last_f_seg: Option<u64>,
     pub status: String,
+    import_notice_until: Option<Instant>,
 
     // Tool parameters (all wheel-adjustable!)
     pub corner_val_mm: f64,
@@ -1098,6 +1099,7 @@ impl Default for CadApp {
             xy_dim_focus: false,
             last_f_seg: None,
             status: "Troqueles Vicente 2.0 (Rust + wgpu nativo) listo para dibujar.".into(),
+            import_notice_until: None,
             corner_val_mm: 5.0,
             corner_input_buf: "5".into(),
             parallel_dist_mm: 20.0,
@@ -1653,11 +1655,12 @@ impl CadApp {
     }
 
     fn print_document(&mut self) {
-        if self.doc.segments.is_empty() {
+        let visible = self.visible_export();
+        if visible.segments.is_empty() {
             self.status = "No hay trazos para imprimir.".into();
             return;
         }
-        let html = io_cad::export_printable_html(&self.doc);
+        let html = io_cad::export_printable_html(&visible);
         let path = std::env::temp_dir().join("troqueles_vicente_print.html");
         match std::fs::write(&path, html) {
             Ok(_) => {
@@ -5140,6 +5143,7 @@ impl CadApp {
                         ui.separator();
                     }
                     let hint = match self.tool {
+                        _ if self.import_notice_until.is_some_and(|until| Instant::now() < until) => &self.status,
                         _ if self.deselect_mode => "DESELECCIONAR · Clic o cuadro para quitar · Espacio para volver a añadir · P para centrar la vista en el puntero",
                         Tool::Select => "Seleccionar (V) · Clic o cuadro para añadir · Espacio para deseleccionar · Clic en vértice seleccionado para moverlo · P para centrar la vista · Enter para desplazar X Y · D: borrar",
                         Tool::Scale => "Escalar (S): clic para escalar por factor · S×2 cerca de una línea: estirar/acortar en su trayectoria (imán a guía inteligente / línea / vértice · Ctrl+clic: posición libre).",
@@ -5175,7 +5179,8 @@ impl CadApp {
                         Tool::Paint => "Pintar: clic o arrastra un cuadro para pintar trazos · Shift+clic: cadena conectada · Ctrl+clic: trazo suelto · Esc o clic derecho para soltar.",
                         _ => &self.status,
                     };
-                    ui.add(egui::Label::new(RichText::new(hint).size(12.5).color(text_primary)).truncate());
+                    ui.add(egui::Label::new(RichText::new(hint).size(12.5).color(text_primary)).truncate())
+                        .on_hover_text(hint);
                 });
             });
     }
@@ -9216,7 +9221,7 @@ impl SpatialIndex {
     pub fn clone_nearest_readonly(&self, doc: &Document, pt: Vec2) -> Option<u64> {
         let mut best_d = f64::INFINITY;
         let mut best_id = None;
-        for s in &doc.segments {
+        for s in doc.segments.iter().filter(|s| !self.is_hidden(s.id)) {
             let d = geometry::dist_point_to_segment(pt, s.p1, s.p2);
             if d < best_d {
                 best_d = d;
@@ -9229,6 +9234,8 @@ impl SpatialIndex {
 
 impl CadApp {
     fn fit_camera_to_doc(&mut self, canvas_rect: Rect) {
+        let visible = self.layers.filtered().then(|| self.visible_export());
+        let doc = visible.as_ref().unwrap_or(&self.doc);
         let mut min_x = f64::INFINITY;
         let mut min_y = f64::INFINITY;
         let mut max_x = f64::NEG_INFINITY;
@@ -9239,25 +9246,25 @@ impl CadApp {
             max_x = max_x.max(p.x);
             max_y = max_y.max(p.y);
         };
-        for s in &self.doc.segments {
+        for s in &doc.segments {
             include(s.p1);
             include(s.p2);
         }
-        for bp in &self.doc.bezier_paths {
+        for bp in &doc.bezier_paths {
             for n in &bp.nodes {
                 include(n.anchor);
             }
         }
-        for text in &self.doc.texts {
+        for text in &doc.texts {
             include(text.pos);
             include(text.pos + Vec2::new(text.size_mm as f64 * text.content.chars().count() as f64 * 0.6, text.size_mm as f64));
         }
-        for fill in &self.doc.fills {
+        for fill in &doc.fills {
             for &point in &fill.polygon {
                 include(point);
             }
         }
-        for d in &self.doc.dimensions {
+        for d in &doc.dimensions {
             include(d.p1);
             include(d.p2);
         }
@@ -9562,6 +9569,7 @@ impl CadApp {
     }
 
     fn reset_document_state(&mut self) {
+        self.import_notice_until = None;
         self.layers = Layers::default();
         self.active_layer = None;
         self.layer_edit = None;
@@ -9630,6 +9638,7 @@ impl CadApp {
         self.replace_document(project.document);
         if let Some(state) = project.workspace {
             self.layers = state.layers;
+            self.sync_hidden_vectors();
             self.preferred_base_pt = state.base;
             self.board_material = state.material;
             self.board_thickness_mm = state.thickness_mm;
@@ -9661,10 +9670,12 @@ impl CadApp {
         match files.as_slice() {
             [] => {}
             [file] => match &file.path {
-                Some(path) if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json") || ext.eq_ignore_ascii_case("dwg")) => {
+                Some(path) if path.extension().is_some_and(|ext| {
+                    ["json", "dwg", "cim"].iter().any(|kind| ext.eq_ignore_ascii_case(kind))
+                }) => {
                     self.open_recent_file(ctx, path.clone());
                 }
-                _ => self.status = "Arrastra un proyecto .json o un dibujo .dwg desde el Explorador.".into(),
+                _ => self.status = "Arrastra un proyecto .json o un dibujo .dwg o .cim desde el Explorador.".into(),
             },
             _ => self.status = "Suelta un solo archivo cada vez.".into(),
         }
@@ -9693,6 +9704,32 @@ impl CadApp {
             self.start_ai(ctx, path, None, false);
             return;
         }
+        if ext == "cim" {
+            match io_cad::cim::import(&path) {
+                Ok(data) => {
+                    self.prepare_tab();
+                    self.replace_document(data.document);
+                    self.layers = Layers::from_cim(data.layers);
+                    self.sync_hidden_vectors();
+                    self.view_mode = ViewMode::Mode2D;
+                    self.clean_project = Some(self.project_signature());
+                    self.record_recent_saved(&path);
+                    self.last_project_path = Some(path);
+                    self.status = format!("CIM · {name} · {} cortes · {} hendidos · mm", data.cuts, data.folds);
+                    if self.layers.filtered() {
+                        self.status.push_str(" · Auxiliares ocultos en Capas");
+                    } else if data.cuts + data.folds == 0 {
+                        self.status.push_str(" · Solo referencias. Revisa los tipos de línea.");
+                    }
+                    if data.construction > 0 {
+                        self.status.push_str(&format!(" · Construcción omitida ({})", data.construction));
+                    }
+                }
+                Err(e) => self.status = e,
+            }
+            self.import_notice_until = Some(Instant::now() + std::time::Duration::from_secs(12));
+            return;
+        }
         let mut skipped = 0;
         let loaded = match ext.as_str() {
             "dwg" => io_cad::dwg::import(&path).map(|(document, omitted)| {
@@ -9704,7 +9741,7 @@ impl CadApp {
                 .map_err(|e| format!("Error leyendo archivo: {e}"))
                 .and_then(|text| if ext == "dxf" { io_cad::import_dxf(&text) } else { io_cad::import_svg(&text) })
                 .map(|document| Project { document, workspace: None }),
-            _ => Err("Abre un proyecto JSON o un diseño AI, PDF, SVG, DXF o DWG.".into()),
+            _ => Err("Abre un proyecto JSON o un diseño AI, PDF, SVG, DXF, DWG o CIM.".into()),
         };
         match loaded {
             Ok(project) => {
@@ -9752,6 +9789,7 @@ impl CadApp {
         let (cuts, folds) =
             crate::planar::classify_cuts_and_folds_with_base(&mut self.doc, self.preferred_base_pt);
         for bp in &mut self.doc.bezier_paths {
+            if bp.kind == StrokeKind::Reference { continue; }
             bp.kind = StrokeKind::Cut;
             bp.stroke_color = None;
         }
@@ -9780,13 +9818,14 @@ impl CadApp {
 
     fn action_open_any(&mut self, ctx: &egui::Context) {
         let dialog = self.project_dialog()
-            .set_title("Abrir diseño (AI / PDF / SVG / DXF / DWG / JSON)")
-            .add_filter("Todos los diseños (AI, PDF, SVG, DXF, DWG, JSON)", &["ai", "pdf", "svg", "dxf", "dwg", "json"])
+            .set_title("Abrir diseño (AI / PDF / SVG / DXF / DWG / CIM / JSON)")
+            .add_filter("Todos los diseños (AI, PDF, SVG, DXF, DWG, CIM, JSON)", &["ai", "pdf", "svg", "dxf", "dwg", "cim", "json"])
             .add_filter("Adobe Illustrator", &["ai"])
             .add_filter("PDF con capas", &["pdf"])
             .add_filter("SVG", &["svg"])
             .add_filter("DXF", &["dxf"])
             .add_filter("AutoCAD DWG", &["dwg"])
+            .add_filter("CimPACK CIM", &["cim"])
             .add_filter("Proyecto JSON", &["json"]);
         let Some(path) = self.folders.open(dialog) else {
             return;
@@ -13419,7 +13458,7 @@ public class MapiHelper {{\n\
 
     fn nearest_segment_foot(&self, pt: Vec2) -> Option<(u64, Vec2, Vec2)> {
         let mut best: Option<(f64, u64, Vec2, Vec2)> = None;
-        for s in &self.doc.segments {
+        for s in self.doc.segments.iter().filter(|s| !self.spatial.is_hidden(s.id)) {
             let ab = s.p2.sub(s.p1);
             let l2 = ab.x * ab.x + ab.y * ab.y;
             if l2 < 1e-8 {
@@ -14253,6 +14292,12 @@ impl eframe::App for CadApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.draw_frame(ctx);
+    }
+}
+
+impl CadApp {
+    fn draw_frame(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| i.viewport().close_requested()) {
             if !self.confirm_all_tabs() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -14708,7 +14753,7 @@ impl eframe::App for CadApp {
                                                 let badge_col = match ext.as_str() {
                                                     "AI" => Color32::from_rgb(0xf5, 0x9e, 0x0b),
                                                     "SVG" => Color32::from_rgb(0x02, 0x84, 0xc7),
-                                                    "DXF" | "DWG" => Color32::from_rgb(0xd9, 0x77, 0x06),
+                                                    "DXF" | "DWG" | "CIM" => Color32::from_rgb(0xd9, 0x77, 0x06),
                                                     "PDF" => Color32::from_rgb(0xe1, 0x1d, 0x48),
                                                     "JSON" => Color32::from_rgb(0x16, 0xa3, 0x4a),
                                                     _ => rec_col,
@@ -14824,7 +14869,7 @@ impl eframe::App for CadApp {
                     let green_ico = if light { Color32::from_rgb(0x15, 0x80, 0x3d) } else { Color32::from_rgb(0x22, 0xc5, 0x5e) };
                     let red_ico = if light { Color32::from_rgb(0xb9, 0x1c, 0x1c) } else { Color32::from_rgb(0xef, 0x44, 0x44) };
 
-                    // Abrir / Importar unificado (SVG / DXF / JSON)
+                    // Abrir diseño
                     {
                         let (rect, resp) = ui.allocate_exact_size(EguiVec2::new(28.0, 24.0), egui::Sense::click());
                         let hovered = resp.hovered();
@@ -14832,8 +14877,22 @@ impl eframe::App for CadApp {
                         p.rect_filled(rect, 5.0, if hovered { btn_hover } else { btn_bg });
                         p.rect_stroke(rect, 5.0, Stroke::new(1.0_f32, if hovered { yellow_ico } else { btn_border }), egui::StrokeKind::Inside);
                         icons::draw_folder_icon(p, rect.shrink(3.0), yellow_ico);
-                        if resp.on_hover_text("Abrir diseño (Ctrl+O) · AI, PDF, SVG, DXF, DWG, JSON").clicked() {
+                        if resp.on_hover_text("Abrir diseño (Ctrl+O) · AI, PDF, SVG, DXF, DWG, CIM, JSON").clicked() {
                             self.action_open_any(ctx);
+                        }
+                    }
+
+                    let cim = egui::Button::new(RichText::new("CIM").size(11.5).strong().color(yellow_ico))
+                        .fill(btn_bg)
+                        .stroke(Stroke::new(1.0_f32, btn_border))
+                        .corner_radius(5)
+                        .min_size(EguiVec2::new(36.0, 24.0));
+                    if ui.add(cim).on_hover_text("Abrir un troquel de CimPACK (.cim) en milímetros").clicked() {
+                        let dialog = self.project_dialog()
+                            .set_title("Abrir troquel de CimPACK")
+                            .add_filter("CimPACK CIM", &["cim"]);
+                        if let Some(path) = self.folders.open(dialog) {
+                            self.open_recent_file(ctx, path);
                         }
                     }
 
@@ -19567,6 +19626,7 @@ impl eframe::App for CadApp {
                                         .iter()
                                         .filter(|t| {
                                             (self.active_rgb != geometry::GUIDE_RGB || self.stroke_color_toggle_mode)
+                                                && self.layers.editable(t.id, LayerKind::Die)
                                                 && t.pos.x >= min.x
                                                 && t.pos.x <= max.x
                                                 && t.pos.y >= min.y

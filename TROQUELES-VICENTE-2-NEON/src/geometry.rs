@@ -3954,6 +3954,10 @@ pub fn clean_overlapping_segments(doc: &mut Document) -> usize {
     let mut keep_as_is: Vec<usize> = Vec::new();
 
     for (idx, s) in doc.segments.iter().enumerate() {
+        if s.kind == StrokeKind::Reference {
+            keep_as_is.push(idx);
+            continue;
+        }
         let v = s.p2.sub(s.p1);
         let len = v.len();
         if len < 0.05 {
@@ -4045,6 +4049,7 @@ pub fn clean_overlapping_segments(doc: &mut Document) -> usize {
             let spans = match doc.segments[idx].kind {
                 StrokeKind::Cut => &mut cuts,
                 StrokeKind::Fold => &mut folds,
+                StrokeKind::Reference => continue,
             };
             if let Some(last) = spans.last_mut() {
                 if start < last.1 - overlap_tol {
