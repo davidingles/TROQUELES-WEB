@@ -1520,7 +1520,23 @@ fn triangulate_ccw(poly: &[Vec2]) -> Vec<[usize; 3]> {
         let a = poly[prev];
         let b = poly[curr];
         let c = poly[next];
+        // Collapse zero-length edges or 180° slit spikes (A -> B -> A) immediately
+        if a.dist(b) < 1e-7 || b.dist(c) < 1e-7 || a.dist(c) < 1e-7 {
+            idx.remove(i % len);
+            if i >= idx.len() {
+                i = 0;
+            }
+            continue;
+        }
         let cross = tri_cross_2d(a, b, c);
+        // Strip strictly collinear pass-through vertices so they never block valid ears
+        if cross.abs() <= 1e-7 && (b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y) >= 0.0 {
+            idx.remove(i % len);
+            if i >= idx.len() {
+                i = 0;
+            }
+            continue;
+        }
         if cross > 1e-6 || (relaxed && cross >= -1e-6) {
             let mut inside = false;
             for &k in &idx {

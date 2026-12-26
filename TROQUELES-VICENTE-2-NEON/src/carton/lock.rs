@@ -860,15 +860,29 @@ fn vertical_ear_card(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(super) enum EditSection {
+    #[default]
+    All,
+    Glue,
+    Ears,
+    Lock,
+}
+
 pub(super) fn controls(
     ui: &mut Ui,
     fields: &mut Fields,
     c: &mut Carton,
     presets: &mut PresetStore,
-    show_glue: bool,
+    section: EditSection,
     avail_w: f32,
 ) {
+    let show_glue = matches!(section, EditSection::All | EditSection::Glue);
+    let show_ears = matches!(section, EditSection::All | EditSection::Ears);
+    let show_lock = matches!(section, EditSection::All | EditSection::Lock);
+
     // Row 1: Closure mode buttons + Presets bar
+    if show_lock {
     ui.horizontal_wrapped(|ui| {
         if c.top == End::Tuck {
             let no_lock = !c.front_lock.enabled;
@@ -971,18 +985,20 @@ pub(super) fn controls(
     });
 
     ui.add_space(4.);
+    }
 
     // Row 2: Left vertical ear-type selector (no "Orejas" heading) + Right thumbnail sliders
     let has_ears = c.top == End::Tuck || c.base == End::Tuck;
+    let show_ear_picker = show_ears && has_ears;
     let total_w = avail_w.min(1460.).max(320.);
     let col_w = 72.;
-    let right_w = if has_ears {
+    let right_w = if show_ear_picker {
         (total_w - col_w - 24.).max(200.)
     } else {
         (total_w - 12.).max(200.)
     };
     ui.horizontal_top(|ui| {
-        if has_ears {
+        if show_ear_picker {
             ui.vertical(|ui| {
                 ui.set_min_width(col_w);
                 ui.set_max_width(col_w);
@@ -1065,7 +1081,7 @@ pub(super) fn controls(
                         }
 
                         // 2. Ear shape & retranqueos sliders (always kept without "Orejas LUMA" toggle!)
-                        if has_ears {
+                        if show_ears && has_ears {
                             let d = c.faces[1].min(c.faces[3]);
                             let max_drop = c.faces.iter().copied().fold(c.height, f64::min) * 0.20;
                             let f = &mut c.front_lock;
@@ -1147,7 +1163,7 @@ pub(super) fn controls(
                         }
 
                         // 2b. Lengüeta & pestillo lateral sliders (unified from Lengüeta tab)
-                        if has_ears {
+                        if show_lock && has_ears {
                             let lid_w = if c.central { c.faces[2] } else { c.faces[0] };
                             let lid_d = c.faces[1].min(c.faces[3]);
                             let max_r = c.tongue.min(lid_w * 0.49).max(0.5);
@@ -1227,7 +1243,7 @@ pub(super) fn controls(
                         }
 
                         // 3. Pestillo / Hembra / Uñero sliders (when pestillo is enabled)
-                        if c.top == End::Tuck && c.front_lock.enabled {
+                        if show_lock && c.top == End::Tuck && c.front_lock.enabled {
                             let f = &mut c.front_lock;
                             thumb_cell!(
                                 ui,
@@ -1338,7 +1354,7 @@ pub(super) fn controls(
                         }
                     });
 
-            if c.top == End::Tuck && c.front_lock.enabled {
+            if show_lock && c.top == End::Tuck && c.front_lock.enabled {
                 let applied = c.lock_profile();
                 if applied != c.front_lock {
                     ui.colored_label(
@@ -1717,5 +1733,77 @@ mod tests {
             16,
             "legacy ungrouped semicircle must expand to all 16 segments"
         );
+    }
+
+    #[test]
+    fn thumb_notch_bezier_and_lid_face_triangulate_cleanly() {
+        let mut c = Carton {
+            faces: [120., 60., 120., 60.],
+            height: 160.,
+            ..Default::default()
+        };
+        c.luma_preset();
+        c.front_lock.thumb_notch = true;
+        c.front_lock.thumb_radius = 9.;
+        let doc = c.document();
+
+        // 1. Verify the uñero BezierPath curves strictly DOWNWARD below the fold line (y_fold = 158.5)
+        let cx = 120. + 60. + 60.;
+        let y_fold = 160. - 1.5;
+        let notch_bp = doc
+            .bezier_paths
+            .iter()
+            .find(|bp| {
+                bp.nodes.len() >= 3
+                    && (bp.nodes[0].anchor.y - y_fold).abs() < 0.05
+                    && (bp.nodes.last().unwrap().anchor.y - y_fold).abs() < 0.05
+                    && ((bp.nodes[0].anchor.x + bp.nodes.last().unwrap().anchor.x) * 0.5 - cx).abs()
+                        < 0.5
+            })
+            .expect("uñero BezierPath must be split into >=3 nodes (two 90° arcs)");
+        assert!(
+            notch_bp.nodes[1].anchor.y < y_fold - 5.0,
+            "uñero midpoint must dip below y_fold={y_fold}, got {}",
+            notch_bp.nodes[1].anchor.y
+        );
+        for node in &notch_bp.nodes {
+            assert!(
+                node.anchor.y <= y_fold + 1e-6,
+                "uñero anchor must not go above fold line: {:?}",
+                node.anchor
+            );
+            for h in [node.handle_in, node.handle_out].into_iter().flatten() {
+                assert!(
+                    h.y <= y_fold + 1e-6,
+                    "uñero Bezier handle must point downward (<= {y_fold}), got {:?}",
+                    h
+                );
+            }
+        }
+
+        // 2. Verify EVERY face (including the lid with latches & lock slot) triangulates to 100% area
+        let mut graph = crate::planar::PlanarGraph::default();
+        graph.ensure_updated(&doc, None);
+        assert!(graph.faces.len() >= 10);
+        for face in &graph.faces {
+            if face.is_hole {
+                continue;
+            }
+            let (verts, tris) =
+                crate::fold_3d::triangulate_ccw_with_holes(&face.polygon, &face.holes);
+            let tri_area: f64 = tris
+                .iter()
+                .map(|&[a, b, c]| {
+                    let (pa, pb, pc) = (verts[a], verts[b], verts[c]);
+                    0.5 * ((pb.x - pa.x) * (pc.y - pa.y) - (pb.y - pa.y) * (pc.x - pa.x)).abs()
+                })
+                .sum();
+            assert!(
+                (tri_area - face.area_mm2).abs() < 0.25,
+                "Face {} triangulated area {tri_area:.2} != polygon area {:.2}",
+                face.label,
+                face.area_mm2
+            );
+        }
     }
 }

@@ -4293,7 +4293,8 @@ pub fn clean_overlapping_segments(doc: &mut Document) -> usize {
         new_segments.push(doc.segments[idx].clone());
     }
 
-    let changes = overlaps.max(orig_count.saturating_sub(new_segments.len()));
+    let healed = heal_dangling_endpoints(&mut new_segments);
+    let changes = overlaps.max(orig_count.saturating_sub(new_segments.len())) + healed;
     if changes > 0 {
         doc.push_undo();
         doc.next_id = next_id;
@@ -4301,6 +4302,212 @@ pub fn clean_overlapping_segments(doc: &mut Document) -> usize {
         doc.mark_changed();
     }
     changes
+}
+
+/// Extends tiny undershoots and trims tiny overshoots on free endpoints of straight die segments
+/// so near-miss corners and T-junctions close cleanly into valid planar faces/islands.
+fn heal_dangling_endpoints(segments: &mut [Segment]) -> usize {
+    const CONNECT_EPS: f64 = 0.05;
+    const HEAL_TOL: f64 = 1.5;
+    const MIN_LEN: f64 = 0.5;
+
+    let n = segments.len();
+    if n < 2 {
+        return 0;
+    }
+
+    let pt_seg_dist = |p: Vec2, a: Vec2, b: Vec2| -> f64 {
+        let ab = b - a;
+        let len2 = ab.dot(ab);
+        if len2 <= 1e-12 {
+            return p.dist(a);
+        }
+        let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
+        p.dist(a + ab * t)
+    };
+
+    let is_connected = |segs: &[Segment], skip_idx: usize, pt: Vec2| -> bool {
+        for (j, s) in segs.iter().enumerate() {
+            if j == skip_idx || s.kind == StrokeKind::Reference {
+                continue;
+            }
+            if pt_seg_dist(pt, s.p1, s.p2) <= CONNECT_EPS {
+                return true;
+            }
+        }
+        false
+    };
+
+    let mut healed = 0usize;
+
+    // Pass 1: Trim tiny dangling overshoots past a crossing segment.
+    for i in 0..n {
+        if segments[i].kind == StrokeKind::Reference || segments[i].group_id.is_some() {
+            continue;
+        }
+        for is_end in [false, true] {
+            let (p1, p2) = (segments[i].p1, segments[i].p2);
+            let v = p2 - p1;
+            let len = v.len();
+            if len < MIN_LEN * 2.0 {
+                continue;
+            }
+            let tip = if is_end { p2 } else { p1 };
+            if is_connected(segments, i, tip) {
+                continue;
+            }
+
+            let mut best_t: Option<f64> = None;
+            let mut best_pt = tip;
+            let mut best_dist = f64::INFINITY;
+
+            for j in 0..n {
+                if j == i || segments[j].kind == StrokeKind::Reference {
+                    continue;
+                }
+                let q1 = segments[j].p1;
+                let q2 = segments[j].p2;
+                let w = q2 - q1;
+                let denom = v.cross(w);
+                if denom.abs() < 1e-6 * len * w.len() {
+                    continue;
+                }
+                let qp = q1 - p1;
+                let t = qp.cross(w) / denom;
+                let u = qp.cross(v) / denom;
+                if u < -1e-4 || u > 1.0 + 1e-4 {
+                    continue;
+                }
+                let tail_dist = if is_end { (1.0 - t) * len } else { t * len };
+                let rem_len = len - tail_dist;
+                if tail_dist > CONNECT_EPS && tail_dist <= HEAL_TOL && rem_len >= MIN_LEN {
+                    // Ensure no other segment touches the tail we are about to trim
+                    let hit = p1 + v * t;
+                    let mid_tail = (tip + hit).scale(0.5);
+                    let tail_has_junction = (0..n).any(|k| {
+                        k != i
+                            && k != j
+                            && segments[k].kind != StrokeKind::Reference
+                            && pt_seg_dist(mid_tail, segments[k].p1, segments[k].p2)
+                                <= CONNECT_EPS
+                    });
+                    if !tail_has_junction && tail_dist < best_dist {
+                        best_dist = tail_dist;
+                        best_t = Some(t);
+                        best_pt = hit;
+                    }
+                }
+            }
+
+            if best_t.is_some() {
+                if is_end {
+                    segments[i].p2 = best_pt;
+                } else {
+                    segments[i].p1 = best_pt;
+                }
+                healed += 1;
+            }
+        }
+    }
+
+    // Pass 2: Extend tiny undershoots to hit a target segment or meet another free endpoint.
+    for i in 0..n {
+        if segments[i].kind == StrokeKind::Reference || segments[i].group_id.is_some() {
+            continue;
+        }
+        for is_end in [false, true] {
+            let (p1, p2) = (segments[i].p1, segments[i].p2);
+            let v = p2 - p1;
+            let len = v.len();
+            if len < MIN_LEN {
+                continue;
+            }
+            let tip = if is_end { p2 } else { p1 };
+            if is_connected(segments, i, tip) {
+                continue;
+            }
+            let ray_dir = if is_end { v.scale(1.0 / len) } else { v.scale(-1.0 / len) };
+
+            let mut best_dist = HEAL_TOL + 1.0;
+            let mut best_pt: Option<Vec2> = None;
+            let mut best_partner: Option<(usize, bool)> = None;
+
+            for j in 0..n {
+                if j == i || segments[j].kind == StrokeKind::Reference {
+                    continue;
+                }
+                let q1 = segments[j].p1;
+                let q2 = segments[j].p2;
+                let w = q2 - q1;
+                let w_len = w.len();
+                if w_len < 1e-6 {
+                    continue;
+                }
+                let denom = ray_dir.cross(w);
+                if denom.abs() > 1e-5 * w_len {
+                    let qp = q1 - tip;
+                    let d = qp.cross(w) / denom;
+                    let u = qp.cross(ray_dir) / denom;
+                    if d > CONNECT_EPS && d <= HEAL_TOL {
+                        let u_eps = CONNECT_EPS / w_len;
+                        if u >= -u_eps && u <= 1.0 + u_eps {
+                            if d < best_dist {
+                                best_dist = d;
+                                best_pt = Some(tip + ray_dir * d);
+                                best_partner = None;
+                            }
+                        } else if segments[j].group_id.is_none() {
+                            // Corner-to-corner undershoot: both free tips extend within HEAL_TOL to meet
+                            let (partner_end, ext_j) = if u > 1.0 {
+                                (true, (u - 1.0) * w_len)
+                            } else {
+                                (false, -u * w_len)
+                            };
+                            if ext_j > CONNECT_EPS && ext_j <= HEAL_TOL {
+                                let partner_tip = if partner_end { q2 } else { q1 };
+                                if !is_connected(segments, j, partner_tip) && d < best_dist {
+                                    best_dist = d;
+                                    best_pt = Some(tip + ray_dir * d);
+                                    best_partner = Some((j, partner_end));
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Nearly collinear: check if an endpoint of j lies directly ahead of tip
+                    for q in [q1, q2] {
+                        let rel = q - tip;
+                        let along = rel.dot(ray_dir);
+                        let perp = rel.cross(ray_dir).abs();
+                        if along > CONNECT_EPS && along <= HEAL_TOL && perp <= 0.15 && along < best_dist {
+                            best_dist = along;
+                            best_pt = Some(q);
+                            best_partner = None;
+                        }
+                    }
+                }
+            }
+
+            if let Some(hit) = best_pt {
+                if is_end {
+                    segments[i].p2 = hit;
+                } else {
+                    segments[i].p1 = hit;
+                }
+                healed += 1;
+                if let Some((j, partner_end)) = best_partner {
+                    if partner_end {
+                        segments[j].p2 = hit;
+                    } else {
+                        segments[j].p1 = hit;
+                    }
+                    healed += 1;
+                }
+            }
+        }
+    }
+
+    healed
 }
 
 #[cfg(test)]
@@ -5015,5 +5222,37 @@ mod tests {
             let count = doc.segments.iter().filter(|s| s.group_id == Some(bp.id)).count();
             assert!(count >= 1, "obtuse corner R={radius} mm must keep arc segments");
         }
+    }
+
+    #[test]
+    fn clean_overlapping_heals_undershoots_and_overshoots_closing_island() {
+        let mut doc = Document::new();
+        // 100 x 60 rectangle with:
+        // - top edge undershooting the right wall by 0.8 mm (x ends at 99.2 instead of 100.0)
+        // - right wall overshooting below y=0 by 0.7 mm (y starts at -0.7 instead of 0.0)
+        doc.add_segment(Vec2::new(0.0, 0.0), Vec2::new(100.0, 0.0), StrokeKind::Cut, None, None);
+        doc.add_segment(Vec2::new(100.0, -0.7), Vec2::new(100.0, 60.0), StrokeKind::Cut, None, None);
+        doc.add_segment(Vec2::new(0.0, 60.0), Vec2::new(99.2, 60.0), StrokeKind::Cut, None, None);
+        doc.add_segment(Vec2::new(0.0, 0.0), Vec2::new(0.0, 60.0), StrokeKind::Cut, None, None);
+
+        let mut graph_before = crate::planar::PlanarGraph::default();
+        graph_before.ensure_updated(&doc, None);
+        assert_eq!(
+            graph_before.solid_face_count(),
+            0,
+            "0.8 mm gap should prevent face closure before Doctor cleaning"
+        );
+
+        let changes = clean_overlapping_segments(&mut doc);
+        assert!(changes >= 2, "Expected both overshoot trim and undershoot extend, got {changes}");
+
+        let mut graph_after = crate::planar::PlanarGraph::default();
+        graph_after.ensure_updated(&doc, None);
+        assert_eq!(
+            graph_after.solid_face_count(),
+            1,
+            "Doctor cleaning must close the island into 1 solid face"
+        );
+        assert!((graph_after.faces[0].area_mm2 - 6000.0).abs() < 1.0);
     }
 }

@@ -9439,13 +9439,13 @@ impl CadApp {
         }
         let removed = geometry::clean_overlapping_segments(&mut self.doc);
         if removed == 0 {
-            self.status = "Limpieza técnica: el troquel está limpio, no hay líneas superpuestas.".into();
+            self.status = "Limpieza técnica: el troquel está limpio, no hay solapamientos ni uniones abiertas.".into();
         } else {
             self.selected.clear();
             self.spatial.ensure_fresh(&self.doc);
             self.planar.revision = 0;
             self.status = format!(
-                "Limpieza técnica: {removed} solapamiento(s) corregido(s)."
+                "Limpieza técnica: {removed} corrección(es) aplicada(s) (solapamientos y uniones)."
             );
         }
     }
@@ -14875,9 +14875,6 @@ impl CadApp {
                                 let red = Color32::from_rgb(0xef, 0x44, 0x44);
                                 let doc_active = self.tool == Tool::Doctor;
                                 let (c_rect, c_resp) = next_button();
-                                let c_resp = c_resp.on_hover_text(
-                                    "Doctor — Elimina líneas duplicadas/superpuestas y abre El dibujante abajo en Opciones",
-                                );
                                 let c_hov = c_resp.hovered();
                                 let cp = ui.painter();
                                 let fill_bg = if doc_active {
@@ -14899,9 +14896,18 @@ impl CadApp {
                                 );
                                 let ico_r = Rect::from_center_size(c_rect.center(), EguiVec2::splat(21.0));
                                 icons::draw_red_cross_icon(cp, ico_r);
+                                let doc_dot = toolbar::quick_dot(ui, &c_resp, Tool::Doctor);
+                                if !doc_dot {
+                                    c_resp.clone().on_hover_text(
+                                        "Doctor — Abre Limpiar solapadas y El dibujante abajo en Opciones (punto rojo: limpia en un clic)",
+                                    );
+                                }
                                 if c_resp.clicked() {
-                                    self.set_tool(Tool::Doctor);
-                                    self.action_clean_overlaps();
+                                    if doc_dot {
+                                        self.quick_action(Tool::Doctor);
+                                    } else {
+                                        self.set_tool(Tool::Doctor);
+                                    }
                                 }
                             }
                             let is_active = self.tool == t

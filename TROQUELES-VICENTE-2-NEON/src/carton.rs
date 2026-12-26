@@ -924,14 +924,16 @@ fn preview_focused(ui: &Ui, rect: Rect, c: Carton, dimensions: bool, focus: Prev
         }
     };
     paint_profile(&painter, &doc, screen, stroke_w);
-    if let Some(label) = badge {
-        painter.text(
-            rect.left_top() + vec2(12., 10.),
-            egui::Align2::LEFT_TOP,
-            label,
-            egui::FontId::proportional(13.),
-            GREEN,
-        );
+    if dimensions {
+        if let Some(label) = badge {
+            painter.text(
+                rect.left_top() + vec2(12., 10.),
+                egui::Align2::LEFT_TOP,
+                label,
+                egui::FontId::proportional(13.),
+                GREEN,
+            );
+        }
     }
     if dimensions && focus == PreviewFocus::Full {
         let mut x = 0.;
@@ -972,6 +974,17 @@ fn preview_focused(ui: &Ui, rect: Rect, c: Carton, dimensions: bool, focus: Prev
 }
 
 fn choice(ui: &mut Ui, w: f32, label: &str, c: Carton, selected: bool) -> bool {
+    choice_focused(ui, w, label, c, selected, PreviewFocus::Full)
+}
+
+fn choice_focused(
+    ui: &mut Ui,
+    w: f32,
+    label: &str,
+    c: Carton,
+    selected: bool,
+    focus: PreviewFocus,
+) -> bool {
     let (r, response) = ui.allocate_exact_size(vec2(w, 99.), egui::Sense::click());
     let accent = if selected {
         GREEN
@@ -989,7 +1002,7 @@ fn choice(ui: &mut Ui, w: f32, label: &str, c: Carton, selected: bool) -> bool {
     );
     let mut diagram = r.shrink(4.);
     diagram.max.y -= 23.;
-    preview(ui, diagram, c, false);
+    preview_focused(ui, diagram, c, false, focus);
     ui.painter().text(
         r.center_bottom() - vec2(0., 15.),
         egui::Align2::CENTER_CENTER,
@@ -1524,15 +1537,176 @@ impl Step {
     }
 }
 
-#[derive(Default)]
+struct CartonDefaultsStore {
+    defaults: Carton,
+    path: Option<std::path::PathBuf>,
+}
+
+impl Default for CartonDefaultsStore {
+    fn default() -> Self {
+        Self::load()
+    }
+}
+
+impl CartonDefaultsStore {
+    fn load() -> Self {
+        let path = std::env::var_os("APPDATA")
+            .or_else(|| std::env::var_os("LOCALAPPDATA"))
+            .map(|dir| {
+                std::path::PathBuf::from(dir)
+                    .join("TroquelesVicente")
+                    .join("carton_defaults.json")
+            });
+        Self::from_path(path)
+    }
+
+    fn from_path(path: Option<std::path::PathBuf>) -> Self {
+        let mut defaults: Carton = path
+            .as_ref()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|data| serde_json::from_slice(&data).ok())
+            .unwrap_or_default();
+        defaults.imported_top = false;
+        defaults.imported_base = false;
+        Self { defaults, path }
+    }
+
+    fn save(&self) {
+        let Some(path) = &self.path else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_vec_pretty(&self.defaults) {
+            let _ = std::fs::write(path, json);
+        }
+    }
+
+    fn save_step(&mut self, step: Step, c: &Carton) {
+        let d = &mut self.defaults;
+        match step {
+            Step::Medidas => {
+                d.faces = c.faces;
+                d.height = c.height;
+            }
+            Step::Caras => {
+                d.faces = c.faces;
+            }
+            Step::Tapa => {
+                d.top = c.top;
+            }
+            Step::Posicion => {
+                d.central = c.central;
+            }
+            Step::Retranqueos => {
+                d.glue = c.glue;
+                d.inset = c.inset;
+                d.inset_bottom = c.inset_bottom;
+                d.bevel = c.bevel;
+                d.ear = c.ear;
+                d.gap = c.gap;
+                d.top_drop = c.top_drop;
+                d.front_offset = c.front_offset;
+                d.tongue = c.tongue;
+                d.round = c.round;
+                d.tongue_radius = c.tongue_radius;
+                d.latch = c.latch;
+                d.latch_x = c.latch_x;
+                d.latch_y = c.latch_y;
+                d.latch_offset = c.latch_offset;
+                d.latch_radius = c.latch_radius;
+                d.front_lock = c.front_lock;
+            }
+            Step::Fondo => {
+                d.base = c.base;
+            }
+            Step::FondoPosicion => {
+                d.base_central = c.base_central;
+            }
+            Step::FondoSemiPos => {
+                d.snap_swap = c.snap_swap;
+            }
+            Step::FondoRetranqueo => {
+                d.bottom_drop = c.bottom_drop;
+                d.continuous_root = c.continuous_root;
+                d.snap_arcs = c.snap_arcs;
+                d.second_style = c.second_style;
+            }
+        }
+        self.save();
+    }
+
+    fn step_matches(&self, step: Step, c: &Carton) -> bool {
+        let d = &self.defaults;
+        let eq = |a: f64, b: f64| (a - b).abs() < 1e-4;
+        match step {
+            Step::Medidas => {
+                d.faces.iter().zip(c.faces).all(|(a, b)| eq(*a, b)) && eq(d.height, c.height)
+            }
+            Step::Caras => d.faces.iter().zip(c.faces).all(|(a, b)| eq(*a, b)),
+            Step::Tapa => d.top == c.top,
+            Step::Posicion => d.central == c.central,
+            Step::Retranqueos => {
+                eq(d.glue, c.glue)
+                    && eq(d.inset, c.inset)
+                    && eq(d.inset_bottom, c.inset_bottom)
+                    && eq(d.bevel, c.bevel)
+                    && d.ear == c.ear
+                    && eq(d.gap, c.gap)
+                    && eq(d.top_drop, c.top_drop)
+                    && eq(d.front_offset, c.front_offset)
+                    && eq(d.tongue, c.tongue)
+                    && d.round == c.round
+                    && eq(d.tongue_radius, c.tongue_radius)
+                    && d.latch == c.latch
+                    && eq(d.latch_x, c.latch_x)
+                    && eq(d.latch_y, c.latch_y)
+                    && eq(d.latch_offset, c.latch_offset)
+                    && eq(d.latch_radius, c.latch_radius)
+                    && d.front_lock == c.front_lock
+            }
+            Step::Fondo => d.base == c.base,
+            Step::FondoPosicion => d.base_central == c.base_central,
+            Step::FondoSemiPos => d.snap_swap == c.snap_swap,
+            Step::FondoRetranqueo => {
+                eq(d.bottom_drop, c.bottom_drop)
+                    && d.continuous_root == c.continuous_root
+                    && d.snap_arcs == c.snap_arcs
+                    && d.second_style == c.second_style
+            }
+        }
+    }
+}
+
 pub struct Wizard {
     pub open: bool,
     step: Step,
     carton: Carton,
     fields: Fields,
     presets: lock::PresetStore,
+    defaults: CartonDefaultsStore,
+    edit_section: lock::EditSection,
     editing: Option<Layout>,
     error: Option<String>,
+}
+
+impl Default for Wizard {
+    fn default() -> Self {
+        let defaults = CartonDefaultsStore::default();
+        let carton = defaults.defaults;
+        Self {
+            open: false,
+            step: Step::default(),
+            carton,
+            fields: Fields::default(),
+            presets: lock::PresetStore::default(),
+            defaults,
+            edit_section: lock::EditSection::All,
+            editing: None,
+            error: None,
+        }
+    }
 }
 
 impl Wizard {
@@ -1540,9 +1714,9 @@ impl Wizard {
         self.open = true;
         self.step = Step::Medidas;
         self.fields = Fields::default();
-        if self.editing.take().is_some() {
-            self.carton = Carton::default();
-        }
+        self.editing = None;
+        self.edit_section = lock::EditSection::All;
+        self.carton = self.defaults.defaults;
         self.carton.imported_top = false;
         self.carton.imported_base = false;
         self.error = None;
@@ -1574,25 +1748,34 @@ impl Wizard {
         };
         let c = layout.params;
         let width = ui.available_width();
-        for (step, label) in [
-            (Step::Tapa, "Tapa y lengüeta"),
-            (Step::Retranqueos, "Retranqueos y pestillo"),
-            (Step::Fondo, "Tipos de fondo"),
-        ] {
-            if step == Step::Retranqueos && c.top != End::Tuck && c.base != End::Tuck {
+        let cards: [(Step, lock::EditSection, &str, PreviewFocus); 5] = [
+            (Step::Tapa, lock::EditSection::All, "Tapa y lengüeta", PreviewFocus::Full),
+            (Step::Retranqueos, lock::EditSection::Ears, "Orejas", PreviewFocus::Ear),
+            (Step::Retranqueos, lock::EditSection::Lock, "Pestillos", PreviewFocus::TopSetback),
+            (Step::Retranqueos, lock::EditSection::Glue, "Solapa de pegado", PreviewFocus::Glue),
+            (Step::Fondo, lock::EditSection::All, "Tipos de fondo", PreviewFocus::Full),
+        ];
+        for (step, section, label, focus) in cards {
+            if section == lock::EditSection::Ears && c.top != End::Tuck && c.base != End::Tuck {
+                continue;
+            }
+            if section == lock::EditSection::Lock && c.top != End::Tuck {
                 continue;
             }
             let mut sample = c;
-            sample.height = sample.faces[1].min(sample.faces[3]) * 0.7;
-            if step == Step::Fondo || (step == Step::Retranqueos && c.top != End::Tuck) {
+            if focus == PreviewFocus::Full {
+                sample.height = sample.faces[1].min(sample.faces[3]) * 0.7;
+            }
+            if step == Step::Fondo || (section == lock::EditSection::Ears && c.top != End::Tuck) {
                 sample.top = End::Open;
-            } else {
+            } else if section != lock::EditSection::Glue {
                 sample.base = End::Open;
             }
-            if choice(ui, width, label, sample, false) {
+            if choice_focused(ui, width, label, sample, false, focus) {
                 self.start();
                 self.carton = c;
                 self.editing = Some(layout);
+                self.edit_section = section;
                 self.step = step;
             }
             ui.add_space(6.);
@@ -1602,7 +1785,10 @@ impl Wizard {
 
     fn preview_focus(&self) -> PreviewFocus {
         match self.step {
-            Step::Retranqueos => PreviewFocus::TopSetback,
+            Step::Retranqueos => match self.edit_section {
+                lock::EditSection::Glue => PreviewFocus::Glue,
+                _ => PreviewFocus::TopSetback,
+            },
             Step::FondoRetranqueo => PreviewFocus::BottomSetback,
             _ => PreviewFocus::Full,
         }
@@ -1725,8 +1911,12 @@ impl Wizard {
                 });
             }
             Step::Retranqueos => {
-                let show_glue = self.editing.is_none();
-                lock::controls(ui, &mut self.fields, c, &mut self.presets, show_glue, width);
+                let section = if self.editing.is_some() {
+                    self.edit_section
+                } else {
+                    lock::EditSection::All
+                };
+                lock::controls(ui, &mut self.fields, c, &mut self.presets, section, width);
             }
             Step::FondoPosicion => {
                 ui.strong("Posición de la solapa inferior");
@@ -1800,6 +1990,7 @@ impl Wizard {
             Step::Posicion => self.carton.top == End::Tuck,
             Step::Retranqueos => {
                 self.editing.is_none()
+                    || self.edit_section == lock::EditSection::Glue
                     || self.carton.top == End::Tuck
                     || self.carton.base == End::Tuck
             }
@@ -1886,7 +2077,12 @@ impl Wizard {
                 );
                 ui.heading(
                     egui::RichText::new(if self.editing.is_some() {
-                        "Editar estuche"
+                        match (self.step, self.edit_section) {
+                            (Step::Retranqueos, lock::EditSection::Glue) => "Editar solapa de pegado",
+                            (Step::Retranqueos, lock::EditSection::Ears) => "Editar orejas",
+                            (Step::Retranqueos, lock::EditSection::Lock) => "Editar pestillos",
+                            _ => "Editar estuche",
+                        }
                     } else {
                         "Crear estuche"
                     })
@@ -1906,9 +2102,38 @@ impl Wizard {
                             .clicked()
                     {
                         self.step = step;
+                        if step != Step::Retranqueos {
+                            self.edit_section = lock::EditSection::All;
+                        }
                         self.fields.focus_last = false;
                     }
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let is_default = self.defaults.step_matches(self.step, &self.carton);
+                    let label = if is_default {
+                        "✓ Guardado como predefinido"
+                    } else {
+                        "Guardar como predefinido"
+                    };
+                    let btn = egui::Button::new(
+                        egui::RichText::new(label)
+                            .size(12.5)
+                            .strong()
+                            .color(if is_default { GREEN } else { Color32::WHITE }),
+                    )
+                    .fill(if is_default {
+                        Color32::from_rgba_unmultiplied(46, 204, 113, 28)
+                    } else {
+                        Color32::from_rgb(24, 58, 86)
+                    });
+                    if ui
+                        .add(btn)
+                        .on_hover_text("Guarda los valores de esta pestaña para que el próximo estuche nuevo empiece con este ajuste")
+                        .clicked()
+                    {
+                        self.defaults.save_step(self.step, &self.carton);
+                    }
+                });
             });
             let steps: Vec<_> = STEPS
                 .iter()
@@ -1968,7 +2193,7 @@ impl Wizard {
                     let (r, _) =
                         ui.allocate_exact_size(vec2(modal_w, preview_h), egui::Sense::hover());
                     ui.painter().rect_filled(r, 7., BG);
-                    if self.step == Step::Retranqueos {
+                    if self.step == Step::Retranqueos && self.edit_section != lock::EditSection::Glue {
                         lock::preview(ui, r, model);
                     } else {
                         preview_focused(ui, r, model, true, self.preview_focus());
@@ -2776,5 +3001,58 @@ mod tests {
             wizard.fields.ids.last().copied(),
             "Backspace while mid-typing should delete character, not leave field"
         );
+    }
+
+    #[test]
+    fn carton_defaults_store_persists_per_tab_and_layout_applies_glue_ears_lock() {
+        let dir = std::env::temp_dir().join("troqueles_vicente_carton_defaults_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("carton_defaults.json");
+
+        let mut store = CartonDefaultsStore::from_path(Some(path.clone()));
+        let mut c = Carton::default();
+        c.faces = [150., 70., 150., 70.];
+        c.height = 200.;
+        store.save_step(Step::Medidas, &c);
+        c.glue = 20.;
+        c.bevel = 5.;
+        c.ear = 2;
+        c.front_lock.enabled = true;
+        c.front_lock.thumb_notch = true;
+        store.save_step(Step::Retranqueos, &c);
+        c.base = End::Auto;
+        store.save_step(Step::Fondo, &c);
+
+        let reloaded = CartonDefaultsStore::from_path(Some(path));
+        assert!(reloaded.step_matches(Step::Medidas, &c));
+        assert!(reloaded.step_matches(Step::Retranqueos, &c));
+        assert!(reloaded.step_matches(Step::Fondo, &c));
+        assert_eq!(reloaded.defaults.faces, [150., 70., 150., 70.]);
+        assert_eq!(reloaded.defaults.height, 200.);
+        assert_eq!(reloaded.defaults.glue, 20.);
+        assert_eq!(reloaded.defaults.ear, 2);
+        assert!(reloaded.defaults.front_lock.thumb_notch);
+        assert_eq!(reloaded.defaults.base, End::Auto);
+
+        // Layout::detect + Layout::apply must cleanly update glue flap, ears, and locks a posteriori
+        let base_c = Carton::default();
+        let mut doc = base_c.document();
+        let layout = Layout::detect(&doc).expect("carton layout must be detected");
+        let mut edited = layout.params;
+        edited.glue = 22.;
+        edited.bevel = 6.;
+        edited.ear = 1;
+        edited.front_lock.enabled = true;
+        edited.front_lock.thumb_notch = true;
+        layout.apply(&mut doc, edited).expect("apply glue/ears/lock edit");
+        assert_eq!(doc.carton.unwrap().glue, 22.);
+        assert_eq!(doc.carton.unwrap().ear, 1);
+        assert!(doc.carton.unwrap().front_lock.thumb_notch);
+
+        let mut graph = PlanarGraph::default();
+        graph.ensure_updated(&doc, None);
+        assert!(graph.solid_face_count() >= 10);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

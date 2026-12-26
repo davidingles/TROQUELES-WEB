@@ -67,6 +67,7 @@ pub(super) fn quick_dot(ui: &Ui, response: &Response, tool: Tool) -> bool {
         Tool::Zoom => "Encuadrar todo sin cambiar de herramienta",
         Tool::Erase => "Borrar la selección sin cambiar de herramienta",
         Tool::Array => "Rotar 90° usando el punto o vértice más cercano como eje",
+        Tool::Doctor => "Ejecutar «Limpiar solapadas» (solapamientos y uniones) en un clic sin cambiar de herramienta",
         _ => return false,
     };
     let center = response.rect.right_top() + vec2(-7., 7.);
@@ -116,6 +117,9 @@ impl CadApp {
                 self.array_copies = 0;
                 self.array_use_angle = false;
                 self.status = "Rotar 90°: haz clic cerca de un punto o vértice para usarlo como eje de giro en pasos de 90°.".into();
+            }
+            Tool::Doctor => {
+                self.action_clean_overlaps();
             }
             _ => {}
         }

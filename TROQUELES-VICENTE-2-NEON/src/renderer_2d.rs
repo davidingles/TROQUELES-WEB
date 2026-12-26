@@ -1523,14 +1523,19 @@ fn triangulate_2d_earclip(poly: &[Vec2]) -> Vec<[usize; 3]> {
             a.x * b.y - b.x * a.y
         })
         .sum();
+    if area2.abs() < 1e-9 {
+        return Vec::new();
+    }
     let mut idx: Vec<usize> = if area2 >= 0.0 {
         (0..n).collect()
     } else {
         (0..n).rev().collect()
     };
     let mut out = Vec::with_capacity(n.saturating_sub(2));
-    let mut guard = n * n + 4;
+    let mut guard = n * n + 16;
     let mut i = 0usize;
+    let mut relaxed = false;
+    let mut stalled = 0usize;
     while idx.len() > 3 && guard > 0 {
         guard -= 1;
         let len = idx.len();
@@ -1538,31 +1543,73 @@ fn triangulate_2d_earclip(poly: &[Vec2]) -> Vec<[usize; 3]> {
         let curr = idx[i % len];
         let next = idx[(i + 1) % len];
         let (a, b, c) = (poly[prev], poly[curr], poly[next]);
-        if cross(a, b, c) > 1e-6 {
+        // Collapse zero-length edges or 180° slit spikes (A -> B -> A) immediately
+        if a.dist(b) < 1e-7 || b.dist(c) < 1e-7 || a.dist(c) < 1e-7 {
+            idx.remove(i % len);
+            if i >= idx.len() {
+                i = 0;
+            }
+            stalled = 0;
+            continue;
+        }
+        let cr = cross(a, b, c);
+        // Strip strictly collinear pass-through vertices (A -> B -> C on a straight line)
+        if cr.abs() <= 1e-7 && (b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y) >= 0.0 {
+            idx.remove(i % len);
+            if i >= idx.len() {
+                i = 0;
+            }
+            stalled = 0;
+            continue;
+        }
+        if cr > 1e-7 || (relaxed && cr >= -1e-6) {
             let mut inside = false;
             for &k in &idx {
                 if k == prev || k == curr || k == next {
                     continue;
                 }
                 let p = poly[k];
+                // Skip coincident vertices (e.g. slit edges or hole bridges)
+                if p.dist(a) < 1e-6 || p.dist(b) < 1e-6 || p.dist(c) < 1e-6 {
+                    continue;
+                }
                 let c1 = cross(a, b, p);
                 let c2 = cross(b, c, p);
                 let c3 = cross(c, a, p);
-                if !((c1 < 0.0 || c2 < 0.0 || c3 < 0.0) && (c1 > 0.0 || c2 > 0.0 || c3 > 0.0)) {
+                if c1 >= -1e-9 && c2 >= -1e-9 && c3 >= -1e-9 {
                     inside = true;
                     break;
                 }
             }
             if !inside {
-                out.push([prev, curr, next]);
+                if cr > 1e-9 {
+                    out.push([prev, curr, next]);
+                }
                 idx.remove(i % len);
+                if i >= idx.len() {
+                    i = 0;
+                }
+                relaxed = false;
+                stalled = 0;
                 continue;
             }
         }
         i = (i + 1) % idx.len();
+        stalled += 1;
+        if stalled >= idx.len() {
+            if !relaxed {
+                relaxed = true;
+                stalled = 0;
+            } else {
+                break;
+            }
+        }
     }
     if idx.len() == 3 {
-        out.push([idx[0], idx[1], idx[2]]);
+        let cr = cross(poly[idx[0]], poly[idx[1]], poly[idx[2]]);
+        if cr.abs() > 1e-9 {
+            out.push([idx[0], idx[1], idx[2]]);
+        }
     }
     out
 }
@@ -3082,79 +3129,25 @@ pub fn draw_rulers(
     }
 }
 
-fn tri_cross(a: Pos2, b: Pos2, c: Pos2) -> f32 {
-    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
-}
-
-fn pt_in_tri(p: Pos2, a: Pos2, b: Pos2, c: Pos2) -> bool {
-    let c1 = tri_cross(a, b, p);
-    let c2 = tri_cross(b, c, p);
-    let c3 = tri_cross(c, a, p);
-    let has_neg = c1 < 0.0 || c2 < 0.0 || c3 < 0.0;
-    let has_pos = c1 > 0.0 || c2 > 0.0 || c3 > 0.0;
-    !(has_neg && has_pos)
-}
-
-/// Fast ear-clipping triangulation for arbitrary simple polygons (handles concave dieline flaps).
+/// Fast ear-clipping triangulation for arbitrary simple polygons (handles concave dieline flaps,
+/// collinear T-junction vertices, and slit cuts).
 fn draw_filled_polygon(painter: &Painter, pts: &[Pos2], fill: Color32) {
-    let n = pts.len();
-    if n < 3 {
+    if pts.len() < 3 {
         return;
     }
-    // Determine winding in screen coordinates (Y down)
-    let mut area2 = 0.0_f32;
-    for i in 0..n {
-        let a = pts[i];
-        let b = pts[(i + 1) % n];
-        area2 += a.x * b.y - b.x * a.y;
+    let poly: Vec<Vec2> = pts.iter().map(|p| Vec2::new(p.x as f64, p.y as f64)).collect();
+    let tris = triangulate_2d_earclip(&poly);
+    if tris.is_empty() {
+        return;
     }
-    let ccw = area2 > 0.0;
-
-    let mut idx: Vec<usize> = (0..n).collect();
     let mut mesh = egui::Mesh::default();
     for &p in pts {
         mesh.colored_vertex(p, fill);
     }
-
-    let mut guard = n * n + 4;
-    let mut i = 0usize;
-    while idx.len() > 3 && guard > 0 {
-        guard -= 1;
-        let len = idx.len();
-        let prev = idx[(i + len - 1) % len];
-        let curr = idx[i % len];
-        let next = idx[(i + 1) % len];
-        let a = pts[prev];
-        let b = pts[curr];
-        let c = pts[next];
-
-        let cross = tri_cross(a, b, c);
-        let is_ear_turn = if ccw { cross > 1e-4 } else { cross < -1e-4 };
-        if is_ear_turn {
-            let mut contains_other = false;
-            for &k in &idx {
-                if k == prev || k == curr || k == next {
-                    continue;
-                }
-                if pt_in_tri(pts[k], a, b, c) {
-                    contains_other = true;
-                    break;
-                }
-            }
-            if !contains_other {
-                mesh.add_triangle(prev as u32, curr as u32, next as u32);
-                idx.remove(i % len);
-                continue;
-            }
-        }
-        i = (i + 1) % idx.len();
+    for [i0, i1, i2] in tris {
+        mesh.add_triangle(i0 as u32, i1 as u32, i2 as u32);
     }
-    if idx.len() == 3 {
-        mesh.add_triangle(idx[0] as u32, idx[1] as u32, idx[2] as u32);
-    }
-    if !mesh.indices.is_empty() {
-        painter.add(egui::Shape::mesh(mesh));
-    }
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 /// Draws 2D visual badges for 3D fold settings: fold order numbers (`#1`, `#2`...),

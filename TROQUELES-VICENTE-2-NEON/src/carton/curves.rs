@@ -32,12 +32,48 @@ impl Panel<'_> {
                 continue;
             }
             let center = self.point(circle.0, circle.1);
-            let a = self.doc.segments[start].p1;
-            let b = self.doc.segments.last().unwrap().p2;
-            let u = a - center;
-            let v = b - center;
-            let theta = u.cross(v).atan2(u.dot(v));
-            let k = 4. / 3. * (theta / 4.).tan();
+            let pts: Vec<Vec2> = (first..=i)
+                .map(|idx| self.point(path[idx].0, path[idx].1))
+                .collect();
+            // Compute total signed sweep from consecutive chord angles so 180° arcs
+            // never suffer atan2(±0, -r²) sign flips, and split into ≤90° cubic segments.
+            let mut total_theta = 0.0_f64;
+            for w in pts.windows(2) {
+                let ua = w[0] - center;
+                let ub = w[1] - center;
+                total_theta += ua.cross(ub).atan2(ua.dot(ub));
+            }
+            let n_segs = if total_theta.abs() > 2.2 {
+                ((total_theta.abs() / std::f64::consts::FRAC_PI_2).ceil() as usize).max(2)
+            } else {
+                1
+            };
+            let seg_theta = total_theta / n_segs as f64;
+            let k = 4. / 3. * (seg_theta / 4.).tan();
+            let a0 = pts[0];
+            let u0 = a0 - center;
+            let mut nodes = Vec::with_capacity(n_segs + 1);
+            for s_idx in 0..=n_segs {
+                let ang = seg_theta * s_idx as f64;
+                let (sin_a, cos_a) = ang.sin_cos();
+                let r_vec = Vec2::new(
+                    u0.x * cos_a - u0.y * sin_a,
+                    u0.x * sin_a + u0.y * cos_a,
+                );
+                let anchor = if s_idx == 0 {
+                    a0
+                } else if s_idx == n_segs {
+                    *pts.last().unwrap()
+                } else {
+                    center + r_vec
+                };
+                let tangent = Vec2::new(-r_vec.y, r_vec.x) * k;
+                nodes.push(BezierNode {
+                    anchor,
+                    handle_in: (s_idx > 0).then_some(anchor - tangent),
+                    handle_out: (s_idx < n_segs).then_some(anchor + tangent),
+                });
+            }
             let id = self.doc.alloc_id();
             for seg in &mut self.doc.segments[start..] {
                 seg.group_id = Some(id);
@@ -47,18 +83,7 @@ impl Panel<'_> {
                 kind: Cut,
                 stroke_color: None,
                 closed: false,
-                nodes: vec![
-                    BezierNode {
-                        anchor: a,
-                        handle_in: None,
-                        handle_out: Some(a + Vec2::new(-u.y, u.x) * k),
-                    },
-                    BezierNode {
-                        anchor: b,
-                        handle_in: Some(b - Vec2::new(-v.y, v.x) * k),
-                        handle_out: None,
-                    },
-                ],
+                nodes,
             });
         }
     }
