@@ -71,7 +71,7 @@ impl CadApp {
             Tool::Move if !self.move_dim_mode => match self.draft {
                 Some(Draft::Move { mode: MoveMode::Endpoint, .. }) => Field::mm("Longitud", "Ej. 100", true),
                 Some(Draft::Move { mode: MoveMode::Slide, .. }) => Field::mm("Prolongar", "Distancia", true),
-                _ => distance(matches!(self.draft, Some(Draft::Move { .. }))),
+                _ => distance(matches!(self.draft, Some(Draft::Move { .. } | Draft::MoveVertices { .. }))),
             },
             Tool::Array => angle(
                 if self.array_mode { "Array" } else { "Rotar" },

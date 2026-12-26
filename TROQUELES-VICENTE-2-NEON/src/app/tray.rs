@@ -328,7 +328,10 @@ impl Wizard {
 
     fn content(&mut self, ui: &mut egui::Ui, size: egui::Vec2) -> Option<Document> {
         let mut result = None;
-        ui.set_width(size.x.min(950.));
+        let modal_w = size.x.clamp(360., 950.);
+        let modal_h = size.y.clamp(360., 760.);
+        ui.set_min_size(vec2(modal_w, modal_h));
+        ui.set_max_size(vec2(modal_w, modal_h));
         ui.spacing_mut().item_spacing = vec2(12., 9.);
         ui.spacing_mut().button_padding = vec2(12., 7.);
         ui.visuals_mut().selection.bg_fill = Color32::from_rgb(12, 110, 142);
@@ -429,8 +432,10 @@ impl Wizard {
         if self.step == 3 {
             ui.label(format!("Orejas  {:.2} mm    ·    Pestañas  {:.2} × {:.2} mm    ·    Ranuras  {:.2} × {:.2} mm",m.ear,m.tab,m.depth,m.tab,m.depth+m.thickness));
         }
+        let footer_h = 44.;
+        let preview_h = (ui.available_height() - footer_h).max(110.);
         let (r, _) = ui.allocate_exact_size(
-            vec2(ui.available_width(), (size.y - 360.).clamp(110., 560.)),
+            vec2(ui.available_width(), preview_h),
             egui::Sense::hover(),
         );
         ui.painter().rect_filled(r, 8., BG);
@@ -494,12 +499,23 @@ mod tests {
         let ctx = egui::Context::default();
         let mut wizard = Wizard::default();
         wizard.start();
+        let mut sizes = Vec::new();
         for step in 0..4 {
             wizard.step = step;
             let _ = ctx.run(Default::default(), |ctx| {
-                assert!(wizard.show(ctx).is_none());
+                let sz = ctx.screen_rect().size() - vec2(48., 48.);
+                let resp = egui::Modal::new("tray_wizard_size_test".into())
+                    .show(ctx, |ui| wizard.content(ui, sz));
+                assert!(resp.inner.is_none());
+                sizes.push(resp.response.rect.size());
             });
             assert!(wizard.open);
+        }
+        for s in &sizes[1..] {
+            assert!(
+                (s.x - sizes[0].x).abs() < 1.0 && (s.y - sizes[0].y).abs() < 1.0,
+                "Modal size changed across tabs: {sizes:?}"
+            );
         }
     }
 

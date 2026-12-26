@@ -633,6 +633,10 @@ pub enum Draft {
         end_pt: Vec2,
         fixed_pt: Vec2,
     },
+    MoveVertices {
+        origin: Vec2,
+        targets: Vec<geometry::StretchTarget>,
+    },
     Marquee { start: Vec2, current: Vec2 },
     StretchReady {
         box_min: Vec2,
@@ -664,6 +668,8 @@ pub enum Draft {
         axis: geometry::ScaleAxis,
         start_dist: f64,
         targets: Vec<geometry::StretchTarget>,
+        press_screen: Option<Pos2>,
+        dragged: bool,
     },
 }
 
@@ -2760,6 +2766,51 @@ impl CadApp {
 
     fn start_move_at(&mut self, pt: Vec2) {
         let hit_tol = 18.0 / self.cam.zoom.max(0.05);
+        // If individual vertices are selected (alone or combined with lines), move ONLY the selected
+        // endpoints (plus both endpoints of any selected lines, and welded joints when Merge is ON).
+        if !self.selected_vertices.is_empty() {
+            let targets = self.collect_selection_stretch_targets(true);
+            if !targets.is_empty() {
+                let n = targets.len();
+                self.draft = Some(Draft::MoveVertices { origin: pt, targets });
+                let merge_tag = if self.merge_vertices { " · Merge activo" } else { "" };
+                self.status = format!(
+                    "Vértice(s) agarrado(s) ({n} trazo(s){merge_tag}). Clic: depositar (Shift: ortogonal) · Esc: cancelar."
+                );
+                return;
+            }
+        }
+        // If nothing is selected yet and the user clicks directly on a vertex, grab ONLY that vertex
+        // (and welded endpoints if Merge is ON).
+        if self.selected.is_empty() {
+            let vertex_tol = 10.0 / self.cam.zoom.max(0.05);
+            if let Some((seg_id, is_p1, end_pt, _)) = self.find_any_segment_vertex_world(pt, vertex_tol) {
+                let mut targets = vec![geometry::StretchTarget {
+                    seg_id,
+                    move_p1: is_p1,
+                    move_p2: !is_p1,
+                }];
+                if self.merge_vertices {
+                    targets = geometry::expand_stretch_targets_welded(
+                        &self.doc,
+                        &targets,
+                        geometry::VERTEX_WELD_TOL,
+                    );
+                    targets.retain(|t| self.layers.editable(t.seg_id, LayerKind::Die));
+                }
+                let n = targets.len();
+                self.draft = Some(Draft::MoveVertices { origin: end_pt, targets });
+                let merge_tag = if self.merge_vertices && n > 1 {
+                    format!(" · Merge: {n} líneas")
+                } else {
+                    String::new()
+                };
+                self.status = format!(
+                    "Vértice agarrado{merge_tag}. Clic: depositar (Shift: ortogonal) · Esc: cancelar."
+                );
+                return;
+            }
+        }
         // If multi-selection (>1) is active, move ALL selected segments & guides together!
         if self.selected.len() > 1 {
             let ids: Vec<u64> = self.selected.iter().copied().collect();
@@ -4803,6 +4854,7 @@ impl CadApp {
                 axis,
                 start_dist,
                 targets,
+                ..
             }) => {
                 self.commit_scale_axis_drag(center, axis, start_dist, &targets, self.last_world_mouse);
             }
@@ -5964,77 +6016,9 @@ impl CadApp {
         match self.tool {
             Tool::Select | Tool::Align | Tool::Doctor | Tool::Palletize | Tool::View3D | Tool::Texture => {
                 if self.tool == Tool::Select {
-                    if let Some(Draft::SelectVertexMove {
-                        seg_id,
-                        move_p1,
-                        fixed_pt,
-                        ..
-                    }) = self.draft.clone()
-                    {
-                        let (target, snap_kind) =
-                            self.compute_select_vertex_target(seg_id, fixed_pt, world_raw, ctrl);
-                        self.doc.push_undo();
-                        match geometry::move_segment_endpoint_merged(
-                            &mut self.doc,
-                            seg_id,
-                            move_p1,
-                            target,
-                            self.merge_vertices,
-                        ) {
-                            Ok(moved_n) => {
-                                self.draft = None;
-                                self.suppress_select_release_click = true;
-                                self.selected.clear();
-                                self.selected_vertices.clear();
-                                self.selected.insert(seg_id);
-                                let mode_tag = if ctrl {
-                                    " [Ctrl: libre]"
-                                } else if snap_kind.is_some() {
-                                    " [Imán vértice]"
-                                } else {
-                                    ""
-                                };
-                                let merge_tag = if self.merge_vertices && moved_n > 1 {
-                                    format!(" [Merge: {moved_n} líneas]")
-                                } else {
-                                    String::new()
-                                };
-                                self.status = format!(
-                                    "Vértice movido{mode_tag}{merge_tag} (L = {:.1} mm).",
-                                    fixed_pt.dist(target)
-                                );
-                            }
-                            Err(e) => {
-                                self.doc.undo();
-                                self.status = e;
-                            }
-                        }
-                        return;
-                    }
+                    // Direct vertex selection (magnetic pointer hit): Tool::Select ONLY selects/deselects
+                    // and NEVER moves geometry. Clicking a vertex selects only that endpoint (not the opposite end).
                     let vertex_tol = 10.0 / self.cam.zoom.max(0.05);
-                    if !self.deselect_mode && !ctrl && !shift && self.has_any_selection() {
-                        let grab_tol = 12.0 / self.cam.zoom.max(0.05);
-                        if let Some((seg_id, move_p1, _, fixed_pt)) =
-                            self.find_selected_segment_vertex_world(world_raw, grab_tol)
-                        {
-                            self.draft = Some(Draft::SelectVertexMove {
-                                seg_id,
-                                move_p1,
-                                fixed_pt,
-                            });
-                            let merge_hint = if self.merge_vertices {
-                                " · Merge activo (vértices soldados)"
-                            } else {
-                                ""
-                            };
-                            self.status = format!(
-                                "Vértice agarrado{merge_hint}: clic para colocar (imán al vértice más cercano · Ctrl+clic: posición libre · Esc: cancelar)."
-                            );
-                            return;
-                        }
-                    }
-                    // Direct vertex selection: clicking directly on a segment endpoint selects ONLY that vertex
-                    // (which includes its line end, but NOT the opposite vertex of the line).
                     if let Some((seg_id, is_p1, _, _)) =
                         self.find_any_segment_vertex_world(world_raw, vertex_tol)
                     {
@@ -6049,6 +6033,10 @@ impl CadApp {
                             // If the whole line is selected, fall through to deselect the line/group cleanly.
                         } else if !self.selected.contains(&seg_id) {
                             self.select_vertex(seg_id, is_p1, false);
+                            self.status = self.selection_status_text();
+                            return;
+                        } else {
+                            // Already selected as part of a line; do not move anything in Tool::Select.
                             self.status = self.selection_status_text();
                             return;
                         }
@@ -6795,6 +6783,36 @@ impl CadApp {
                     }
                     return;
                 }
+                if let Some(Draft::MoveVertices { origin, targets }) = self.draft.clone() {
+                    let mut target = world_snap;
+                    if self.ortho_mode || shift {
+                        target = geometry::snap_ortho_45(origin, target);
+                    }
+                    let mut d = target.sub(origin);
+                    if self.move_use_dist {
+                        if let Some(dir) = d.normalized() {
+                            d = dir.scale(self.move_dist_mm);
+                        }
+                    } else if self.last_snap.kind.is_none() {
+                        d = geometry::quantize_vec2_half_mm(d);
+                    }
+                    self.doc.push_undo();
+                    let moved = geometry::apply_stretch(&mut self.doc, &targets, d.x, d.y);
+                    self.draft = None;
+                    self.selected.clear();
+                    self.selected_vertices.clear();
+                    self.move_use_dist = false;
+                    let merge_tag = if self.merge_vertices && moved > 1 {
+                        format!(" [Merge: {moved} líneas]")
+                    } else {
+                        String::new()
+                    };
+                    self.status = format!(
+                        "Vértice(s) movido(s){merge_tag} (ΔX {:+.1}, ΔY {:+.1} mm).",
+                        d.x, d.y
+                    );
+                    return;
+                }
                 if let Some(Draft::Move {
                     ids,
                     origin,
@@ -7309,12 +7327,13 @@ impl CadApp {
                     axis,
                     start_dist,
                     targets,
+                    ..
                 }) = self.draft.clone()
                 {
                     self.commit_scale_axis_drag(center, axis, start_dist, &targets, world_raw);
                 } else {
                     let vertex_tol = 10.0 / self.cam.zoom.max(0.05);
-                    let guide_tol = 10.0 / self.cam.zoom.max(0.05);
+                    let guide_tol = 12.0 / self.cam.zoom.max(0.05);
                     let removing = ctrl || self.deselect_mode;
 
                     // 1. Direct vertex picking (always allowed in Scale to pick/unpick endpoints)
@@ -7369,6 +7388,8 @@ impl CadApp {
                                     axis,
                                     start_dist,
                                     targets,
+                                    press_screen: None,
+                                    dragged: false,
                                 });
                                 self.status = format!(
                                     "Escalar ({axis_lbl}): mueve el ratón o escribe un factor + Enter · Clic para aplicar · Esc: cancelar."
@@ -8969,11 +8990,52 @@ impl CadApp {
                     col,
                 );
             }
+            Draft::MoveVertices { origin, targets } => {
+                let mut target = world_cur;
+                if self.ortho_mode || shift {
+                    target = geometry::snap_ortho_45(*origin, target);
+                }
+                let mut d = target.sub(*origin);
+                if self.move_use_dist {
+                    if let Some(dir) = d.normalized() {
+                        d = dir.scale(self.move_dist_mm);
+                    }
+                } else if self.last_snap.kind.is_none() {
+                    d = geometry::quantize_vec2_half_mm(d);
+                }
+                let col = Tool::Move.accent();
+                for t in targets {
+                    if let Some(idx) = self.doc.find_segment_index(t.seg_id) {
+                        let s = &self.doc.segments[idx];
+                        let np1 = if t.move_p1 { s.p1.add(d) } else { s.p1 };
+                        let np2 = if t.move_p2 { s.p2.add(d) } else { s.p2 };
+                        let sa = self.cam.world_to_screen(canvas_rect, np1);
+                        let sb = self.cam.world_to_screen(canvas_rect, np2);
+                        draw_dashed_line(&p, sa, sb, Stroke::new(2.0_f32, col), 6.0, 4.0);
+                        if t.move_p1 {
+                            p.circle_filled(sa, 4.2, col);
+                        }
+                        if t.move_p2 {
+                            p.circle_filled(sb, 4.2, col);
+                        }
+                    }
+                }
+                let cur_s = self.cam.world_to_screen(canvas_rect, origin.add(d));
+                let merge_tag = if self.merge_vertices { " [Merge]" } else { "" };
+                p.text(
+                    cur_s + EguiVec2::new(10.0, -8.0),
+                    Align2::LEFT_BOTTOM,
+                    format!("Mover vértice: ΔX {:+.1}, ΔY {:+.1} mm{merge_tag}", d.x, d.y),
+                    FontId::proportional(12.0),
+                    col,
+                );
+            }
             Draft::ScaleAxisDrag {
                 center,
                 axis,
                 start_dist,
                 targets,
+                ..
             } => {
                 let factor = self.compute_scale_axis_factor(*center, *axis, *start_dist, self.last_world_mouse);
                 let cs = self.cam.world_to_screen(canvas_rect, *center);
@@ -18601,19 +18663,8 @@ impl CadApp {
                     None
                 };
 
-                let hovered_sel_vertex = if self.tool == Tool::Select
-                    && !self.deselect_mode
-                    && self.draft.is_none()
-                    && self.has_any_selection()
-                    && self.mouse_over_canvas
-                    && !self.any_face_pick_active()
-                    && self.live_corner_drag.is_none()
-                {
-                    self.last_screen_mouse
-                        .and_then(|sp| self.find_selected_segment_vertex(canvas_rect, sp, 12.0))
-                } else {
-                    None
-                };
+                // Tool::Select never grabs/moves vertices; magnetic vertex highlight is for selection only.
+                let hovered_sel_vertex: Option<(u64, bool, Vec2, Vec2)> = None;
 
                 let pointer_on_widget = hovered_live_corner.is_some_and(|c| {
                     self.last_screen_mouse.is_some_and(|sp| {
@@ -19483,6 +19534,128 @@ impl CadApp {
                             | Draft::DimAnglePlace { .. }
                     )
                 );
+                let hovered_scale_axis = if self.tool == Tool::Scale
+                    && self.draft.is_none()
+                    && !ctrl
+                    && !self.deselect_mode
+                    && self.mouse_over_canvas
+                    && !self.any_face_pick_active()
+                    && self.live_corner_drag.is_none()
+                {
+                    let guide_tol = 12.0 / self.cam.zoom.max(0.05);
+                    self.hit_test_scale_axis_guide(self.last_world_mouse, guide_tol)
+                } else {
+                    None
+                };
+
+                // Tool::Scale axis guide direct press-drag-release & click-move-click handler.
+                // Runs BEFORE marquee_tool so dragging on Eje X or Eje Y never starts a marquee box!
+                let mut scale_axis_active = false;
+                if self.tool == Tool::Scale
+                    && !self.any_face_pick_active()
+                    && !live_corner_consumed
+                    && !is_clipboard_modal
+                    && !is_ruler_drag
+                    && !is_move_repeat
+                    && !is_dim_modal
+                    && !transform_handle_active
+                {
+                    if self.draft.is_none()
+                        && hovered_scale_axis.is_some()
+                        && response.hovered()
+                        && ctx.input(|i| i.pointer.primary_pressed())
+                    {
+                        if let Some((center, axis)) = hovered_scale_axis {
+                            let targets = self.collect_selection_stretch_targets(true);
+                            if !targets.is_empty() {
+                                let (bmin, bmax) =
+                                    self.scale_selection_bbox().unwrap_or((center, center));
+                                let half_span = match axis {
+                                    geometry::ScaleAxis::X => 0.5 * (bmax.x - bmin.x),
+                                    geometry::ScaleAxis::Y => 0.5 * (bmax.y - bmin.y),
+                                };
+                                let world_press = self
+                                    .last_screen_mouse
+                                    .map(|sp| self.cam.screen_to_world(canvas_rect, sp))
+                                    .unwrap_or(self.last_world_mouse);
+                                let click_dist = match axis {
+                                    geometry::ScaleAxis::X => (world_press.x - center.x).abs(),
+                                    geometry::ScaleAxis::Y => (world_press.y - center.y).abs(),
+                                };
+                                let min_click = 5.0 / self.cam.zoom.max(0.05);
+                                let start_dist = if click_dist >= min_click {
+                                    click_dist
+                                } else {
+                                    half_span.max(20.0)
+                                };
+                                let axis_lbl = match axis {
+                                    geometry::ScaleAxis::X => "Eje X",
+                                    geometry::ScaleAxis::Y => "Eje Y",
+                                };
+                                self.typed_buf.clear();
+                                self.draft = Some(Draft::ScaleAxisDrag {
+                                    center,
+                                    axis,
+                                    start_dist,
+                                    targets,
+                                    press_screen: self.last_screen_mouse,
+                                    dragged: false,
+                                });
+                                self.status = format!(
+                                    "Escalar ({axis_lbl}): arrastra y suelta, o mueve y haz clic (también puedes escribir factor + Enter · Esc: cancelar)."
+                                );
+                                scale_axis_active = true;
+                            }
+                        }
+                    } else if matches!(self.draft, Some(Draft::ScaleAxisDrag { .. })) {
+                        scale_axis_active = true;
+                        let mut commit_now = false;
+                        if let Some(Draft::ScaleAxisDrag {
+                            press_screen,
+                            dragged,
+                            ..
+                        }) = &mut self.draft
+                        {
+                            if ctx.input(|i| i.pointer.primary_down()) {
+                                if let (Some(ps), Some(sp)) = (*press_screen, self.last_screen_mouse) {
+                                    if sp.distance(ps) > 4.0 {
+                                        *dragged = true;
+                                    }
+                                }
+                            }
+                            if ctx.input(|i| i.pointer.primary_released()) {
+                                if *dragged {
+                                    commit_now = true;
+                                } else {
+                                    *press_screen = None;
+                                }
+                            } else if press_screen.is_none()
+                                && response.hovered()
+                                && ctx.input(|i| i.pointer.primary_pressed())
+                            {
+                                commit_now = true;
+                                self.suppress_select_release_click = true;
+                            }
+                        }
+                        if commit_now {
+                            if let Some(Draft::ScaleAxisDrag {
+                                center,
+                                axis,
+                                start_dist,
+                                targets,
+                                ..
+                            }) = self.draft.clone()
+                            {
+                                let cursor = self
+                                    .last_screen_mouse
+                                    .map(|sp| self.cam.screen_to_world(canvas_rect, sp))
+                                    .unwrap_or(self.last_world_mouse);
+                                self.commit_scale_axis_drag(center, axis, start_dist, &targets, cursor);
+                            }
+                        }
+                    }
+                }
+
                 let is_select_vertex_mode = matches!(self.draft, Some(Draft::SelectVertexMove { .. }));
                 let hovering_sel_vertex_pick =
                     hovered_sel_vertex.is_some() && !pointer_on_widget && !ctrl && !shift;
@@ -19493,6 +19666,8 @@ impl CadApp {
                     && !is_move_repeat
                     && !is_dim_modal
                     && !transform_handle_active
+                    && !scale_axis_active
+                    && hovered_scale_axis.is_none()
                     && !is_select_vertex_mode
                     && !hovering_sel_vertex_pick
                     && !self.suppress_select_release_click
@@ -20391,6 +20566,7 @@ impl CadApp {
                 let fire_primary = if live_corner_consumed
                     || is_ruler_drag
                     || transform_handle_active
+                    || scale_axis_active
                     || spline_handle_active
                     || artwork_handle_active
                     || is_pen_active
@@ -20994,10 +21170,31 @@ impl CadApp {
                                 | Draft::SelectVertexMove { .. }
                                 | Draft::ScaleExtendLine { .. }
                                 | Draft::ScaleAxisDrag { .. }
+                                | Draft::MoveVertices { .. }
                         )
                     ))
                 {
                     self.draw_live_draft(&painter, canvas_rect, self.last_snap.point, ctrl, shift);
+                }
+                // Magnetic vertex hover indicator for selection (Select, Scale, Move)
+                if matches!(self.tool, Tool::Select | Tool::Scale | Tool::Move)
+                    && self.draft.is_none()
+                    && self.mouse_over_canvas
+                    && hovered_scale_axis.is_none()
+                    && !self.any_face_pick_active()
+                {
+                    let v_tol = 10.0 / self.cam.zoom.max(0.05);
+                    if let Some((_, _, v_world, _)) =
+                        self.find_any_segment_vertex_world(self.last_world_mouse, v_tol)
+                    {
+                        let vs = self.cam.world_to_screen(canvas_rect, v_world);
+                        let ring_col = if self.merge_vertices {
+                            Color32::from_rgb(0x22, 0xc5, 0x5e)
+                        } else {
+                            Color32::from_rgb(0xfb, 0xbf, 0x24)
+                        };
+                        painter.circle_stroke(vs, 6.5, Stroke::new(1.8_f32, ring_col));
+                    }
                 }
                 // Tool::Scale dashed axis guides (Eje X & Eje Y) once at least one line or vertex is selected.
                 if self.tool == Tool::Scale && self.draft.is_none() {
@@ -21008,13 +21205,7 @@ impl CadApp {
                         );
                         let gp = painter.with_clip_rect(draw_clip);
                         let cs = self.cam.world_to_screen(canvas_rect, center);
-                        let guide_tol = 10.0 / self.cam.zoom.max(0.05);
-                        let hovered_axis = if self.mouse_over_canvas {
-                            self.hit_test_scale_axis_guide(self.last_world_mouse, guide_tol)
-                                .map(|(_, a)| a)
-                        } else {
-                            None
-                        };
+                        let hovered_axis = hovered_scale_axis.map(|(_, a)| a);
                         let x_hov = hovered_axis == Some(geometry::ScaleAxis::X);
                         let y_hov = hovered_axis == Some(geometry::ScaleAxis::Y);
                         let x_col = if x_hov {
