@@ -68,6 +68,7 @@ pub(super) fn quick_dot(ui: &Ui, response: &Response, tool: Tool) -> bool {
         Tool::Erase => "Borrar la selección sin cambiar de herramienta",
         Tool::Array => "Rotar 90° usando el punto o vértice más cercano como eje",
         Tool::Doctor => "Ejecutar «Limpiar solapadas» (solapamientos y uniones) en un clic sin cambiar de herramienta",
+        Tool::Line => "Dibujar línea solo en ejes de 0°, 45° y 90°",
         _ => return false,
     };
     let center = response.rect.right_top() + vec2(-7., 7.);
@@ -120,6 +121,11 @@ impl CadApp {
             }
             Tool::Doctor => {
                 self.action_clean_overlaps();
+            }
+            Tool::Line => {
+                self.set_tool(Tool::Line);
+                self.ortho_mode = true;
+                self.status = "Línea (0° / 45° / 90°): dibuja líneas restringidas a los ejes de 0°, 45° y 90°.".into();
             }
             _ => {}
         }

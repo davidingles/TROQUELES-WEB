@@ -1952,3 +1952,59 @@ fn scale_tool_waits_for_selection_shows_guides_and_scales_vertices_and_lines_on_
     assert!((sa.p2.y - 20.).abs() < 1e-6 && (sa.p1.y - (-100.)).abs() < 1e-6);
     assert!((sb.p2.y - (-20.)).abs() < 1e-6 && (sb.p1.y - (-100.)).abs() < 1e-6);
 }
+
+#[test]
+fn line_red_dot_snaps_0_45_90_and_move_is_always_free_and_select_picks_line_or_vertex() {
+    let mut app = CadApp::default();
+    app.doc.segments.clear();
+    app.cam.zoom = 2.0;
+
+    // 1. Clicking red dot on Line tool enables 0/45/90 mode.
+    app.quick_action(Tool::Line);
+    assert_eq!(app.tool, Tool::Line);
+    assert!(app.ortho_mode);
+    // Draw from (0, 0) toward (40, 35) -> snaps to 45 deg (40, 40) or equal dx/dy
+    app.handle_canvas_click(Vec2::ZERO, Vec2::ZERO, 5., false, false);
+    app.handle_canvas_click(Vec2::new(40., 35.), Vec2::new(40., 35.), 5., false, false);
+    assert_eq!(app.doc.segments.len(), 1);
+    let seg = &app.doc.segments[0];
+    assert!((seg.p2.x - seg.p2.y).abs() < 0.6, "Expected 45° snap, got {:?}", seg.p2);
+
+    // 2. Switching to Tool::Move resets ortho_mode and allows FREE movement (not locked to 0/45/90).
+    let sid = seg.id;
+    let orig_p1 = seg.p1;
+    let orig_p2 = seg.p2;
+    app.set_tool(Tool::Move);
+    assert!(!app.ortho_mode);
+    app.selected.insert(sid);
+    app.handle_canvas_click(Vec2::ZERO, Vec2::ZERO, 5., false, false);
+    app.handle_canvas_click(Vec2::new(17., 29.), Vec2::new(17., 29.), 5., false, false);
+    let moved = &app.doc.segments[app.doc.find_segment_index(sid).unwrap()];
+    let moved_p1 = moved.p1;
+    let moved_p2 = moved.p2;
+    assert!(
+        (moved_p1.x - (orig_p1.x + 17.)).abs() < 0.6 && (moved_p1.y - (orig_p1.y + 29.)).abs() < 0.6,
+        "Move must move freely to (+17, +29), got {:?}",
+        moved_p1
+    );
+    assert!(
+        (moved_p2.x - (orig_p2.x + 17.)).abs() < 0.6 && (moved_p2.y - (orig_p2.y + 29.)).abs() < 0.6,
+        "Move must move freely to (+17, +29), got {:?}",
+        moved_p2
+    );
+
+    // 3. Tool::Select selects a single vertex via box wrapping one endpoint, and the whole line via body click.
+    app.set_tool(Tool::Select);
+    app.clear_all_selection();
+    let p1 = moved_p1;
+    app.select_in_box(Vec2::new(p1.x - 3., p1.y - 3.), Vec2::new(p1.x + 3., p1.y + 3.), false);
+    assert!(app.selected.is_empty());
+    assert_eq!(
+        app.selected_vertices,
+        HashSet::from([geometry::VertexRef { seg_id: sid, is_p1: true }])
+    );
+    let mid = moved_p1.mid(moved_p2);
+    app.handle_canvas_click(mid, mid, 5., false, false);
+    assert_eq!(app.selected, HashSet::from([sid]));
+    assert!(app.selected_vertices.is_empty());
+}

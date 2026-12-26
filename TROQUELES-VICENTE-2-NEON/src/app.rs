@@ -1446,6 +1446,7 @@ impl CadApp {
         self.selection_offset_input = None;
         self.tool = next;
         self.draft = None;
+        self.ortho_mode = false;
         self.picking_param_axis = None;
         self.last_smart_guides = SmartGuidesResult::default();
         self.typed_buf.clear();
@@ -5274,7 +5275,7 @@ impl CadApp {
                     let hint = match self.tool {
                         _ if self.import_notice_until.is_some_and(|until| Instant::now() < until) => &self.status,
                         _ if self.deselect_mode => "DESELECCIONAR · Clic o cuadro para quitar · Espacio para volver a añadir · P para centrar la vista en el puntero",
-                        Tool::Select => "Seleccionar (V) · Clic o cuadro para añadir · Espacio para deseleccionar · Clic en vértice seleccionado para moverlo · P para centrar la vista · Enter para desplazar X Y · D: borrar",
+                        Tool::Select => "Seleccionar (V) · Clic o cuadro para elegir trazos o vértices · Espacio para deseleccionar · P para centrar la vista · Enter para desplazar X Y · D: borrar",
                         Tool::Scale => "Escalar · Escribe el factor y marca el centro con un clic · S×2 sobre una línea para fijar su longitud con Enter.",
                         Tool::Dimension => "M: cambiar modo (Punto a punto → X → Y → Ortogonal → Multi-cotas → Radio → Diámetro → Ángulo) · Shift+N: mover número.",
                         Tool::Text => "Texto (A): clic en el lienzo para añadir texto (Enter: confirmar · Esc: cancelar) · Clic en un texto existente para editarlo · Opciones abajo: color, tamaño y cambiar todos.",
@@ -5514,9 +5515,23 @@ impl CadApp {
 
     fn select_in_box(&mut self, min: Vec2, max: Vec2, ctrl: bool) {
         let raw_seg_ids = self.spatial.segments_in_box(&self.doc, min, max);
+        let inside = |p: Vec2| p.x >= min.x && p.x <= max.x && p.y >= min.y && p.y <= max.y;
         let mut ids: Vec<u64> = Vec::with_capacity(raw_seg_ids.len());
         let mut seen: HashSet<u64> = HashSet::new();
+        let mut vertex_hits: Vec<(u64, bool)> = Vec::new();
         for sid in raw_seg_ids {
+            if self.tool == Tool::Select {
+                if let Some(idx) = self.doc.find_segment_index(sid) {
+                    let s = &self.doc.segments[idx];
+                    let in_p1 = inside(s.p1);
+                    let in_p2 = inside(s.p2);
+                    // Box wrapping ONLY one endpoint selects just that vertex (not the opposite end).
+                    if in_p1 ^ in_p2 {
+                        vertex_hits.push((sid, in_p1));
+                        continue;
+                    }
+                }
+            }
             if seen.insert(sid) {
                 let expanded = geometry::expand_segment_arc_or_group(&self.doc, sid);
                 for eid in expanded {
@@ -5528,7 +5543,6 @@ impl CadApp {
         }
         if self.tool != Tool::Transform {
             ids.extend(self.spatial.guides_in_box(&self.doc, min, max));
-            let inside = |p: Vec2| p.x >= min.x && p.x <= max.x && p.y >= min.y && p.y <= max.y;
             ids.extend(self.doc.dimensions.iter().filter_map(|d| {
                 let (a, b) = d.line_endpoints();
                 let mid = d.text_pos.unwrap_or_else(|| d.line_midpoint());
@@ -5536,12 +5550,17 @@ impl CadApp {
             }));
             ids.extend(self.doc.texts.iter().filter(|t| inside(t.pos)).map(|t| t.id));
         }
-        if self.tool == Tool::Select && ids.is_empty() && !ctrl && !self.deselect_mode {
+        if self.tool == Tool::Select && ids.is_empty() && vertex_hits.is_empty() && !ctrl && !self.deselect_mode {
             self.clear_all_selection();
             return;
         }
-        self.update_selection(ids, ctrl);
-        self.status = format!("{} elemento(s) seleccionado(s).", self.selected.len());
+        for (sid, is_p1) in vertex_hits {
+            self.select_vertex(sid, is_p1, ctrl);
+        }
+        if !ids.is_empty() {
+            self.update_selection(ids, ctrl);
+        }
+        self.status = self.selection_status_text();
     }
 
     fn select_all(&mut self) {
@@ -6018,7 +6037,7 @@ impl CadApp {
                 if self.tool == Tool::Select {
                     // Direct vertex selection (magnetic pointer hit): Tool::Select ONLY selects/deselects
                     // and NEVER moves geometry. Clicking a vertex selects only that endpoint (not the opposite end).
-                    let vertex_tol = 10.0 / self.cam.zoom.max(0.05);
+                    let vertex_tol = 14.0 / self.cam.zoom.max(0.05);
                     if let Some((seg_id, is_p1, _, _)) =
                         self.find_any_segment_vertex_world(world_raw, vertex_tol)
                     {
@@ -6785,7 +6804,7 @@ impl CadApp {
                 }
                 if let Some(Draft::MoveVertices { origin, targets }) = self.draft.clone() {
                     let mut target = world_snap;
-                    if self.ortho_mode || shift {
+                    if shift {
                         target = geometry::snap_ortho_45(origin, target);
                     }
                     let mut d = target.sub(origin);
@@ -6829,7 +6848,7 @@ impl CadApp {
                         }
                         MoveMode::Whole => {
                             let mut target = world_snap;
-                            if self.ortho_mode || shift {
+                            if shift {
                                 target = geometry::snap_ortho_45(origin, target);
                             }
                             let mut d = if self.move_use_dist {
@@ -6870,7 +6889,7 @@ impl CadApp {
                                 let mut snapped_tangent = false;
                                 if self.move_use_dist {
                                     let len = self.move_dist_mm;
-                                    if self.ortho_mode || shift {
+                                    if shift {
                                         target = geometry::snap_ortho_45(fixed_pt, target);
                                     }
                                     let dir = target.sub(fixed_pt).normalized().unwrap_or(Vec2::new(1.0, 0.0));
@@ -6887,7 +6906,7 @@ impl CadApp {
                                     }
                                 }
                                 if !self.move_use_dist && !snapped_tangent {
-                                    if self.ortho_mode || shift {
+                                    if shift {
                                         target = geometry::snap_ortho_45(fixed_pt, target);
                                     }
                                     if self.last_snap.kind.is_none() {
@@ -8765,7 +8784,7 @@ impl CadApp {
                 }
                 MoveMode::Whole => {
                     let mut target = world_cur;
-                    if self.ortho_mode || shift {
+                    if shift {
                         target = geometry::snap_ortho_45(*origin, target);
                     }
                     let mut d = if self.move_use_dist {
@@ -8840,7 +8859,7 @@ impl CadApp {
                             tangent_hit = Some((t_pt, c_center));
                         }
                     }
-                    if tangent_hit.is_none() && (self.ortho_mode || shift) {
+                    if tangent_hit.is_none() && shift {
                         target = geometry::snap_ortho_45(*fixed_pt, target);
                     }
                     if self.move_use_dist {
@@ -8992,7 +9011,7 @@ impl CadApp {
             }
             Draft::MoveVertices { origin, targets } => {
                 let mut target = world_cur;
-                if self.ortho_mode || shift {
+                if shift {
                     target = geometry::snap_ortho_45(*origin, target);
                 }
                 let mut d = target.sub(*origin);
@@ -19709,7 +19728,12 @@ impl CadApp {
                         let current = if self.tool == Tool::Stretch {
                             self.last_screen_mouse.map(|sp| self.cam.screen_to_world(canvas_rect, sp)).unwrap_or(current)
                         } else { current };
-                        if start.dist(current) > 3.5 / self.cam.zoom.max(0.05) {
+                        let drag_click_tol = if self.tool == Tool::Select {
+                            6.0 / self.cam.zoom.max(0.05)
+                        } else {
+                            3.5 / self.cam.zoom.max(0.05)
+                        };
+                        if start.dist(current) > drag_click_tol {
                             let min = Vec2::new(start.x.min(current.x), start.y.min(current.y));
                             let max = Vec2::new(start.x.max(current.x), start.y.max(current.y));
                             match self.tool {
