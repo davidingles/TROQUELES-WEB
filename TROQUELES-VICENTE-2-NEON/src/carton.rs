@@ -1119,6 +1119,112 @@ impl Fields {
         });
         *value != before
     }
+
+    fn mm_thumb(
+        &mut self,
+        ui: &mut Ui,
+        label: &str,
+        thumb: lock::SliderThumb,
+        value: &mut f64,
+        min: f64,
+        max: f64,
+    ) -> bool {
+        let id = ui.make_persistent_id(("carton_mm_thumb", self.active_step, label));
+        self.ids.push(id);
+        let before = *value;
+        let editing = ui.memory(|m| m.has_focus(id));
+        let buffer = self
+            .text
+            .entry(id)
+            .or_insert_with(|| format!("{before:.2}"));
+        if !editing {
+            *buffer = format!("{before:.2}");
+        }
+        let focus = self.first || self.select == Some(id);
+        if focus {
+            self.first = false;
+            self.select = None;
+        }
+        let resp = ui.vertical(|ui| {
+            ui.set_min_width(166.);
+            ui.set_max_width(166.);
+            ui.spacing_mut().item_spacing = vec2(6., 3.);
+            ui.spacing_mut().text_edit_width = 104.;
+            let mut invalid = false;
+            let mut wheel = false;
+            ui.label(egui::RichText::new(label).size(11.5).strong());
+            ui.horizontal(|ui| {
+                let (tr, _) = ui.allocate_exact_size(vec2(44., 26.), egui::Sense::hover());
+                lock::draw_slider_thumb(ui.painter(), tr, thumb);
+                let mut out = egui::TextEdit::singleline(buffer)
+                    .id(id)
+                    .lock_focus(true)
+                    .font(egui::FontId::monospace(15.))
+                    .desired_width(104.)
+                    .margin(egui::Margin::symmetric(6, 3))
+                    .show(ui);
+                if focus {
+                    out.response.request_focus();
+                }
+                if focus || out.response.clicked() || out.response.gained_focus() {
+                    out.state
+                        .cursor
+                        .set_char_range(Some(egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(0),
+                            egui::text::CCursor::new(buffer.chars().count()),
+                        )));
+                    out.state.store(ui.ctx(), id);
+                }
+                if out.response.changed()
+                    || out.response.has_focus()
+                    || out.response.lost_focus()
+                {
+                    if let Some(n) = buffer
+                        .trim()
+                        .replace(',', ".")
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|n| n.is_finite() && (min..=max).contains(n))
+                    {
+                        *value = n;
+                    } else {
+                        invalid = true;
+                    }
+                }
+                let step = if max - min > 200. { 1. } else { 0.1 };
+                wheel = crate::numeric::field(&mut out.response, value, min..=max, step);
+            });
+            let step = if max - min > 200. { 1. } else { 0.1 };
+            ui.spacing_mut().slider_width = 162.;
+            ui.spacing_mut().slider_rail_height = 5.;
+            ui.visuals_mut().widgets.inactive.bg_fill = Color32::from_rgb(79, 103, 133);
+            ui.visuals_mut().selection.bg_fill = Color32::from_rgb(14, 155, 201);
+            let slider = ui.add_enabled(
+                max > min,
+                crate::numeric::slider(value, min..=max, step, |s| {
+                    s.show_value(false)
+                        .trailing_fill(true)
+                        .logarithmic(min > 0. && max / min >= 100.)
+                        .clamping(egui::SliderClamping::Edits)
+                        .max_decimals(2)
+                }),
+            );
+            if wheel || slider.changed() {
+                *buffer = format!("{value:.2}");
+                ui.ctx().request_repaint();
+            } else if invalid {
+                self.invalid = true;
+                ui.colored_label(RED, format!("{min:.1} – {max:.1}"));
+            }
+        });
+        ui.painter().rect_stroke(
+            resp.response.rect.expand(3.),
+            6.,
+            (1.0_f32, Color32::from_rgb(45, 59, 78)),
+            egui::StrokeKind::Inside,
+        );
+        *value != before
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1356,29 +1462,23 @@ enum Step {
     #[default]
     Medidas,
     Caras,
-    Pegado,
     Tapa,
     Posicion,
-    Orejas,
-    Retranqueos,
     Lengueta,
-    Pestillo,
+    Retranqueos,
     Fondo,
     FondoPosicion,
     FondoSemiPos,
     FondoRetranqueo,
 }
 
-const STEPS: [(Step, &str); 13] = [
+const STEPS: [(Step, &str); 10] = [
     (Step::Medidas, "Medidas"),
     (Step::Caras, "Caras"),
-    (Step::Pegado, "Pegado"),
     (Step::Tapa, "Tapa"),
     (Step::Posicion, "Posición"),
-    (Step::Orejas, "Orejas"),
-    (Step::Retranqueos, "Retranqueos"),
     (Step::Lengueta, "Lengüeta"),
-    (Step::Pestillo, "Pestillo y hembra"),
+    (Step::Retranqueos, "Retranqueos"),
     (Step::Fondo, "Fondo"),
     (Step::FondoPosicion, "Posición fondo"),
     (Step::FondoSemiPos, "Posición fondo"),
@@ -1397,6 +1497,7 @@ pub struct Wizard {
     step: Step,
     carton: Carton,
     fields: Fields,
+    presets: lock::PresetStore,
     editing: Option<Layout>,
     error: Option<String>,
 }
@@ -1442,29 +1543,22 @@ impl Wizard {
         let width = ui.available_width();
         for (step, label) in [
             (Step::Tapa, "Tapa y lengüeta"),
-            (Step::Pestillo, "Pestillo y hembra"),
+            (Step::Retranqueos, "Retranqueos y pestillo"),
             (Step::Fondo, "Tipos de fondo"),
-            (Step::Orejas, "Orejas y retranqueos"),
         ] {
-            if step == Step::Orejas && c.top != End::Tuck && c.base != End::Tuck {
+            if step == Step::Retranqueos && c.top != End::Tuck && c.base != End::Tuck {
                 continue;
             }
             let mut sample = c;
             sample.height = sample.faces[1].min(sample.faces[3]) * 0.7;
-            if step == Step::Fondo || (step == Step::Orejas && c.top != End::Tuck) {
+            if step == Step::Fondo || (step == Step::Retranqueos && c.top != End::Tuck) {
                 sample.top = End::Open;
             } else {
                 sample.base = End::Open;
             }
-            if step == Step::Pestillo {
-                sample = sample.with_lock();
-            }
             if choice(ui, width, label, sample, false) {
                 self.start();
                 self.carton = c;
-                if step == Step::Pestillo {
-                    self.carton = c.with_lock();
-                }
                 self.editing = Some(layout);
                 self.step = step;
             }
@@ -1475,8 +1569,6 @@ impl Wizard {
 
     fn preview_focus(&self) -> PreviewFocus {
         match self.step {
-            Step::Pegado => PreviewFocus::Glue,
-            Step::Orejas => PreviewFocus::Ear,
             Step::Retranqueos => PreviewFocus::TopSetback,
             Step::Lengueta => PreviewFocus::Tongue,
             Step::FondoRetranqueo => PreviewFocus::BottomSetback,
@@ -1532,35 +1624,6 @@ impl Wizard {
                 if ui.button("Igualar caras opuestas").clicked() {
                     c.faces[2] = c.faces[0];
                     c.faces[3] = c.faces[1];
-                }
-            }
-            Step::Pegado => {
-                ui.strong("Pestaña de pegado lateral en mm");
-                ui.horizontal_wrapped(|ui| {
-                    self.fields.mm(ui, "Ancho", &mut c.glue, 2., 100.);
-                    self.fields
-                        .mm(ui, "Separación sup.", &mut c.inset, 0., c.height * 0.25);
-                    if c.inset < 0.05 {
-                        c.inset = 0.;
-                    }
-                    self.fields.mm(
-                        ui,
-                        "Separación inf.",
-                        &mut c.inset_bottom,
-                        0.,
-                        c.height * 0.25,
-                    );
-                    if c.inset_bottom < 0.05 {
-                        c.inset_bottom = 0.;
-                    }
-                    self.fields
-                        .mm(ui, "Chaflán", &mut c.bevel, 0., c.height * 0.25);
-                });
-                if c.faces[0] != c.faces[2] || c.faces[1] != c.faces[3] {
-                    ui.label("Caras opuestas distintas. Comprueba el encaje antes de cortar.");
-                }
-                if c.glue >= c.faces[3] {
-                    ui.label("La pestaña es tan ancha como la última cara o mayor.");
                 }
             }
             Step::Tapa | Step::Fondo => {
@@ -1629,42 +1692,9 @@ impl Wizard {
                     }
                 });
             }
-            Step::Orejas => {
-                ui.strong("Perfil de las orejas");
-                let cols = if width < 530. { 3 } else { 6 };
-                let card_w = ((width + ui.spacing().item_spacing.x) / cols as f32
-                    - ui.spacing().item_spacing.x)
-                    .floor();
-                ui.horizontal_wrapped(|ui| {
-                    for i in 0..6 {
-                        ear_card(ui, card_w, c, i);
-                    }
-                });
-            }
             Step::Retranqueos => {
-                ui.strong("Retranqueos y holguras");
-                if c.top == End::Tuck {
-                    separation(ui, &mut self.fields, Relief::Top, &mut c.top_drop, max_drop);
-                }
-                separation(ui, &mut self.fields, Relief::Side, &mut c.gap, max_gap);
-                if c.top == End::Tuck {
-                    ui.horizontal_wrapped(|ui| {
-                        let label = if c.central { "Borde frontal A1" } else { "Borde frontal A3" };
-                        ui.add_sized([144., 54.], egui::Label::new(egui::RichText::new(label).strong()));
-                        for (dir, text) in [(0., "Alineado"), (1., "Subir con chaflán"), (-1., "Bajar")] {
-                            let active = if dir == 0. { c.front_offset == 0. } else { c.front_offset * dir > 0. };
-                            if ui.add_sized([124., 40.], egui::Button::new(text).selected(active)).clicked() {
-                                let amount = if c.front_offset == 0. { 1. } else { c.front_offset.abs() };
-                                c.front_offset = dir * amount.min(max_drop);
-                            }
-                        }
-                        if c.front_offset != 0. {
-                            let mut distance = c.front_offset.abs();
-                            self.fields.mm(ui, "Desnivel (mm)", &mut distance, 0.3, max_drop);
-                            c.front_offset = distance.copysign(c.front_offset);
-                        }
-                    });
-                }
+                let show_glue = self.editing.is_none();
+                lock::controls(ui, &mut self.fields, c, &mut self.presets, show_glue, width);
             }
             Step::Lengueta => {
                 let lid_w = if c.central { c.faces[2] } else { c.faces[0] };
@@ -1765,7 +1795,6 @@ impl Wizard {
                     }
                 });
             }
-            Step::Pestillo => lock::controls(ui, &mut self.fields, c),
             Step::FondoPosicion => {
                 ui.strong("Posición de la solapa inferior");
                 ui.horizontal(|ui| {
@@ -1830,14 +1859,19 @@ impl Wizard {
 
     fn visible(&self, step: Step) -> bool {
         if self.editing.is_some()
-            && matches!(step, Step::Medidas | Step::Caras | Step::Pegado)
+            && matches!(step, Step::Medidas | Step::Caras)
         {
             return false;
         }
         match step {
-            Step::Pestillo | Step::Posicion => self.carton.top == End::Tuck,
-            Step::Orejas | Step::Retranqueos | Step::Lengueta => {
+            Step::Posicion => self.carton.top == End::Tuck,
+            Step::Lengueta => {
                 self.carton.top == End::Tuck || self.carton.base == End::Tuck
+            }
+            Step::Retranqueos => {
+                self.editing.is_none()
+                    || self.carton.top == End::Tuck
+                    || self.carton.base == End::Tuck
             }
             Step::FondoPosicion => self.carton.base == End::Tuck,
             Step::FondoSemiPos => self.carton.base == End::Snap,
@@ -1870,9 +1904,12 @@ impl Wizard {
         let modal_h = (size.y - 32.).clamp(360., 940.);
         let mut result = None;
 
-        let enter = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        let enter = !self.presets.adding
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
 
-        if ctx.input(|i| i.key_pressed(egui::Key::Backspace) && i.modifiers.is_none()) {
+        if !self.presets.adding
+            && ctx.input(|i| i.key_pressed(egui::Key::Backspace) && i.modifiers.is_none())
+        {
             let prev = self.prev_step();
             if let Some(i) = self
                 .fields
@@ -1964,12 +2001,17 @@ impl Wizard {
                 |ui| {
                     ui.set_min_size(vec2(modal_w, body_h));
                     ui.set_max_size(vec2(modal_w, body_h));
-                    let controls_max_h = (body_h * 0.44).max(120.);
+                    let controls_max_h = if self.step == Step::Retranqueos {
+                        (body_h * 0.50).max(160.)
+                    } else {
+                        (body_h * 0.44).max(120.)
+                    };
                     egui::ScrollArea::vertical()
                         .id_salt("carton_controls")
                         .max_height(controls_max_h)
                         .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
+                            ui.set_min_width(modal_w);
+                            ui.set_max_width(modal_w);
                             self.controls(ui);
                             self.fields.finish(ui);
                         });
@@ -1996,8 +2038,8 @@ impl Wizard {
                     let (r, _) =
                         ui.allocate_exact_size(vec2(modal_w, preview_h), egui::Sense::hover());
                     ui.painter().rect_filled(r, 7., BG);
-                    if self.step == Step::Pestillo {
-                        lock::preview(ui, r, model.with_lock());
+                    if self.step == Step::Retranqueos {
+                        lock::preview(ui, r, model);
                     } else {
                         preview_focused(ui, r, model, true, self.preview_focus());
                     }
@@ -2752,28 +2794,10 @@ mod tests {
         // Enter on last tab creates document
         assert!(step_frame(&mut wizard, vec![key(Key::Enter)]).is_some());
 
-        // Start on Tapa (no inputs) -> Backspace goes to Pegado (last input Chaflán)
+        // Start on Tapa (no inputs) -> Backspace goes to Caras (last input Ancho 2)
         wizard.step = Step::Tapa;
         step_frame(&mut wizard, vec![]);
         step_frame(&mut wizard, vec![]);
-        step_frame(&mut wizard, vec![key(Key::Backspace)]);
-        assert_eq!(wizard.step, Step::Pegado);
-        step_frame(&mut wizard, vec![]);
-        assert_eq!(
-            ctx.memory(|m| m.focused()),
-            wizard.fields.ids.last().copied(),
-            "Backspace into Pegado should focus last input"
-        );
-
-        // Step back through Pegado (4 inputs: Ancho, Sep. sup., Sep. inf., Chaflán) -> Caras -> Medidas
-        for expected_idx in [2usize, 1, 0] {
-            step_frame(&mut wizard, vec![key(Key::Backspace)]);
-            step_frame(&mut wizard, vec![]);
-            assert_eq!(wizard.step, Step::Pegado);
-            assert_eq!(ctx.memory(|m| m.focused()), Some(wizard.fields.ids[expected_idx]));
-        }
-
-        // Backspace on first input of Pegado jumps back to Caras (last input Ancho 2)
         step_frame(&mut wizard, vec![key(Key::Backspace)]);
         assert_eq!(wizard.step, Step::Caras);
         step_frame(&mut wizard, vec![]);
