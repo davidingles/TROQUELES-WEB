@@ -182,6 +182,7 @@ pub struct AppliedPartOp {
     pub kind: PartKind,
     pub target_face_centroid: Option<Vec2>,
     pub target_face_centroids: Vec<Vec2>,
+    pub target_click_pt: Option<Vec2>,
     pub params: PartParams,
 }
 
@@ -244,6 +245,7 @@ pub struct PartsState {
     pub active_kind: PartKind,
     pub selected_face_centroid: Option<Vec2>,
     pub selected_face_centroids: Vec<Vec2>,
+    pub selected_click_pt: Option<Vec2>,
     pub pre_draft_planar: Option<PlanarGraph>,
     pub picking_face: bool,
     pub pending_kind: Option<PartKind>,
@@ -264,6 +266,7 @@ impl Default for PartsState {
             active_kind: PartKind::Original,
             selected_face_centroid: None,
             selected_face_centroids: Vec::new(),
+            selected_click_pt: None,
             pre_draft_planar: None,
             picking_face: false,
             pending_kind: None,
@@ -1585,6 +1588,73 @@ fn chamfer_side(
     Some((side, trim))
 }
 
+/// Finds the polygon edge of `face` closest to `click_pt`, with `(nx, ny)` oriented strictly inward.
+fn find_nearest_face_edge(
+    planar: &PlanarGraph,
+    face: &PlanarFace,
+    click_pt: Vec2,
+) -> Option<PartEdge> {
+    let n = face.polygon.len();
+    if n < 3 {
+        return None;
+    }
+    let mut best: Option<(f64, PartEdge)> = None;
+    for i in 0..n {
+        let a = face.polygon[i];
+        let b = face.polygon[(i + 1) % n];
+        let ab = b.sub(a);
+        let len = ab.len();
+        if len < 1.0 {
+            continue;
+        }
+        let tx = ab.x / len;
+        let ty = ab.y / len;
+        let t = ((click_pt.x - a.x) * tx + (click_pt.y - a.y) * ty).clamp(0.0, len);
+        let proj = Vec2::new(a.x + tx * t, a.y + ty * t);
+        let dist = click_pt.dist(proj);
+
+        let mid = Vec2::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
+        let mut nx = -ty;
+        let mut ny = tx;
+        let probe = Vec2::new(mid.x + nx * 0.5, mid.y + ny * 0.5);
+        if !crate::planar::point_in_polygon(probe, &face.polygon) {
+            let to_c = face.centroid.sub(mid);
+            if to_c.x * nx + to_c.y * ny < 0.0 {
+                nx = -nx;
+                ny = -ny;
+            }
+        }
+        let depth = face
+            .polygon
+            .iter()
+            .map(|p| (p.x - a.x) * nx + (p.y - a.y) * ny)
+            .fold(0.0_f64, f64::max);
+        let is_fold = planar.hinges.iter().any(|h| {
+            let hm = Vec2::new((h.p1.x + h.p2.x) * 0.5, (h.p1.y + h.p2.y) * 0.5);
+            let d_mid = ((hm.x - a.x) * ny - (hm.y - a.y) * nx).abs();
+            let u = (hm.x - a.x) * tx + (hm.y - a.y) * ty;
+            d_mid < 0.4 && u >= -0.5 && u <= len + 0.5
+        });
+
+        let edge = PartEdge {
+            face_id: face.id,
+            a,
+            b,
+            tx,
+            ty,
+            nx,
+            ny,
+            length: len,
+            depth,
+            is_fold,
+        };
+        if best.as_ref().map_or(true, |(bd, _)| dist < *bd) {
+            best = Some((dist, edge));
+        }
+    }
+    best.map(|(_, e)| e)
+}
+
 /// Applies a single structural part variation directly to `doc`.
 pub fn apply_single_part(
     doc: &mut Document,
@@ -1629,33 +1699,41 @@ pub fn apply_single_part(
         PartKind::ThumbNotch => {
             let face = resolve_target_face(&planar, op.target_face_centroid)
                 .ok_or("No se encontró una solapa válida.")?;
-            let edge = find_part_edge(&planar, face, false, false).ok_or(
-                "El área seleccionada no tiene borde exterior libre para aplicar la muesca.",
-            )?;
+            let edge = op
+                .target_click_pt
+                .and_then(|pt| find_nearest_face_edge(&planar, face, pt))
+                .or_else(|| find_part_edge(&planar, face, false, false))
+                .ok_or("El área seleccionada no tiene borde libre para aplicar la muesca.")?;
 
-            let centers: Vec<f64> = if params.count == 2 {
-                vec![
-                    edge.length * 0.5 - params.distance * 0.5,
-                    edge.length * 0.5 + params.distance * 0.5,
-                ]
+            let max_r = (edge.length * 0.45).min((edge.depth * 0.85).max(1.5)).max(1.0);
+            let r = params.radius.clamp(1.0, max_r);
+            let centers: Vec<f64> = if params.count == 2 && edge.length > r * 4.5 {
+                let half_d = (params.distance * 0.5).clamp(r + 1.0, (edge.length * 0.5 - r - 1.0).max(r + 1.0));
+                vec![edge.length * 0.5 - half_d, edge.length * 0.5 + half_d]
             } else {
                 vec![edge.length * 0.5]
             };
 
-            let mut path = vec![edge.a];
+            let base_ang = edge.ty.atan2(edge.tx);
+            let cross = edge.tx * edge.ny - edge.ty * edge.nx;
             for c in centers {
-                for i in 0..=28 {
-                    let ang = PI * (i as f64) / 28.0;
-                    path.push(edge.at(c - params.radius * ang.cos(), params.radius * ang.sin()));
+                let lo = (c - r).max(0.0);
+                let hi = (c + r).min(edge.length);
+                if !edge.is_fold {
+                    remove_cut_along_edge(doc, &edge, lo, hi);
                 }
+                let center = edge.at(c, 0.0);
+                // Semicircle curving inward along `(edge.nx, edge.ny)`
+                let (a0, a1) = if cross >= 0.0 {
+                    (base_ang + PI, base_ang)
+                } else {
+                    (base_ang - PI, base_ang)
+                };
+                crate::geometry::add_arc_vector(doc, center, r, a0, a1, StrokeKind::Cut, None, 28);
             }
-            path.push(edge.b);
-
-            remove_cut_along_edge(doc, &edge, 0.0, edge.length);
-            add_polyline(doc, &path, StrokeKind::Cut, false);
             Ok(format!(
                 "Muesca para el dedo aplicada en «{}» (R={:.1} mm).",
-                face.label, params.radius
+                face.label, r
             ))
         }
 
@@ -2341,6 +2419,7 @@ fn apply_part_op_multi(
             kind: op.kind,
             target_face_centroid: Some(c),
             target_face_centroids: Vec::new(),
+            target_click_pt: op.target_click_pt,
             params: op.params.clone(),
         };
         match apply_single_part(doc, preferred_base_pt, &sub) {

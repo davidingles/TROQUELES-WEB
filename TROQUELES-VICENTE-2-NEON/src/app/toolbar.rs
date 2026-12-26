@@ -66,6 +66,7 @@ pub(super) fn quick_dot(ui: &Ui, response: &Response, tool: Tool) -> bool {
     let tip = match tool {
         Tool::Zoom => "Encuadrar todo sin cambiar de herramienta",
         Tool::Erase => "Borrar la selección sin cambiar de herramienta",
+        Tool::Array => "Rotar 90° usando el punto o vértice más cercano como eje",
         _ => return false,
     };
     let center = response.rect.right_top() + vec2(-7., 7.);
@@ -108,6 +109,13 @@ impl CadApp {
                 } else {
                     self.status = "No hay elementos seleccionados para borrar.".into();
                 }
+            }
+            Tool::Array => {
+                self.set_tool(Tool::Array);
+                self.array_snap_90 = true;
+                self.array_copies = 0;
+                self.array_use_angle = false;
+                self.status = "Rotar 90°: haz clic cerca de un punto o vértice para usarlo como eje de giro en pasos de 90°.".into();
             }
             _ => {}
         }

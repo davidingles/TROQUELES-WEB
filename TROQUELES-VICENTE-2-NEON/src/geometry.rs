@@ -163,6 +163,183 @@ pub fn emit_polyline_segments(
     added
 }
 
+/// Adds a circular arc as a single grouped vector (`BezierPath` + chord segments sharing `group_id`).
+/// Any sweep angle is subdivided into `<= 90°` cubic Bézier spans for exact circular fidelity.
+pub fn add_arc_vector(
+    doc: &mut Document,
+    center: Vec2,
+    radius: f64,
+    start_ang: f64,
+    end_ang: f64,
+    kind: StrokeKind,
+    stroke_color: Option<[u8; 3]>,
+    steps: usize,
+) -> Vec<u64> {
+    let sweep = end_ang - start_ang;
+    if !radius.is_finite() || radius < 0.05 || sweep.abs() < 1e-6 {
+        return Vec::new();
+    }
+    let steps = steps.max(4);
+    let bp_id = doc.alloc_id();
+    let group_id = Some(bp_id);
+
+    // Build exact cubic Bézier representation (spans <= 90°)
+    let n_spans = ((sweep.abs() / std::f64::consts::FRAC_PI_2).ceil() as usize).max(1);
+    let span_ang = sweep / (n_spans as f64);
+    let k = (4.0 / 3.0) * (span_ang / 4.0).tan();
+    let is_closed = (sweep.abs() - std::f64::consts::TAU).abs() < 1e-4;
+    let mut nodes: Vec<crate::model::BezierNode> = Vec::with_capacity(if is_closed { n_spans } else { n_spans + 1 });
+    let node_count = if is_closed { n_spans } else { n_spans + 1 };
+    for i in 0..node_count {
+        let a = start_ang + span_ang * (i as f64);
+        let u = Vec2::new(a.cos() * radius, a.sin() * radius);
+        let anchor = Vec2::new(center.x + u.x, center.y + u.y);
+        let tangent = Vec2::new(-u.y, u.x) * k;
+        let handle_in = if is_closed || i > 0 {
+            Some(anchor - tangent)
+        } else {
+            None
+        };
+        let handle_out = if is_closed || i + 1 < node_count {
+            Some(anchor + tangent)
+        } else {
+            None
+        };
+        nodes.push(crate::model::BezierNode {
+            anchor,
+            handle_in,
+            handle_out,
+        });
+    }
+    doc.bezier_paths.push(crate::model::BezierPath {
+        id: bp_id,
+        kind,
+        stroke_color,
+        closed: is_closed,
+        nodes,
+    });
+
+    let mut ids = Vec::with_capacity(steps);
+    for i in 0..steps {
+        let a0 = start_ang + sweep * (i as f64 / steps as f64);
+        let a1 = start_ang + sweep * ((i + 1) as f64 / steps as f64);
+        let q0 = Vec2::new(center.x + radius * a0.cos(), center.y + radius * a0.sin());
+        let q1 = Vec2::new(center.x + radius * a1.cos(), center.y + radius * a1.sin());
+        if let Some(id) = doc.add_segment(q0, q1, kind, stroke_color, group_id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+/// Expands a clicked segment ID to its full group or, for legacy/imported ungrouped arcs
+/// discretized into small straight chords, walks the smooth curved chain so the entire arc
+/// is selected and manipulated as a single vector.
+pub fn expand_segment_arc_or_group(doc: &Document, seg_id: u64) -> Vec<u64> {
+    let Some(seed_idx) = doc.find_segment_index(seg_id) else {
+        return vec![seg_id];
+    };
+    let seed = &doc.segments[seed_idx];
+    if let Some(gid) = seed.group_id {
+        let ids: Vec<u64> = doc
+            .segments
+            .iter()
+            .filter(|s| s.group_id == Some(gid))
+            .map(|s| s.id)
+            .collect();
+        if !ids.is_empty() {
+            return ids;
+        }
+        return vec![seg_id];
+    }
+
+    let seed_len = seed.length();
+    if seed_len < 1e-4 || seed_len > 25.0 {
+        return vec![seg_id];
+    }
+    let kind = seed.kind;
+    let eps = 0.08_f64;
+    let min_turn_rad = 0.4_f64.to_radians();
+    let max_turn_rad = 34.0_f64.to_radians();
+
+    let neighbors_at = |pt: Vec2, exclude: usize| -> Vec<(usize, Vec2, Vec2)> {
+        let mut out = Vec::new();
+        for (i, s) in doc.segments.iter().enumerate() {
+            if i == exclude || s.kind != kind || s.group_id.is_some() {
+                continue;
+            }
+            if s.p1.dist(pt) <= eps {
+                out.push((i, s.p1, s.p2));
+            } else if s.p2.dist(pt) <= eps {
+                out.push((i, s.p2, s.p1));
+            }
+        }
+        out
+    };
+
+    let mut visited = std::collections::HashSet::new();
+    visited.insert(seed_idx);
+    let mut chain = vec![seed.id];
+    let mut expected_sign: Option<f64> = None;
+
+    let mut walk = |start_pt: Vec2, start_dir: Vec2, start_len: f64, sign_mult: f64| {
+        let mut cur_idx = seed_idx;
+        let mut cur_pt = start_pt;
+        let mut cur_dir = start_dir;
+        let mut cur_len = start_len;
+        loop {
+            let nbrs = neighbors_at(cur_pt, cur_idx);
+            if nbrs.len() != 1 {
+                break;
+            }
+            let (ni, np_start, np_end) = nbrs[0];
+            if visited.contains(&ni) {
+                break;
+            }
+            let next_vec = np_end - np_start;
+            let next_len = next_vec.len();
+            if next_len < 1e-4 || next_len > 25.0 {
+                break;
+            }
+            let ratio = next_len / cur_len.max(1e-6);
+            if !(0.35..=2.85).contains(&ratio) {
+                break;
+            }
+            let next_dir = next_vec * (1.0 / next_len);
+            let cross = cur_dir.cross(next_dir);
+            let dot = cur_dir.dot(next_dir).clamp(-1.0, 1.0);
+            let turn = cross.abs().atan2(dot);
+            if turn < min_turn_rad || turn > max_turn_rad {
+                break;
+            }
+            let signed_turn = cross.signum() * sign_mult;
+            if let Some(es) = expected_sign {
+                if signed_turn * es < 0.0 {
+                    break;
+                }
+            } else {
+                expected_sign = Some(signed_turn);
+            }
+            visited.insert(ni);
+            chain.push(doc.segments[ni].id);
+            cur_idx = ni;
+            cur_pt = np_end;
+            cur_dir = next_dir;
+            cur_len = next_len;
+        }
+    };
+
+    let d_fwd = (seed.p2 - seed.p1) * (1.0 / seed_len);
+    walk(seed.p2, d_fwd, seed_len, 1.0);
+    walk(seed.p1, d_fwd * -1.0, seed_len, -1.0);
+
+    if chain.len() >= 3 {
+        chain
+    } else {
+        vec![seg_id]
+    }
+}
+
 /// Adds a circle, rendered and exported as a true circle.
 pub fn add_circle(
     doc: &mut Document,
@@ -175,18 +352,16 @@ pub fn add_circle(
         return Err("El radio debe ser mayor o igual a 0,1 mm.".into());
     }
     let steps = circle_steps(radius, 128);
-    let group_id = Some(doc.alloc_id());
-    let mut ids = Vec::with_capacity(steps);
-    for i in 0..steps {
-        let a0 = (i as f64) * std::f64::consts::TAU / (steps as f64);
-        let a1 = ((i + 1) as f64) * std::f64::consts::TAU / (steps as f64);
-        let q0 = Vec2::new(center.x + radius * a0.cos(), center.y + radius * a0.sin());
-        let q1 = Vec2::new(center.x + radius * a1.cos(), center.y + radius * a1.sin());
-        if let Some(id) = doc.add_segment(q0, q1, kind, stroke_color, group_id) {
-            ids.push(id);
-        }
-    }
-    Ok(ids)
+    Ok(add_arc_vector(
+        doc,
+        center,
+        radius,
+        0.0,
+        std::f64::consts::TAU,
+        kind,
+        stroke_color,
+        steps,
+    ))
 }
 
 /// Computes the vertices of a triangle / regular polygon / star with `points >= 3` tips.

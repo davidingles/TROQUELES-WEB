@@ -825,6 +825,7 @@ pub struct CadApp {
     pub mirror_copies: usize,
     pub array_angle_deg: f64,
     pub array_use_angle: bool,
+    pub array_snap_90: bool,
     pub array_mode: bool,
     pub array_copies: usize,
     pub scale_factor: f64,
@@ -1131,6 +1132,7 @@ impl Default for CadApp {
             mirror_copies: 1,
             array_angle_deg: 45.0,
             array_use_angle: false,
+            array_snap_90: false,
             array_mode: false,
             array_copies: 0,
             scale_factor: 1.0,
@@ -1452,6 +1454,9 @@ impl CadApp {
             self.array_mode = false;
             self.array_copies = 0;
             self.array_use_angle = false;
+            self.array_snap_90 = false;
+        } else {
+            self.array_snap_90 = false;
         }
         if next == Tool::Circle {
             self.circle_use_radius = false;
@@ -3405,12 +3410,35 @@ impl CadApp {
         while deg <= -180.0 {
             deg += 360.0;
         }
-        if ctrl {
+        if self.array_snap_90 {
+            deg = (deg / 90.0).round() * 90.0;
+        } else if ctrl {
             deg = (deg / 5.0).round() * 5.0;
         } else if shift {
             deg = deg.round();
         }
         deg
+    }
+
+    fn nearest_vertex_any(&self, pt: Vec2) -> Option<Vec2> {
+        let mut best: Option<(f64, Vec2)> = None;
+        for s in &self.doc.segments {
+            for p in [s.p1, s.p2] {
+                let d = p.dist(pt);
+                if best.map_or(true, |(bd, _)| d < bd) {
+                    best = Some((d, p));
+                }
+            }
+        }
+        for bp in &self.doc.bezier_paths {
+            for n in &bp.nodes {
+                let d = n.anchor.dist(pt);
+                if best.map_or(true, |(bd, _)| d < bd) {
+                    best = Some((d, n.anchor));
+                }
+            }
+        }
+        best.map(|(_, p)| p)
     }
 
     // Both halves of a fast chord can arrive during the same frame. Use the
@@ -5052,16 +5080,16 @@ impl CadApp {
                 .map(|s| s.id)
                 .collect();
             self.update_selection(ids, ctrl);
-        } else if let Some(group) = seg.group_id.filter(|_| !ctrl) {
-            // Space works on the whole group. Ctrl still removes just the clicked stroke.
-            let ids: Vec<_> = self.doc.segments.iter()
-                .filter(|s| s.group_id == Some(group))
-                .map(|s| s.id)
-                .collect();
+        } else if !ctrl {
+            // Select whole group (including Bezier/arc groups) or smooth ungrouped arc chain as a single vector.
+            let ids = geometry::expand_segment_arc_or_group(&self.doc, id);
+            let group = seg.group_id;
             self.update_selection(ids, ctrl);
             // Ctrl+A also includes the Bézier path itself, in addition to its segments.
-            if self.deselect_mode && self.doc.bezier_paths.iter().any(|path| path.id == group) {
-                self.selected.remove(&group);
+            if let Some(group) = group {
+                if self.deselect_mode && self.doc.bezier_paths.iter().any(|path| path.id == group) {
+                    self.selected.remove(&group);
+                }
             }
         } else {
             self.update_selection([id], ctrl);
@@ -5087,7 +5115,19 @@ impl CadApp {
     }
 
     fn select_in_box(&mut self, min: Vec2, max: Vec2, ctrl: bool) {
-        let mut ids = self.spatial.segments_in_box(&self.doc, min, max);
+        let raw_seg_ids = self.spatial.segments_in_box(&self.doc, min, max);
+        let mut ids: Vec<u64> = Vec::with_capacity(raw_seg_ids.len());
+        let mut seen: HashSet<u64> = HashSet::new();
+        for sid in raw_seg_ids {
+            if seen.insert(sid) {
+                let expanded = geometry::expand_segment_arc_or_group(&self.doc, sid);
+                for eid in expanded {
+                    if seen.insert(eid) || eid == sid {
+                        ids.push(eid);
+                    }
+                }
+            }
+        }
         if self.tool != Tool::Transform {
             ids.extend(self.spatial.guides_in_box(&self.doc, min, max));
             let inside = |p: Vec2| p.x >= min.x && p.x <= max.x && p.y >= min.y && p.y <= max.y;
@@ -6307,6 +6347,7 @@ impl CadApp {
                             self.selected.clear();
                             self.array_copies = 0;
                             self.array_use_angle = false;
+                            self.array_snap_90 = false;
                             self.status = if copies == 0 {
                                 format!("Rotación aplicada: {:.1}° (sin copia).", deg)
                             } else {
@@ -6320,16 +6361,31 @@ impl CadApp {
                     }
                 } else {
                     if self.selected.is_empty() {
-                        if let Some((id, _)) = self.nearest_segment_or_guide(world_raw, f64::INFINITY, true) {
-                            self.selected.insert(id);
+                        if let Some((id, is_guide)) = self.nearest_segment_or_guide(world_raw, f64::INFINITY, true) {
+                            if is_guide {
+                                self.selected.insert(id);
+                            } else {
+                                for eid in geometry::expand_segment_arc_or_group(&self.doc, id) {
+                                    self.selected.insert(eid);
+                                }
+                            }
                         }
                     }
                     let ids: Vec<u64> = self.selected.iter().copied().collect();
                     if !self.array_mode {
                         self.array_copies = 0;
                     }
-                    self.draft = Some(Draft::ArrayCenter { center: world_snap, ids });
-                    self.status = "Centro de giro fijado (1º giro sin copia). Rueda: +copias · Ctrl: 5° · Shift: 1° · 2º clic para soltar.".into();
+                    let pivot = if self.array_snap_90 {
+                        self.nearest_vertex_any(world_raw).unwrap_or(world_snap)
+                    } else {
+                        world_snap
+                    };
+                    self.draft = Some(Draft::ArrayCenter { center: pivot, ids });
+                    self.status = if self.array_snap_90 {
+                        "Eje fijado en el vértice más cercano · Mueve el ratón para rotar en ángulos de 90° y haz clic para aplicar.".into()
+                    } else {
+                        "Centro de giro fijado (1º giro sin copia). Rueda: +copias · Ctrl: 5° · Shift: 1° · 2º clic para soltar.".into()
+                    };
                 }
             }
             Tool::Move => {
@@ -19792,10 +19848,37 @@ impl CadApp {
                             } else {
                                 &self.planar
                             };
-                            if let Some(fid) = graph.face_at_point(raw) {
+                            let hit_fid = graph.face_at_point(raw).or_else(|| {
+                                // If clicking right on a boundary line, pick the face with the closest polygon edge
+                                let mut best: Option<(f64, usize)> = None;
+                                for f in &graph.faces {
+                                    let n = f.polygon.len();
+                                    for i in 0..n {
+                                        let a = f.polygon[i];
+                                        let b = f.polygon[(i + 1) % n];
+                                        let ab = b.sub(a);
+                                        let l2 = ab.len_sq();
+                                        let t = if l2 > 1e-9 {
+                                            ((raw.x - a.x) * ab.x + (raw.y - a.y) * ab.y) / l2
+                                        } else {
+                                            0.0
+                                        }
+                                        .clamp(0.0, 1.0);
+                                        let proj = Vec2::new(a.x + ab.x * t, a.y + ab.y * t);
+                                        let d = raw.dist(proj);
+                                        if best.map_or(true, |(bd, _)| d < bd) {
+                                            best = Some((d, f.id));
+                                        }
+                                    }
+                                }
+                                best.filter(|(d, _)| *d <= 6.0 / self.cam.zoom.max(0.05).min(1.0) + 4.0)
+                                    .map(|(_, id)| id)
+                            });
+                            if let Some(fid) = hit_fid {
                                 if let Some(face) = graph.faces.iter().find(|f| f.id == fid) {
                                     let c = face.centroid;
                                     let lbl = face.label.clone();
+                                    self.parts.selected_click_pt = Some(raw);
                                     if let Some(pending) = self.parts.pending_kind.take() {
                                         self.parts.selected_face_centroids = vec![c];
                                         self.parts.selected_face_centroid = Some(c);
@@ -19818,6 +19901,7 @@ impl CadApp {
                                         if let Some(draft) = self.parts.draft_op.as_mut() {
                                             draft.target_face_centroid = self.parts.selected_face_centroid;
                                             draft.target_face_centroids = self.parts.selected_face_centroids.clone();
+                                            draft.target_click_pt = self.parts.selected_click_pt;
                                             self.align_strip_to_faces();
                                             self.apply_parts_rebuild();
                                         }
@@ -21499,6 +21583,7 @@ impl CadApp {
             kind,
             target_face_centroid: target_centroid,
             target_face_centroids: target_centroids,
+            target_click_pt: self.parts.selected_click_pt,
             params,
         };
 

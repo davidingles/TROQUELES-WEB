@@ -402,6 +402,7 @@ mod tests {
             kind,
             target_face_centroid: None,
             target_face_centroids: vec![],
+            target_click_pt: None,
             params: PartParams {
                 size: 2.,
                 ..Default::default()
@@ -486,6 +487,7 @@ mod tests {
                     kind: PartKind::Chamfer,
                     target_face_centroid: Some(targets[0].centroid),
                     target_face_centroids: targets.iter().rev().take(count).map(|f| f.centroid).collect(),
+                    target_click_pt: None,
                     params: PartParams { size, angle, ..Default::default() },
                 };
                 apply_single_part(&mut edited, None, &op).unwrap();
@@ -512,6 +514,7 @@ mod tests {
             kind: PartKind::DoubleFlaps,
             target_face_centroid: None,
             target_face_centroids: vec![],
+            target_click_pt: None,
             params: PartParams {
                 clearance: 2.0,
                 count: 0,
@@ -535,6 +538,7 @@ mod tests {
             kind: PartKind::DoubleFlaps,
             target_face_centroid: None,
             target_face_centroids: vec![],
+            target_click_pt: None,
             params: PartParams {
                 clearance: 2.0,
                 count: 3,
@@ -567,6 +571,7 @@ mod tests {
             kind: PartKind::Setbacks,
             target_face_centroid: None,
             target_face_centroids: vec![],
+            target_click_pt: None,
             params: PartParams {
                 size: 5.0,
                 clearance: 0.0,

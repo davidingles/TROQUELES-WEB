@@ -81,7 +81,9 @@ impl Carton {
         f.ear_root = f.ear_root.clamp(0.5, f.ear_height * 0.7);
         f.bevel = f.bevel.clamp(0., (f.ear_height - f.ear_root).min(d * 0.2));
         f.ear_gap = f.ear_gap.clamp(0., d * 0.25);
-        let max_thumb = (f.width * 0.44).min((self.height * 0.25).max(2.)).max(2.);
+        let max_thumb = (f.width * 0.44)
+            .min((f.setback - 1.).max(2.))
+            .max(2.);
         f.thumb_radius = f.thumb_radius.clamp(2., max_thumb);
         f
     }
@@ -128,20 +130,84 @@ impl FrontLock {
 }
 
 impl Panel<'_> {
+    /// Computes the `(y_clear, x_hueco)` collision-relief zone on an ear when `c.front_lock.enabled`.
+    /// Returns `Some((y_clear, x_hueco))` if `ear_h` would reach past `(L - f.width - f.clearance) / 2`
+    /// and collide with the folded macho/uñero in 3D.
+    pub(super) fn ear_lock_hueco(w: f64, ear_h: f64, c: &Carton) -> Option<(f64, f64)> {
+        if !c.front_lock.enabled {
+            return None;
+        }
+        let f = c.lock_profile();
+        let front_l = c.faces[if c.central { 0 } else { 2 }];
+        let y_clear = ((front_l - f.width - f.clearance) * 0.5).max(0.);
+        if ear_h <= y_clear + 0.5 {
+            return None;
+        }
+        let notch_depth = if f.thumb_notch {
+            (f.slot_depth + f.clearance + 6.).clamp(6., w * 0.45)
+        } else {
+            (f.slot_depth + f.clearance + 4.).clamp(4., w * 0.42)
+        };
+        let x_hueco = (w - notch_depth).max(2.);
+        Some((y_clear.max(1.5), x_hueco))
+    }
+
     pub(super) fn lock_ear(&mut self, i: usize, central: bool, c: &Carton) {
         let f = c.lock_profile();
         let w = self.width;
         let x = w - f.ear_gap;
         let y = f.ear_root + f.bevel;
         let tip = x - f.bevel - (f.ear_height - y) * 15_f64.to_radians().tan();
-        let mut path = vec![
-            (0., f.ear_height),
-            (tip, f.ear_height),
-            (x - f.bevel, y),
-            (x, f.ear_root),
-            (x, 0.),
-            (w, 0.),
-        ];
+        let mut path = if let Some((y_clear, x_hueco)) =
+            Self::ear_lock_hueco(w, f.ear_height, c)
+        {
+            if y_clear <= y {
+                let x_top = tip.min(x_hueco);
+                let y_step = y_clear.max(f.ear_root + 0.5);
+                vec![
+                    (0., f.ear_height),
+                    (x_top, f.ear_height),
+                    (x_top, y_step),
+                    (x.min(x_hueco.max(x - f.bevel)), y_step),
+                    (x, f.ear_root.min(y_step)),
+                    (x, 0.),
+                    (w, 0.),
+                ]
+            } else {
+                let t = ((y_clear - y) / (f.ear_height - y).max(1e-6)).clamp(0., 1.);
+                let x_at_clear = (x - f.bevel) + (tip - (x - f.bevel)) * t;
+                if x_at_clear > x_hueco + 0.2 {
+                    vec![
+                        (0., f.ear_height),
+                        (tip.min(x_hueco), f.ear_height),
+                        (x_hueco, y_clear),
+                        (x_at_clear, y_clear),
+                        (x - f.bevel, y),
+                        (x, f.ear_root),
+                        (x, 0.),
+                        (w, 0.),
+                    ]
+                } else {
+                    vec![
+                        (0., f.ear_height),
+                        (tip, f.ear_height),
+                        (x - f.bevel, y),
+                        (x, f.ear_root),
+                        (x, 0.),
+                        (w, 0.),
+                    ]
+                }
+            }
+        } else {
+            vec![
+                (0., f.ear_height),
+                (tip, f.ear_height),
+                (x - f.bevel, y),
+                (x, f.ear_root),
+                (x, 0.),
+                (w, 0.),
+            ]
+        };
         if !central && i == 3 {
             path.insert(0, (0., 0.));
         }
@@ -170,31 +236,27 @@ impl Panel<'_> {
             }
             self.cut(&[(edge, offset), (edge, offset - f.setback)]);
         }
-        let y_fold = offset - f.setback;
+        self.fold(a, offset - f.setback, b, offset - f.setback);
+        self.fold(a, offset, b, offset);
         if f.thumb_notch {
             let cx = (a + b) * 0.5;
-            let nr = f.thumb_radius.min((b - a) * 0.44).max(1.5);
-            if cx - nr - a > 0.2 {
-                self.fold(a, y_fold, cx - nr, y_fold);
-            }
-            if b - (cx + nr) > 0.2 {
-                self.fold(cx + nr, y_fold, b, y_fold);
-            }
+            let nr = f
+                .thumb_radius
+                .min((b - a) * 0.44)
+                .min((f.setback - 0.8).max(1.5))
+                .max(1.5);
             let mut notch = Vec::new();
             Self::push_arc(
                 &mut notch,
                 cx,
-                y_fold,
+                offset,
                 nr,
                 std::f64::consts::PI,
                 std::f64::consts::TAU,
-                12,
+                16,
             );
-            self.curved_cut(&notch, &[(cx, y_fold, nr)]);
-        } else {
-            self.fold(a, y_fold, b, y_fold);
+            self.curved_cut(&notch, &[(cx, offset, nr)]);
         }
-        self.fold(a, offset, b, offset);
         self.tongue(a, b, offset, f.reach, true, f.radius, 0.);
     }
 
@@ -234,6 +296,12 @@ pub(super) enum SliderThumb {
     SlotRadius,
     TongueInset,
     ThumbNotchRadius,
+    TongueLength,
+    TongueRadius,
+    LatchX,
+    LatchY,
+    LatchOffset,
+    LatchRadius,
 }
 
 pub(super) fn draw_slider_thumb(p: &egui::Painter, r: Rect, thumb: SliderThumb) {
@@ -381,15 +449,19 @@ pub(super) fn draw_slider_thumb(p: &egui::Painter, r: Rect, thumb: SliderThumb) 
             p.circle_stroke(pos2(b - 4., y0 + 6.), 4., (1.8_f32, accent));
         }
         SliderThumb::LockClearance => {
-            let a = xm - 11.;
-            let b = xm + 11.;
-            p.line_segment([pos2(x0, ym + 3.), pos2(a, ym + 3.)], fold);
-            p.line_segment([pos2(b, ym + 3.), pos2(x1, ym + 3.)], fold);
-            p.line_segment([pos2(a, ym + 3.), pos2(a, y0 + 4.)], cut);
-            p.line_segment([pos2(a, y0 + 4.), pos2(b, y0 + 4.)], cut);
-            p.line_segment([pos2(b, y0 + 4.), pos2(b, ym + 3.)], cut);
-            p.line_segment([pos2(a, ym - 2.), pos2(a + 4., ym - 2.)], mark);
-            p.line_segment([pos2(b - 4., ym - 2.), pos2(b, ym - 2.)], mark);
+            // Shows clearance on BOTH macho (top) and hembra (bottom) controlled by the same slider
+            let a = xm - 10.;
+            let b = xm + 10.;
+            p.line_segment([pos2(x0, ym - 1.), pos2(a, ym - 1.)], fold);
+            p.line_segment([pos2(b, ym - 1.), pos2(x1, ym - 1.)], fold);
+            p.line_segment([pos2(a, ym - 1.), pos2(a, y0 + 2.)], cut);
+            p.line_segment([pos2(a, y0 + 2.), pos2(b, y0 + 2.)], cut);
+            p.line_segment([pos2(b, y0 + 2.), pos2(b, ym - 1.)], cut);
+            p.line_segment([pos2(a, y0 + 6.), pos2(a + 4., y0 + 6.)], mark);
+            p.line_segment([pos2(b - 4., y0 + 6.), pos2(b, y0 + 6.)], mark);
+            p.line_segment([pos2(a + 3., y1 - 2.), pos2(b - 3., y1 - 2.)], cut);
+            p.line_segment([pos2(a + 3., y1 - 2.), pos2(a + 3., ym + 3.)], mark);
+            p.line_segment([pos2(b - 3., y1 - 2.), pos2(b - 3., ym + 3.)], mark);
         }
         SliderThumb::SlotDepth => {
             let a = xm - 10.;
@@ -421,10 +493,9 @@ pub(super) fn draw_slider_thumb(p: &egui::Painter, r: Rect, thumb: SliderThumb) 
             let a = xm - 10.;
             let b = xm + 10.;
             let fy = y0 + h * 0.42;
-            p.line_segment([pos2(a, y0 + 2.), pos2(a, fy)], cut);
-            p.line_segment([pos2(b, y0 + 2.), pos2(b, fy)], cut);
-            p.line_segment([pos2(a, fy), pos2(xm - 6., fy)], fold);
-            p.line_segment([pos2(xm + 6., fy), pos2(b, fy)], fold);
+            p.line_segment([pos2(a, y0 + 2.), pos2(a, y1 - 2.)], cut);
+            p.line_segment([pos2(b, y0 + 2.), pos2(b, y1 - 2.)], cut);
+            p.line_segment([pos2(a, fy), pos2(b, fy)], fold);
             let pts: Vec<egui::Pos2> = (0..=10)
                 .map(|k| {
                     let t = std::f32::consts::PI * (k as f32 / 10.);
@@ -432,6 +503,48 @@ pub(super) fn draw_slider_thumb(p: &egui::Painter, r: Rect, thumb: SliderThumb) 
                 })
                 .collect();
             p.add(egui::Shape::line(pts, mark));
+        }
+        SliderThumb::TongueLength => {
+            p.line_segment([pos2(x0 + 3., y1 - 3.), pos2(x1 - 3., y1 - 3.)], fold);
+            p.line_segment([pos2(x0 + 3., y1 - 3.), pos2(x0 + 3., y0 + 3.)], cut);
+            p.line_segment([pos2(x0 + 3., y0 + 3.), pos2(x1 - 3., y0 + 3.)], cut);
+            p.line_segment([pos2(x1 - 3., y0 + 3.), pos2(x1 - 3., y1 - 3.)], cut);
+            p.line_segment([pos2(xm, y0 + 3.), pos2(xm, y1 - 3.)], mark);
+        }
+        SliderThumb::TongueRadius => {
+            p.line_segment([pos2(x0 + 3., y1 - 3.), pos2(x1 - 3., y1 - 3.)], fold);
+            p.line_segment([pos2(x0 + 3., y1 - 3.), pos2(x0 + 3., y0 + 8.)], cut);
+            p.line_segment([pos2(x1 - 3., y1 - 3.), pos2(x1 - 3., y0 + 8.)], cut);
+            p.line_segment([pos2(x0 + 8., y0 + 3.), pos2(x1 - 8., y0 + 3.)], cut);
+            p.circle_stroke(pos2(x0 + 7., y0 + 7.), 4., (1.8_f32, accent));
+            p.circle_stroke(pos2(x1 - 7., y0 + 7.), 4., (1.8_f32, accent));
+        }
+        SliderThumb::LatchX => {
+            p.line_segment([pos2(x0 + 2., ym), pos2(x0 + 11., ym)], mark);
+            p.line_segment([pos2(x0 + 11., ym), pos2(x0 + 11., y1 - 2.)], cut);
+            p.line_segment([pos2(x0 + 11., ym), pos2(x1 - 11., ym)], fold);
+            p.line_segment([pos2(x1 - 11., ym), pos2(x1 - 2., ym)], mark);
+            p.line_segment([pos2(x1 - 11., ym), pos2(x1 - 11., y1 - 2.)], cut);
+        }
+        SliderThumb::LatchY => {
+            p.line_segment([pos2(x0 + 2., ym), pos2(x0 + 11., ym)], cut);
+            p.line_segment([pos2(x0 + 11., ym), pos2(x0 + 11., y1 - 2.)], mark);
+            p.line_segment([pos2(x0 + 11., ym), pos2(x1 - 11., ym)], fold);
+            p.line_segment([pos2(x1 - 11., ym), pos2(x1 - 2., ym)], cut);
+            p.line_segment([pos2(x1 - 11., ym), pos2(x1 - 11., y1 - 2.)], mark);
+        }
+        SliderThumb::LatchOffset => {
+            p.line_segment([pos2(x0 + 2., ym - 4.), pos2(x0 + 11., ym - 4.)], cut);
+            p.line_segment([pos2(x0 + 11., ym - 4.), pos2(x0 + 11., ym + 3.)], mark);
+            p.line_segment([pos2(x0 + 11., ym + 3.), pos2(x1 - 11., ym + 3.)], fold);
+            p.line_segment([pos2(x1 - 11., ym - 4.), pos2(x1 - 2., ym - 4.)], cut);
+            p.line_segment([pos2(x1 - 11., ym - 4.), pos2(x1 - 11., ym + 3.)], mark);
+        }
+        SliderThumb::LatchRadius => {
+            p.line_segment([pos2(x0 + 2., ym), pos2(x0 + 10., ym)], cut);
+            p.line_segment([pos2(x0 + 14., ym + 4.), pos2(x0 + 14., y1 - 2.)], cut);
+            p.line_segment([pos2(x0 + 14., ym), pos2(x1 - 4., ym)], fold);
+            p.circle_stroke(pos2(x0 + 10., ym + 4.), 4., (1.8_f32, accent));
         }
     }
 }
@@ -452,7 +565,30 @@ pub(super) struct RetranqueoPreset {
     pub top_drop: f64,
     pub front_offset: f64,
     pub front_lock: FrontLock,
+    #[serde(default = "default_tongue")]
+    pub tongue: f64,
+    #[serde(default = "default_true")]
+    pub round: bool,
+    #[serde(default = "default_tongue_radius")]
+    pub tongue_radius: f64,
+    #[serde(default)]
+    pub latch: bool,
+    #[serde(default = "default_latch_x")]
+    pub latch_x: f64,
+    #[serde(default = "default_latch_y")]
+    pub latch_y: f64,
+    #[serde(default)]
+    pub latch_offset: f64,
+    #[serde(default = "default_latch_r")]
+    pub latch_radius: f64,
 }
+
+fn default_tongue() -> f64 { 18. }
+fn default_true() -> bool { true }
+fn default_tongue_radius() -> f64 { 12. }
+fn default_latch_x() -> f64 { 9. }
+fn default_latch_y() -> f64 { 2. }
+fn default_latch_r() -> f64 { 1. }
 
 impl Default for RetranqueoPreset {
     fn default() -> Self {
@@ -475,6 +611,14 @@ impl RetranqueoPreset {
             top_drop: c.top_drop,
             front_offset: c.front_offset,
             front_lock: c.front_lock,
+            tongue: c.tongue,
+            round: c.round,
+            tongue_radius: c.tongue_radius,
+            latch: c.latch,
+            latch_x: c.latch_x,
+            latch_y: c.latch_y,
+            latch_offset: c.latch_offset,
+            latch_radius: c.latch_radius,
         }
     }
 
@@ -490,6 +634,14 @@ impl RetranqueoPreset {
         c.top_drop = self.top_drop;
         c.front_offset = self.front_offset;
         c.front_lock = self.front_lock;
+        c.tongue = self.tongue;
+        c.round = self.round;
+        c.tongue_radius = self.tongue_radius;
+        c.latch = self.latch;
+        c.latch_x = self.latch_x;
+        c.latch_y = self.latch_y;
+        c.latch_offset = self.latch_offset;
+        c.latch_radius = self.latch_radius;
     }
 
     pub(super) fn matches(&self, c: &Carton, check_glue: bool) -> bool {
@@ -742,6 +894,22 @@ pub(super) fn controls(
                 c.front_lock.thumb_notch = true;
             }
             ui.separator();
+            if ui.selectable_label(!c.latch, "Lengüeta simple").clicked() {
+                c.latch = false;
+            }
+            if ui
+                .selectable_label(c.latch, "Pestillo seguridad")
+                .clicked()
+            {
+                c.latch = true;
+            }
+            if ui
+                .selectable_label(c.round, if c.round { "Esquinas: Radio" } else { "Esquinas: Rectas" })
+                .clicked()
+            {
+                c.round = !c.round;
+            }
+            ui.separator();
         }
 
         // Presets bar (built-ins + user-saved presets + add button)
@@ -978,6 +1146,86 @@ pub(super) fn controls(
                             }
                         }
 
+                        // 2b. Lengüeta & pestillo lateral sliders (unified from Lengüeta tab)
+                        if has_ears {
+                            let lid_w = if c.central { c.faces[2] } else { c.faces[0] };
+                            let lid_d = c.faces[1].min(c.faces[3]);
+                            let max_r = c.tongue.min(lid_w * 0.49).max(0.5);
+                            let max_lx = (lid_w * 0.35).max(1.);
+                            let max_ly = (lid_d * 0.35).max(1.);
+                            let max_off = (c.tongue * 0.5).max(0.5);
+                            let max_lr = (c.latch_x - 0.1).min(c.latch_y).max(0.);
+                            c.tongue_radius = c.tongue_radius.clamp(0.5, max_r);
+                            c.latch_x = c.latch_x.clamp(0.5, max_lx);
+                            c.latch_y = c.latch_y.clamp(0., max_ly);
+                            c.latch_offset = c.latch_offset.clamp(0., max_off);
+                            c.latch_radius = c.latch_radius.clamp(0., max_lr.max(0.5));
+
+                            thumb_cell!(
+                                ui,
+                                fields.mm_thumb(ui, "Lengüeta", SliderThumb::TongueLength, &mut c.tongue, 2., 150.)
+                            );
+                            if c.round {
+                                thumb_cell!(
+                                    ui,
+                                    fields.mm_thumb(
+                                        ui,
+                                        "Radio leng.",
+                                        SliderThumb::TongueRadius,
+                                        &mut c.tongue_radius,
+                                        0.5,
+                                        max_r,
+                                    )
+                                );
+                            }
+                            if c.top == End::Tuck && c.latch {
+                                thumb_cell!(
+                                    ui,
+                                    fields.mm_thumb(
+                                        ui,
+                                        "Retr. horiz.",
+                                        SliderThumb::LatchX,
+                                        &mut c.latch_x,
+                                        0.5,
+                                        max_lx,
+                                    )
+                                );
+                                thumb_cell!(
+                                    ui,
+                                    fields.mm_thumb(
+                                        ui,
+                                        "Long. corte",
+                                        SliderThumb::LatchY,
+                                        &mut c.latch_y,
+                                        0.,
+                                        max_ly,
+                                    )
+                                );
+                                thumb_cell!(
+                                    ui,
+                                    fields.mm_thumb(
+                                        ui,
+                                        "Desfase pest.",
+                                        SliderThumb::LatchOffset,
+                                        &mut c.latch_offset,
+                                        0.,
+                                        max_off,
+                                    )
+                                );
+                                thumb_cell!(
+                                    ui,
+                                    fields.mm_thumb(
+                                        ui,
+                                        "Radio pest.",
+                                        SliderThumb::LatchRadius,
+                                        &mut c.latch_radius,
+                                        0.,
+                                        (c.latch_x - 0.1).min(c.latch_y).max(0.5),
+                                    )
+                                );
+                            }
+                        }
+
                         // 3. Pestillo / Hembra / Uñero sliders (when pestillo is enabled)
                         if c.top == End::Tuck && c.front_lock.enabled {
                             let f = &mut c.front_lock;
@@ -1072,7 +1320,9 @@ pub(super) fn controls(
                                 );
                             }
                             if f.thumb_notch {
-                                let max_nr = (f.width * 0.44).min((c.height * 0.25).max(2.)).max(2.);
+                                let max_nr = (f.width * 0.44)
+                                    .min((f.setback - 1.).max(2.))
+                                    .max(2.);
                                 thumb_cell!(
                                     ui,
                                     fields.mm_thumb(
@@ -1097,7 +1347,7 @@ pub(super) fn controls(
                     );
                 }
                 ui.strong(format!(
-                    "Macho {:.2} mm   +   holgura {:.2} mm   =   hembra {:.2} mm{}",
+                    "Macho {:.2} mm   +   holgura {:.2} mm (macho y hembra)   =   hembra {:.2} mm{}",
                     applied.width,
                     applied.clearance,
                     applied.slot_width(),
@@ -1365,16 +1615,16 @@ mod tests {
         c.front_lock.thumb_radius = 9.;
         let doc_notch = c.document();
 
-        // Lower fold of the macho sits at y = 338 - 1.5 - 20 = 316.5; the uñero must dip below 316.5 by ~9 mm
+        // Upper fold of the macho sits at y = 338 - 1.5 = 336.5; the uñero must dip below 336.5 by ~9 mm
         let cx = 118. + 118. + 59.;
-        let y_fold = 316.5;
+        let y_fold = 336.5;
         let has_bottom_of_notch = doc_notch.segments.iter().any(|s| {
             s.kind == Cut
                 && ((s.p1.x - cx).abs() < 1.5 && (s.p1.y - (y_fold - 9.)).abs() < 0.5)
         });
         assert!(
             has_bottom_of_notch,
-            "Con pestillo y uñero must cut semicircular notch below y={y_fold}"
+            "Con pestillo y uñero must cut semicircular notch below upper fold y={y_fold}"
         );
 
         // Disabling the lock ("Sin pestillo") must remove the macho and hembra completely
@@ -1420,5 +1670,52 @@ mod tests {
         assert!(reloaded.user[0].matches(&target, true));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ear_hueco_clears_macho_when_short_length_and_arc_selects_whole() {
+        // Short carton where ear_height (42 mm) > (L - width - clearance)/2 = (80 - 25 - 1.5)/2 = 26.75 mm
+        let mut c = Carton {
+            faces: [80., 60., 80., 60.],
+            height: 150.,
+            ..Default::default()
+        };
+        c.luma_preset();
+        c.front_lock.thumb_notch = true;
+        c.front_lock.ear_height = 42.;
+        assert!(
+            Panel::ear_lock_hueco(60., 42., &c).is_some(),
+            "Short carton must cut an ear hueco so folded ears don't collide with macho"
+        );
+
+        let doc = c.document();
+        // Every uñero arc segment must expand to the entire arc vector
+        let arc_seg = doc
+            .segments
+            .iter()
+            .find(|s| s.group_id.is_some())
+            .expect("macho uñero/curves must have group_id");
+        let expanded = crate::geometry::expand_segment_arc_or_group(&doc, arc_seg.id);
+        assert!(expanded.len() >= 2, "arc must select as a single grouped vector");
+
+        // Legacy ungrouped tessellated arc must ALSO expand to the full arc
+        let mut legacy = Document::new();
+        let mut prev = Vec2::new(10.0, 0.0);
+        let mut first_id = 0;
+        for i in 1..=16 {
+            let a = std::f64::consts::PI * (i as f64 / 16.0);
+            let next = Vec2::new(10.0 * a.cos(), 10.0 * a.sin());
+            let id = legacy.add_segment(prev, next, Cut, None, None).unwrap();
+            if i == 1 {
+                first_id = id;
+            }
+            prev = next;
+        }
+        let legacy_expanded = crate::geometry::expand_segment_arc_or_group(&legacy, first_id);
+        assert_eq!(
+            legacy_expanded.len(),
+            16,
+            "legacy ungrouped semicircle must expand to all 16 segments"
+        );
     }
 }

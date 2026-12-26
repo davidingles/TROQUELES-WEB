@@ -371,7 +371,42 @@ impl Panel<'_> {
             ],
             _ => &[(0.74, 1.), (0.74, 0.48), (0.96, 0.48)],
         };
-        path.extend(profile.iter().map(|(x, y)| (x * w, y * h)));
+        let raw_pts: Vec<(f64, f64)> = profile.iter().map(|(x, y)| (x * w, y * h)).collect();
+        if self.sign > 0. {
+            if let Some((y_clear, x_hueco)) = Self::ear_lock_hueco(w, h, c) {
+                let mut prev = (gap, h);
+                let mut stepped = false;
+                for &(px, py) in &raw_pts {
+                    if py > y_clear {
+                        path.push((px.min(x_hueco), py));
+                    } else {
+                        if !stepped && prev.1 > y_clear {
+                            stepped = true;
+                            let t = ((y_clear - py) / (prev.1 - py).max(1e-6)).clamp(0., 1.);
+                            let x_at = px + (prev.0 - px) * t;
+                            if x_at > x_hueco + 0.2 {
+                                path.push((x_hueco, y_clear));
+                                path.push((x_at, y_clear));
+                            }
+                        }
+                        path.push((px, py));
+                    }
+                    prev = (px, py);
+                }
+                if !stepped && prev.1 > y_clear {
+                    let t = (y_clear / prev.1.max(1e-6)).clamp(0., 1.);
+                    let x_at = w + (prev.0 - w) * t;
+                    if x_at > x_hueco + 0.2 {
+                        path.push((x_hueco, y_clear));
+                        path.push((x_at, y_clear));
+                    }
+                }
+            } else {
+                path.extend(raw_pts);
+            }
+        } else {
+            path.extend(raw_pts);
+        }
         path.push((w, 0.));
         if mirror {
             for p in &mut path {
@@ -1464,7 +1499,6 @@ enum Step {
     Caras,
     Tapa,
     Posicion,
-    Lengueta,
     Retranqueos,
     Fondo,
     FondoPosicion,
@@ -1472,12 +1506,11 @@ enum Step {
     FondoRetranqueo,
 }
 
-const STEPS: [(Step, &str); 10] = [
+const STEPS: [(Step, &str); 9] = [
     (Step::Medidas, "Medidas"),
     (Step::Caras, "Caras"),
     (Step::Tapa, "Tapa"),
     (Step::Posicion, "Posición"),
-    (Step::Lengueta, "Lengüeta"),
     (Step::Retranqueos, "Retranqueos"),
     (Step::Fondo, "Fondo"),
     (Step::FondoPosicion, "Posición fondo"),
@@ -1570,7 +1603,6 @@ impl Wizard {
     fn preview_focus(&self) -> PreviewFocus {
         match self.step {
             Step::Retranqueos => PreviewFocus::TopSetback,
-            Step::Lengueta => PreviewFocus::Tongue,
             Step::FondoRetranqueo => PreviewFocus::BottomSetback,
             _ => PreviewFocus::Full,
         }
@@ -1696,105 +1728,6 @@ impl Wizard {
                 let show_glue = self.editing.is_none();
                 lock::controls(ui, &mut self.fields, c, &mut self.presets, show_glue, width);
             }
-            Step::Lengueta => {
-                let lid_w = if c.central { c.faces[2] } else { c.faces[0] };
-                let lid_d = c.faces[1].min(c.faces[3]);
-                let max_r = c.tongue.min(lid_w * 0.49).max(0.5);
-                let max_lx = (lid_w * 0.35).max(1.);
-                let max_ly = (lid_d * 0.35).max(1.);
-                let max_off = (c.tongue * 0.5).max(0.5);
-                let max_lr = (c.latch_x - 0.1).min(c.latch_y).max(0.);
-                c.tongue_radius = c.tongue_radius.clamp(0.5, max_r);
-                c.latch_x = c.latch_x.clamp(0.5, max_lx);
-                c.latch_y = c.latch_y.clamp(0., max_ly);
-                c.latch_offset = c.latch_offset.clamp(0., max_off);
-                c.latch_radius = c.latch_radius.clamp(0., max_lr.max(0.5));
-
-                if c.top == End::Tuck {
-                    ui.strong("Tipo de cierre de la lengüeta");
-                    ui.horizontal(|ui| {
-                        if latch_card(
-                            ui,
-                            half_w,
-                            "Lengüeta simple",
-                            "Hendido continuo sin cortes laterales",
-                            false,
-                            !c.latch,
-                        ) {
-                            c.latch = false;
-                        }
-                        if latch_card(
-                            ui,
-                            half_w,
-                            "Pestillo de seguridad",
-                            "Cortes laterales en L para bloquear el cierre",
-                            true,
-                            c.latch,
-                        ) {
-                            c.latch = true;
-                        }
-                    });
-                } else {
-                    ui.strong("Lengüeta de cierre");
-                }
-
-                ui.horizontal_wrapped(|ui| {
-                    self.fields.mm(ui, "Lengüeta (mm)", &mut c.tongue, 2., 150.);
-                    ui.vertical(|ui| {
-                        ui.label(egui::RichText::new("Esquinas").size(13.).strong());
-                        ui.horizontal(|ui| {
-                            let pill = |ui: &mut Ui, label: &str, active: bool| -> bool {
-                                let fill = if active {
-                                    Color32::from_rgb(12, 110, 142)
-                                } else {
-                                    BG
-                                };
-                                let stroke = if active {
-                                    (1.5, GREEN)
-                                } else {
-                                    (1., Color32::from_rgb(63, 82, 103))
-                                };
-                                ui.add(
-                                    egui::Button::new(
-                                        egui::RichText::new(label)
-                                            .size(13.)
-                                            .color(if active { Color32::WHITE } else { Color32::from_gray(195) }),
-                                    )
-                                    .fill(fill)
-                                    .stroke(stroke)
-                                    .min_size(vec2(72., 38.)),
-                                )
-                                .clicked()
-                            };
-                            if pill(ui, "Rectas", !c.round) {
-                                c.round = false;
-                            }
-                            if pill(ui, "Con radio", c.round) {
-                                c.round = true;
-                            }
-                        });
-                    });
-                    if c.round {
-                        self.fields
-                            .mm(ui, "Radio (mm)", &mut c.tongue_radius, 0.5, max_r);
-                    }
-                    if c.top == End::Tuck && c.latch {
-                        self.fields
-                            .mm(ui, "Retranqueo horiz.", &mut c.latch_x, 0.5, max_lx);
-                        self.fields
-                            .mm(ui, "Longitud corte", &mut c.latch_y, 0., max_ly);
-                        self.fields
-                            .mm(ui, "Retranqueo", &mut c.latch_offset, 0., max_off);
-                        self.fields.mm(
-                            ui,
-                            "Radio pestillo",
-                            &mut c.latch_radius,
-                            0.,
-                            (c.latch_x - 0.1).min(c.latch_y).max(0.5),
-                        );
-                    }
-                });
-            }
             Step::FondoPosicion => {
                 ui.strong("Posición de la solapa inferior");
                 ui.horizontal(|ui| {
@@ -1865,9 +1798,6 @@ impl Wizard {
         }
         match step {
             Step::Posicion => self.carton.top == End::Tuck,
-            Step::Lengueta => {
-                self.carton.top == End::Tuck || self.carton.base == End::Tuck
-            }
             Step::Retranqueos => {
                 self.editing.is_none()
                     || self.carton.top == End::Tuck
@@ -2293,7 +2223,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut wizard=Wizard::default();
         wizard.start();
-        wizard.step=Step::Lengueta;
+        wizard.step=Step::Retranqueos;
         wizard.carton.latch=true;
         let run=|wizard:&mut Wizard,events| {
             let mut raw=egui::RawInput{
@@ -2305,7 +2235,13 @@ mod tests {
             assert_eq!(ctx.input(|i|i.smooth_scroll_delta.y),0.);
         };
         for _ in 0..3 {run(&mut wizard,vec![]);}
-        let id=wizard.fields.ids[1];
+        let id = wizard
+            .fields
+            .ids
+            .iter()
+            .copied()
+            .find(|id| wizard.fields.text.get(id).map(String::as_str) == Some("12.00"))
+            .expect("Radio leng. input must exist in Retranqueos");
         let input=ctx.read_response(id).unwrap().rect;
         let turn=|p,delta| vec![Event::PointerMoved(p),Event::MouseWheel{
             unit:MouseWheelUnit::Line,delta:vec2(0.,delta),modifiers:Modifiers::NONE}];
@@ -2318,7 +2254,7 @@ mod tests {
         assert_eq!(wizard.carton.tongue_radius,12.);
         let click=|pos,pressed| Event::PointerButton{pos,button:PointerButton::Primary,pressed,modifiers:Modifiers::NONE};
         run(&mut wizard,vec![Event::PointerMoved(rail),click(rail,true)]);
-        let left=rail-vec2(48.,0.);
+        let left=rail-vec2(96.,0.);
         run(&mut wizard,vec![Event::PointerMoved(left)]);
         run(&mut wizard,vec![click(left,false)]);
         assert!(wizard.carton.tongue_radius<5.);
@@ -2536,7 +2472,7 @@ mod tests {
             graph.faces[graph.face_at_point(Vec2::new(x, 80.)).unwrap()].centroid
         }).collect();
         let op = AppliedPartOp {
-            kind: PartKind::TearStrip, target_face_centroid: None, target_face_centroids: centers,
+            kind: PartKind::TearStrip, target_face_centroid: None, target_face_centroids: centers, target_click_pt: None,
             params: PartParams { length: 10., clearance: 4., width: 11., depth: 4., ..Default::default() },
         };
         apply_single_part(&mut doc, None, &op).unwrap();
