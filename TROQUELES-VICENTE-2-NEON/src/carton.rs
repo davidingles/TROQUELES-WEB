@@ -739,6 +739,7 @@ enum PreviewFocus {
     BottomSetback,
     Tongue,
     Ear,
+    Lock,
 }
 
 fn paint_profile(painter: &egui::Painter, doc: &Document, screen: impl Fn(Vec2) -> egui::Pos2, width: f32) {
@@ -759,7 +760,7 @@ fn preview_focused(ui: &Ui, rect: Rect, c: Carton, dimensions: bool, focus: Prev
     let xy = |p: Vec2| pos2(p.x as f32, -p.y as f32);
     let area = rect.shrink2(if dimensions && focus == PreviewFocus::Full {
         vec2(80., 32.)
-    } else if focus != PreviewFocus::Full {
+    } else if dimensions && focus != PreviewFocus::Full {
         vec2(24., 28.)
     } else {
         vec2(6., 5.)
@@ -776,10 +777,17 @@ fn preview_focused(ui: &Ui, rect: Rect, c: Carton, dimensions: bool, focus: Prev
             }
         }
         PreviewFocus::Glue => {
-            let x_min = -c.glue - 6.;
-            let x_max = (c.faces[0] * 0.45).clamp(c.glue * 1.5, 65.);
-            bounds.extend_with(xy(Vec2::new(x_min, -8.)));
-            bounds.extend_with(xy(Vec2::new(x_max, c.height + 8.)));
+            if dimensions {
+                let x_min = -c.glue - 6.;
+                let x_max = (c.faces[0] * 0.45).clamp(c.glue * 1.5, 65.);
+                bounds.extend_with(xy(Vec2::new(x_min, -8.)));
+                bounds.extend_with(xy(Vec2::new(x_max, c.height + 8.)));
+            } else {
+                let x_min = -c.glue - 3.;
+                let x_max = (c.glue * 1.6).max(14.);
+                bounds.extend_with(xy(Vec2::new(x_min, -3.)));
+                bounds.extend_with(xy(Vec2::new(x_max, c.height + 3.)));
+            }
             badge = Some(format!(
                 "Zoom · Pestaña de pegado: {:.1} mm   ·   Sep. sup.: {:.1}   ·   Sep. inf.: {:.1}   ·   Chaflán: {:.1} mm",
                 c.glue, c.inset, c.inset_bottom, c.bevel
@@ -879,13 +887,15 @@ fn preview_focused(ui: &Ui, rect: Rect, c: Carton, dimensions: bool, focus: Prev
             let is_top = c.top == End::Tuck;
             let x0 = c.faces[0];
             let x1 = c.faces[0] + c.faces[1];
+            let pad_x = if dimensions { 10. } else { 5. };
+            let pad_y = if dimensions { 14. } else { 7. };
             for seg in &doc.segments {
                 for p in [seg.p1, seg.p2] {
-                    let in_x = p.x >= x0 - 10. && p.x <= x1 + 10.;
+                    let in_x = p.x >= x0 - pad_x && p.x <= x1 + pad_x;
                     let in_y = if is_top {
-                        p.y >= c.height - 14.
+                        p.y >= c.height - pad_y
                     } else {
-                        p.y <= 14.
+                        p.y <= pad_y
                     };
                     if in_x && in_y {
                         bounds.extend_with(xy(p));
@@ -893,9 +903,23 @@ fn preview_focused(ui: &Ui, rect: Rect, c: Carton, dimensions: bool, focus: Prev
                 }
             }
             if bounds.is_positive() {
-                bounds = bounds.expand(8.);
+                bounds = bounds.expand(if dimensions { 8. } else { 2.5 });
             }
             badge = Some(format!("Zoom · Perfil de orejas (Estilo {})", c.ear + 1));
+        }
+        PreviewFocus::Lock => {
+            let f = c.lock_profile();
+            let cx = if c.central {
+                c.faces[0] * 0.5
+            } else {
+                c.faces[0] + c.faces[1] + c.faces[2] * 0.5
+            };
+            let half_w = (f.width * 1.35).max(26.);
+            let y_min = c.height - f.setback - 5.;
+            let y_max = c.height + f.reach + 4.;
+            bounds.extend_with(xy(Vec2::new(cx - half_w, y_min)));
+            bounds.extend_with(xy(Vec2::new(cx + half_w, y_max)));
+            badge = Some("Zoom · Pestillo frontal".into());
         }
     }
 
@@ -909,18 +933,16 @@ fn preview_focused(ui: &Ui, rect: Rect, c: Carton, dimensions: bool, focus: Prev
     let scale = (area.width() / bounds.width().max(1e-3))
         .min(area.height() / bounds.height().max(1e-3));
     let screen = |p| area.center() + (xy(p) - bounds.center()) * scale;
-    let painter = ui.painter_at(rect);
-    let stroke_w = match focus {
-        PreviewFocus::TopSetback | PreviewFocus::BottomSetback => 2.5,
-        PreviewFocus::Tongue | PreviewFocus::Ear | PreviewFocus::Glue => {
-            2.1
-        }
-        PreviewFocus::Full => {
-            if dimensions {
-                1.6
-            } else {
-                1.
+    let painter = ui.painter_at(rect.shrink(1.5));
+    let stroke_w = if !dimensions {
+        if focus == PreviewFocus::Full { 1.1 } else { 1.6 }
+    } else {
+        match focus {
+            PreviewFocus::TopSetback | PreviewFocus::BottomSetback => 2.5,
+            PreviewFocus::Tongue | PreviewFocus::Ear | PreviewFocus::Glue | PreviewFocus::Lock => {
+                2.1
             }
+            PreviewFocus::Full => 1.6,
         }
     };
     paint_profile(&painter, &doc, screen, stroke_w);
@@ -1751,7 +1773,7 @@ impl Wizard {
         let cards: [(Step, lock::EditSection, &str, PreviewFocus); 5] = [
             (Step::Tapa, lock::EditSection::All, "Tapa y lengüeta", PreviewFocus::Full),
             (Step::Retranqueos, lock::EditSection::Ears, "Orejas", PreviewFocus::Ear),
-            (Step::Retranqueos, lock::EditSection::Lock, "Pestillos", PreviewFocus::TopSetback),
+            (Step::Retranqueos, lock::EditSection::Lock, "Pestillos", PreviewFocus::Lock),
             (Step::Retranqueos, lock::EditSection::Glue, "Solapa de pegado", PreviewFocus::Glue),
             (Step::Fondo, lock::EditSection::All, "Tipos de fondo", PreviewFocus::Full),
         ];
@@ -1763,8 +1785,25 @@ impl Wizard {
                 continue;
             }
             let mut sample = c;
-            if focus == PreviewFocus::Full {
-                sample.height = sample.faces[1].min(sample.faces[3]) * 0.7;
+            match focus {
+                PreviewFocus::Full => {
+                    sample.height = sample.faces[1].min(sample.faces[3]) * 0.7;
+                }
+                PreviewFocus::Glue => {
+                    sample.top = End::Open;
+                    sample.base = End::Open;
+                    sample.height = (sample.glue * 2.4).clamp(28., 56.);
+                    sample.inset = sample.inset.min(sample.height * 0.22);
+                    sample.inset_bottom = sample.inset_bottom.min(sample.height * 0.22);
+                    sample.bevel = sample.bevel.min(sample.height * 0.25);
+                }
+                PreviewFocus::Lock => {
+                    sample.base = End::Open;
+                    if !sample.front_lock.enabled {
+                        sample.front_lock.enabled = true;
+                    }
+                }
+                _ => {}
             }
             if step == Step::Fondo || (section == lock::EditSection::Ears && c.top != End::Tuck) {
                 sample.top = End::Open;

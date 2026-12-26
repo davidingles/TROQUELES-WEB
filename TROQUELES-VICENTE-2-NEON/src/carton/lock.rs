@@ -14,9 +14,9 @@ pub(super) struct FrontLock {
     pub thumb_notch: bool,
     #[serde(default = "default_thumb_radius")]
     pub thumb_radius: f64,
-    width: f64,
-    reach: f64,
-    setback: f64,
+    pub(super) width: f64,
+    pub(super) reach: f64,
+    pub(super) setback: f64,
     radius: f64,
     clearance: f64,
     slot_depth: f64,

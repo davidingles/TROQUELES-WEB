@@ -45,6 +45,7 @@ struct SceneUniforms {
 }
 
 #[inline]
+#[allow(unsafe_code)]
 fn as_u8_slice<T: Copy>(data: &[T]) -> &[u8] {
     unsafe {
         std::slice::from_raw_parts(data.as_ptr() as *const u8, std::mem::size_of_val(data))
@@ -2207,6 +2208,7 @@ pub(crate) mod tests {
     use std::pin::Pin;
     use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 
+    #[allow(unsafe_code)]
     fn block_on<F: Future>(mut fut: F) -> F::Output {
         fn noop(_: *const ()) {}
         fn clone(p: *const ()) -> RawWaker {

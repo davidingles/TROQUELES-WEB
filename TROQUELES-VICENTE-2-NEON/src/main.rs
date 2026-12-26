@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![deny(unsafe_code)]
 
 mod app;
 mod corner_tool;
@@ -32,6 +33,7 @@ use app::CadApp;
 static NEXT_PROJECT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(windows)]
+#[allow(unsafe_code)]
 fn project_key_message(msg: *const std::ffi::c_void) -> bool {
     use windows_sys::Win32::UI::{
         Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_OEM_102, VK_SHIFT},
