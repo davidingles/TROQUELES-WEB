@@ -20,6 +20,7 @@ pub struct VisibleAutoDim {
     pub label: String,
     pub is_vertical: bool,
     pub is_overall: bool,
+    pub dim_axis: Option<crate::parametric::DimAxis>,
 }
 
 fn face_poly_bounds(poly: &[Vec2]) -> Option<(Vec2, Vec2)> {
@@ -69,6 +70,7 @@ pub fn collect_visible_auto_dims(
                     label: format!("{total_w:.1} mm"),
                     is_vertical: false,
                     is_overall: true,
+                    dim_axis: None,
                 });
             }
             if total_h > 1.0 {
@@ -81,6 +83,7 @@ pub fn collect_visible_auto_dims(
                     label: format!("{total_h:.1} mm"),
                     is_vertical: true,
                     is_overall: true,
+                    dim_axis: None,
                 });
             }
         }
@@ -105,6 +108,7 @@ pub fn collect_visible_auto_dims(
 
         if let Some(base) = base_face {
             base_id_drawn = Some(base.id);
+            let analysis = crate::parametric::analyze_dieline(planar);
             if let Some((bf_min, bf_max)) = face_poly_bounds(&base.polygon) {
                 let bw = bf_max.x - bf_min.x;
                 let bh = bf_max.y - bf_min.y;
@@ -118,6 +122,7 @@ pub fn collect_visible_auto_dims(
                         label: format!("{bw:.1} mm"),
                         is_vertical: false,
                         is_overall: false,
+                        dim_axis: Some(analysis.dir_to_dim[0]),
                     });
                 }
                 if bh > 2.0 {
@@ -130,13 +135,13 @@ pub fn collect_visible_auto_dims(
                         label: format!("{bh:.1} mm"),
                         is_vertical: true,
                         is_overall: false,
+                        dim_axis: Some(analysis.dir_to_dim[1]),
                     });
                 }
 
                 // 3rd principal dimension: ALWAYS use the exact face selected by
-                // `parametric::analyze_dieline` (Single Source of Truth) so the green auto-cota
+                // `parametric::analyze_dieline` (Single Source of Truth) so the auto-cota
                 // and the top-left `Ancho / Largo / Alto` inputs ALWAYS match to 0.0 mm!
-                let analysis = crate::parametric::analyze_dieline(planar);
                 if let Some(tid) = analysis.third_dim_face_id {
                     if let Some(tf) = planar.faces.iter().find(|f| f.id == tid) {
                         if let Some((amin, amax)) = face_poly_bounds(&tf.polygon) {
@@ -153,6 +158,7 @@ pub fn collect_visible_auto_dims(
                                         label: format!("{ah:.1} mm"),
                                         is_vertical: true,
                                         is_overall: false,
+                                        dim_axis: Some(analysis.dir_to_dim[2]),
                                     });
                                 }
                             } else {
@@ -167,6 +173,7 @@ pub fn collect_visible_auto_dims(
                                         label: format!("{aw:.1} mm"),
                                         is_vertical: false,
                                         is_overall: false,
+                                        dim_axis: Some(analysis.dir_to_dim[2]),
                                     });
                                 }
                             }
@@ -197,6 +204,7 @@ pub fn collect_visible_auto_dims(
                         label: format!("{fw:.1} mm"),
                         is_vertical: false,
                         is_overall: false,
+                        dim_axis: None,
                     });
                 }
                 if fh > 2.0 {
@@ -209,6 +217,7 @@ pub fn collect_visible_auto_dims(
                         label: format!("{fh:.1} mm"),
                         is_vertical: true,
                         is_overall: false,
+                        dim_axis: None,
                     });
                 }
             }
@@ -3246,6 +3255,7 @@ pub fn draw_planar_overlay(
     area_name_size: f32,
     dims_mode: DimsMode,
     dims_size: f32,
+    light_canvas: bool,
     param_overrides: &crate::parametric::ParamAxisOverrides,
 ) {
     let draw_rect = Rect::from_min_max(
@@ -3402,8 +3412,14 @@ pub fn draw_planar_overlay(
         let ext_mm = 34.0_f64 / cam.zoom.max(0.05);
         let auto_dims = collect_visible_auto_dims(planar, dims_mode, ext_mm);
         for ad in auto_dims {
-            // Avoid duplicating a green auto-cota on a face+orientation that already has a manual Ancho/Largo/Alto cota
-            if dims_mode == DimsMode::Principales && !ad.is_overall && !param_overrides.is_empty() {
+            // Avoid duplicating an automatic principal cota when the user already placed
+            // a manual cota for that same axis or on the exact same face+orientation.
+            if !ad.is_overall && !param_overrides.is_empty() {
+                if let Some(ax) = ad.dim_axis {
+                    if param_overrides.get(ax).is_some() {
+                        continue;
+                    }
+                }
                 let mid = Vec2::new((ad.p1.x + ad.p2.x) * 0.5, (ad.p1.y + ad.p2.y) * 0.5);
                 if let Some(ad_fid) = planar.face_at_point(mid) {
                     let covered = param_overrides.entries().iter().any(|(_, pin_opt)| {
@@ -3432,12 +3448,27 @@ pub fn draw_planar_overlay(
             }
             let ext_a = ad.ext1.map(|e| cam.world_to_screen(canvas_rect, e));
             let ext_b = ad.ext2.map(|e| cam.world_to_screen(canvas_rect, e));
-            let (label_pos, align) = if ad.is_vertical {
-                (Pos2::new((sa.x + sb.x) * 0.5, (sa.y + sb.y) * 0.5), Align2::CENTER_CENTER)
+            if let Some(axis) = ad.dim_axis {
+                draw_styled_param_cota(
+                    &p,
+                    sa,
+                    sb,
+                    ext_a,
+                    ext_b,
+                    axis,
+                    &ad.label,
+                    ad.is_vertical,
+                    light_canvas,
+                    dims_size,
+                );
             } else {
-                (Pos2::new((sa.x + sb.x) * 0.5, sa.y - 3.0), Align2::CENTER_BOTTOM)
-            };
-            draw_green_dim(sa, sb, ext_a, ext_b, ad.label, label_pos, align);
+                let (label_pos, align) = if ad.is_vertical {
+                    (Pos2::new((sa.x + sb.x) * 0.5, (sa.y + sb.y) * 0.5), Align2::CENTER_CENTER)
+                } else {
+                    (Pos2::new((sa.x + sb.x) * 0.5, sa.y - 3.0), Align2::CENTER_BOTTOM)
+                };
+                draw_green_dim(sa, sb, ext_a, ext_b, ad.label, label_pos, align);
+            }
         }
     }
 }
@@ -3819,6 +3850,171 @@ pub fn draw_param_axis_hover_overlay(
     }
 }
 
+/// Shared styled renderer for principal / BASE and manually pinned `Ancho` / `Largo` / `Alto` cotas.
+fn draw_styled_param_cota(
+    p: &Painter,
+    sa: Pos2,
+    sb: Pos2,
+    ext_a: Option<Pos2>,
+    ext_b: Option<Pos2>,
+    axis: crate::parametric::DimAxis,
+    span_label: &str,
+    is_vertical: bool,
+    light_canvas: bool,
+    dims_size: f32,
+) {
+    let delta = sb - sa;
+    let len_px = delta.length();
+    if len_px < 4.0 {
+        return;
+    }
+
+    let col = param_axis_color(axis, light_canvas);
+    let ext_col = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 140);
+    if let Some(ea) = ext_a {
+        draw_dashed_line(p, ea, sa, Stroke::new(1.0_f32, ext_col), 3.0, 3.0);
+    }
+    if let Some(eb) = ext_b {
+        draw_dashed_line(p, eb, sb, Stroke::new(1.0_f32, ext_col), 3.0, 3.0);
+    }
+
+    p.line_segment([sa, sb], Stroke::new(1.8_f32, col));
+
+    if len_px > 14.0 {
+        let u = delta / len_px;
+        let perp = EguiVec2::new(-u.y, u.x);
+        let arrow_len = 7.5_f32;
+        let arrow_w = 2.9_f32;
+        let a_base = sa + u * arrow_len;
+        p.add(egui::Shape::convex_polygon(
+            vec![sa, a_base + perp * arrow_w, a_base - perp * arrow_w],
+            col,
+            Stroke::NONE,
+        ));
+        let b_base = sb - u * arrow_len;
+        p.add(egui::Shape::convex_polygon(
+            vec![sb, b_base + perp * arrow_w, b_base - perp * arrow_w],
+            col,
+            Stroke::NONE,
+        ));
+    }
+
+    let font_sz = dims_size.clamp(11.0, 18.0);
+    let badge_bg = if light_canvas {
+        Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 224)
+    } else {
+        Color32::from_rgba_unmultiplied(0x0f, 0x17, 0x2a, 224)
+    };
+    let label = format!("{}: {span_label}", axis.label_es());
+    let galley = p.layout_no_wrap(label, FontId::proportional(font_sz), col);
+    let pad = EguiVec2::new(5.0, 2.0);
+    let label_center = if is_vertical {
+        // Offset slightly away from center (38%) so vertical & horizontal labels on the same face never collide
+        let y_mid = sa.y + (sb.y - sa.y) * 0.38;
+        Pos2::new(sa.x + galley.size().x * 0.5 + pad.x + 6.0, y_mid)
+    } else {
+        Pos2::new((sa.x + sb.x) * 0.5, sa.y - galley.size().y * 0.5 - pad.y - 4.0)
+    };
+    let pill = Rect::from_center_size(label_center, galley.size() + pad * 2.0);
+    p.rect_filled(pill, 4.0, badge_bg);
+    p.rect_stroke(pill, 4.0, Stroke::new(1.0_f32, col), egui::StrokeKind::Inside);
+    p.galley(pill.min + pad, galley, col);
+}
+
+/// Computes world-space endpoints, optional extension-line origins, and span in mm for a pinned face axis.
+fn param_pin_world_geometry(
+    fmin: Vec2,
+    fmax: Vec2,
+    is_vertical: bool,
+    cross_ratio: f64,
+) -> Option<(Vec2, Vec2, Option<Vec2>, Option<Vec2>, f64)> {
+    let fw = fmax.x - fmin.x;
+    let fh = fmax.y - fmin.y;
+    if is_vertical {
+        if fh <= 0.5 {
+            return None;
+        }
+        let x = fmin.x + fw * cross_ratio;
+        let (ext1, ext2) = if x < fmin.x {
+            (Some(Vec2::new(fmin.x, fmin.y)), Some(Vec2::new(fmin.x, fmax.y)))
+        } else if x > fmax.x {
+            (Some(Vec2::new(fmax.x, fmin.y)), Some(Vec2::new(fmax.x, fmax.y)))
+        } else {
+            (None, None)
+        };
+        Some((Vec2::new(x, fmin.y), Vec2::new(x, fmax.y), ext1, ext2, fh))
+    } else {
+        if fw <= 0.5 {
+            return None;
+        }
+        let y = fmin.y + fh * cross_ratio;
+        let (ext1, ext2) = if y < fmin.y {
+            (Some(Vec2::new(fmin.x, fmin.y)), Some(Vec2::new(fmax.x, fmin.y)))
+        } else if y > fmax.y {
+            (Some(Vec2::new(fmin.x, fmax.y)), Some(Vec2::new(fmax.x, fmax.y)))
+        } else {
+            (None, None)
+        };
+        Some((Vec2::new(fmin.x, y), Vec2::new(fmax.x, y), ext1, ext2, fw))
+    }
+}
+
+/// Renders the live cota sliding smoothly with the cursor during step 2 (placement) of Ancho / Largo / Alto picking.
+pub fn draw_param_axis_place_preview(
+    painter: &Painter,
+    canvas_rect: Rect,
+    cam: &Camera2D,
+    planar: &PlanarGraph,
+    axis: crate::parametric::DimAxis,
+    face_centroid: Vec2,
+    is_vertical: bool,
+    world_mouse: Vec2,
+    light_canvas: bool,
+    dims_size: f32,
+) {
+    let Some(fid) = crate::parametric::ParamAxisOverrides::resolve_face_id(planar, face_centroid) else {
+        return;
+    };
+    let Some(face) = planar.faces.iter().find(|f| f.id == fid) else {
+        return;
+    };
+    let Some((fmin, fmax)) = face_poly_bounds(&face.polygon) else {
+        return;
+    };
+    let fw = (fmax.x - fmin.x).max(1e-6);
+    let fh = (fmax.y - fmin.y).max(1e-6);
+    let cross_ratio = if is_vertical {
+        (world_mouse.x - fmin.x) / fw
+    } else {
+        (world_mouse.y - fmin.y) / fh
+    };
+    let Some((p1, p2, ext1, ext2, span)) = param_pin_world_geometry(fmin, fmax, is_vertical, cross_ratio) else {
+        return;
+    };
+
+    let draw_rect = Rect::from_min_max(
+        Pos2::new(canvas_rect.min.x + RULER_SIZE, canvas_rect.min.y + RULER_SIZE),
+        canvas_rect.max,
+    );
+    let p = painter.with_clip_rect(draw_rect);
+    let sa = cam.world_to_screen(canvas_rect, p1);
+    let sb = cam.world_to_screen(canvas_rect, p2);
+    let ext_a = ext1.map(|e| cam.world_to_screen(canvas_rect, e));
+    let ext_b = ext2.map(|e| cam.world_to_screen(canvas_rect, e));
+    draw_styled_param_cota(
+        &p,
+        sa,
+        sb,
+        ext_a,
+        ext_b,
+        axis,
+        &format!("{span:.1} mm"),
+        is_vertical,
+        light_canvas,
+        dims_size,
+    );
+}
+
 /// Renders the user-placed cotas for manually assigned Ancho / Largo / Alto axes.
 pub fn draw_param_axis_pins(
     painter: &Painter,
@@ -3837,12 +4033,6 @@ pub fn draw_param_axis_pins(
         canvas_rect.max,
     );
     let p = painter.with_clip_rect(draw_rect);
-    let font_sz = dims_size.clamp(11.0, 18.0);
-    let badge_bg = if light_canvas {
-        Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 224)
-    } else {
-        Color32::from_rgba_unmultiplied(0x0f, 0x17, 0x2a, 224)
-    };
 
     for (axis, pin_opt) in overrides.entries() {
         let Some(pin) = pin_opt else { continue; };
@@ -3855,67 +4045,28 @@ pub fn draw_param_axis_pins(
         let Some((fmin, fmax)) = face_poly_bounds(&face.polygon) else {
             continue;
         };
-
-        let fw = fmax.x - fmin.x;
-        let fh = fmax.y - fmin.y;
-        let (p1, p2, span) = if pin.is_vertical {
-            if fh <= 0.5 {
-                continue;
-            }
-            let x = fmin.x + fw * pin.cross_ratio.clamp(0.18, 0.82);
-            (Vec2::new(x, fmin.y), Vec2::new(x, fmax.y), fh)
-        } else {
-            if fw <= 0.5 {
-                continue;
-            }
-            let y = fmin.y + fh * pin.cross_ratio.clamp(0.18, 0.82);
-            (Vec2::new(fmin.x, y), Vec2::new(fmax.x, y), fw)
+        let Some((p1, p2, ext1, ext2, span)) =
+            param_pin_world_geometry(fmin, fmax, pin.is_vertical, pin.cross_ratio)
+        else {
+            continue;
         };
 
         let sa = cam.world_to_screen(canvas_rect, p1);
         let sb = cam.world_to_screen(canvas_rect, p2);
-        let delta = sb - sa;
-        let len_px = delta.length();
-        if len_px < 4.0 {
-            continue;
-        }
-
-        let col = param_axis_color(axis, light_canvas);
-        p.line_segment([sa, sb], Stroke::new(1.8_f32, col));
-
-        if len_px > 14.0 {
-            let u = delta / len_px;
-            let perp = EguiVec2::new(-u.y, u.x);
-            let arrow_len = 7.5_f32;
-            let arrow_w = 2.9_f32;
-            let a_base = sa + u * arrow_len;
-            p.add(egui::Shape::convex_polygon(
-                vec![sa, a_base + perp * arrow_w, a_base - perp * arrow_w],
-                col,
-                Stroke::NONE,
-            ));
-            let b_base = sb - u * arrow_len;
-            p.add(egui::Shape::convex_polygon(
-                vec![sb, b_base + perp * arrow_w, b_base - perp * arrow_w],
-                col,
-                Stroke::NONE,
-            ));
-        }
-
-        let label = format!("{}: {:.1} mm", axis.label_es(), span);
-        let galley = p.layout_no_wrap(label, FontId::proportional(font_sz), col);
-        let pad = EguiVec2::new(5.0, 2.0);
-        let label_center = if pin.is_vertical {
-            // Offset slightly away from center (38%) so vertical & horizontal labels on the same face never collide
-            let y_mid = sa.y + (sb.y - sa.y) * 0.38;
-            Pos2::new(sa.x + galley.size().x * 0.5 + pad.x + 6.0, y_mid)
-        } else {
-            Pos2::new((sa.x + sb.x) * 0.5, sa.y - galley.size().y * 0.5 - pad.y - 4.0)
-        };
-        let pill = Rect::from_center_size(label_center, galley.size() + pad * 2.0);
-        p.rect_filled(pill, 4.0, badge_bg);
-        p.rect_stroke(pill, 4.0, Stroke::new(1.0_f32, col), egui::StrokeKind::Inside);
-        p.galley(pill.min + pad, galley, col);
+        let ext_a = ext1.map(|e| cam.world_to_screen(canvas_rect, e));
+        let ext_b = ext2.map(|e| cam.world_to_screen(canvas_rect, e));
+        draw_styled_param_cota(
+            &p,
+            sa,
+            sb,
+            ext_a,
+            ext_b,
+            axis,
+            &format!("{span:.1} mm"),
+            pin.is_vertical,
+            light_canvas,
+            dims_size,
+        );
     }
 }
 

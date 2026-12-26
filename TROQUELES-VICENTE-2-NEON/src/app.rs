@@ -1049,7 +1049,28 @@ pub struct CadApp {
     pub param_topology: BoxTopology,
     pub param_has_height: bool,
     pub param_axis_overrides: ParamAxisOverrides,
-    pub picking_param_axis: Option<DimAxis>,
+    pub picking_param_axis: Option<ParamPickState>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ParamPickState {
+    /// Step 1: hover a planar face to see its two dotted axes and click near H or V.
+    ChooseAxis(DimAxis),
+    /// Step 2: move the mouse to place the cota anywhere (inside or outside) and click to fix it.
+    PlaceCota {
+        axis: DimAxis,
+        face_centroid: Vec2,
+        is_vertical: bool,
+    },
+}
+
+impl ParamPickState {
+    #[inline]
+    pub fn axis(self) -> DimAxis {
+        match self {
+            ParamPickState::ChooseAxis(a) | ParamPickState::PlaceCota { axis: a, .. } => a,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14142,10 +14163,10 @@ impl CadApp {
             self.parts.pending_kind = None;
             self.status = "Selección de área para piezas cancelada.".into();
         }
-        if let Some(axis) = self.picking_param_axis {
+        if let Some(pick) = self.picking_param_axis {
             if ctx.input(|i| i.key_pressed(Key::Escape)) {
                 self.picking_param_axis = None;
-                self.status = format!("Selección de {} cancelada.", axis.label_es());
+                self.status = format!("Selección de {} cancelada.", pick.axis().label_es());
             }
         }
 
@@ -18176,8 +18197,8 @@ impl CadApp {
                         self.parts.picking_face = false;
                         self.parts.pending_kind = None;
                         self.status = "Selección de área para piezas cancelada.".into();
-                    } else if let Some(axis) = self.picking_param_axis.take() {
-                        self.status = format!("Selección de {} cancelada.", axis.label_es());
+                    } else if let Some(pick) = self.picking_param_axis.take() {
+                        self.status = format!("Selección de {} cancelada.", pick.axis().label_es());
                     } else if self.draft.is_some() {
                         match self.draft.take() {
                             Some(Draft::DimAdjustOffset { dim_id, orig_offset, .. }) => {
@@ -19680,36 +19701,72 @@ impl CadApp {
                         let raw = self.cam.screen_to_world(canvas_rect, sp);
                         if self.layers.die.hidden && self.any_face_pick_active() {
                             self.status = "Muestra la capa «Troquel» para elegir una cara.".into();
-                        } else if let Some(axis) = self.picking_param_axis {
-                            if let Some((fid, is_vertical, span_mm, cross_ratio)) =
-                                parametric::pick_face_axis_at_point(&self.planar, raw)
-                            {
-                                if let Some(face) = self.planar.faces.iter().find(|f| f.id == fid) {
-                                    let centroid = face.centroid;
-                                    self.param_axis_overrides
-                                        .clear_conflicting(&self.planar, axis, fid, is_vertical);
-                                    self.param_axis_overrides.set(
-                                        axis,
-                                        Some(ParamAxisPin {
-                                            face_centroid: centroid,
-                                            is_vertical,
-                                            cross_ratio,
-                                        }),
-                                    );
-                                    self.param_source = None;
-                                    self.param_synced_rev = u64::MAX;
-                                    self.picking_param_axis = None;
-                                    let dir_es = if is_vertical { "vertical" } else { "horizontal" };
-                                    self.status = format!(
-                                        "{} fijado en eje {dir_es}: {span_mm:.1} mm.",
-                                        axis.label_es()
-                                    );
+                        } else if let Some(pick) = self.picking_param_axis {
+                            match pick {
+                                ParamPickState::ChooseAxis(axis) => {
+                                    if let Some((fid, is_vertical, span_mm, _)) =
+                                        parametric::pick_face_axis_at_point(&self.planar, raw)
+                                    {
+                                        if let Some(face) = self.planar.faces.iter().find(|f| f.id == fid) {
+                                            let centroid = face.centroid;
+                                            self.picking_param_axis = Some(ParamPickState::PlaceCota {
+                                                axis,
+                                                face_centroid: centroid,
+                                                is_vertical,
+                                            });
+                                            let dir_es = if is_vertical { "vertical" } else { "horizontal" };
+                                            self.status = format!(
+                                                "{} ({dir_es}: {span_mm:.1} mm): mueve el ratón para colocar la cota y haz clic para fijarla.",
+                                                axis.label_es()
+                                            );
+                                        }
+                                    } else {
+                                        self.status = format!(
+                                            "Haz clic dentro de un área cerrada para definir {}.",
+                                            axis.label_es()
+                                        );
+                                    }
                                 }
-                            } else {
-                                self.status = format!(
-                                    "Haz clic dentro de un área cerrada para definir {}.",
-                                    axis.label_es()
-                                );
+                                ParamPickState::PlaceCota {
+                                    axis,
+                                    face_centroid,
+                                    is_vertical,
+                                } => {
+                                    if let Some(fid) =
+                                        ParamAxisOverrides::resolve_face_id(&self.planar, face_centroid)
+                                    {
+                                        if let Some(face) = self.planar.faces.iter().find(|f| f.id == fid) {
+                                            let fw = (face.bbox_max.x - face.bbox_min.x).max(1e-6);
+                                            let fh = (face.bbox_max.y - face.bbox_min.y).max(1e-6);
+                                            let cross_ratio = if is_vertical {
+                                                (raw.x - face.bbox_min.x) / fw
+                                            } else {
+                                                (raw.y - face.bbox_min.y) / fh
+                                            };
+                                            let span_mm = if is_vertical { fh } else { fw };
+                                            self.param_axis_overrides
+                                                .clear_conflicting(&self.planar, axis, fid, is_vertical);
+                                            self.param_axis_overrides.set(
+                                                axis,
+                                                Some(ParamAxisPin {
+                                                    face_centroid: face.centroid,
+                                                    is_vertical,
+                                                    cross_ratio,
+                                                }),
+                                            );
+                                            self.param_source = None;
+                                            self.param_synced_rev = u64::MAX;
+                                            self.picking_param_axis = None;
+                                            let dir_es = if is_vertical { "vertical" } else { "horizontal" };
+                                            self.status = format!(
+                                                "{} fijado en eje {dir_es}: {span_mm:.1} mm.",
+                                                axis.label_es()
+                                            );
+                                        }
+                                    } else {
+                                        self.picking_param_axis = None;
+                                    }
+                                }
                             }
                         } else if self.picking_support || self.fold_pick_mode != FoldPickMode::None {
                             if let Some(fid) = self.planar.face_at_point(raw) {
@@ -19900,15 +19957,20 @@ impl CadApp {
                     self.area_name_size,
                     self.visible_dims(),
                     self.dims_font_size,
+                    self.light_canvas,
                     &self.param_axis_overrides,
                 );
                 if !self.layers.die.hidden && !self.param_axis_overrides.is_empty() {
+                    let mut visible_pins = self.param_axis_overrides;
+                    if let Some(ParamPickState::PlaceCota { axis, .. }) = self.picking_param_axis {
+                        visible_pins.set(axis, None);
+                    }
                     renderer_2d::draw_param_axis_pins(
                         &painter,
                         canvas_rect,
                         &self.cam,
                         &self.planar,
-                        &self.param_axis_overrides,
+                        &visible_pins,
                         self.light_canvas,
                         self.dims_font_size,
                     );
@@ -20000,23 +20062,51 @@ impl CadApp {
                     );
                 }
                 let mut prompt_rect = Rect::NOTHING;
-                if let Some(axis) = self.picking_param_axis {
-                    if !self.layers.die.hidden && self.mouse_over_canvas {
-                        renderer_2d::draw_param_axis_hover_overlay(
-                            &painter,
-                            canvas_rect,
-                            &self.cam,
-                            &self.planar,
-                            self.last_world_mouse,
+                if let Some(pick) = self.picking_param_axis {
+                    let msg = match pick {
+                        ParamPickState::ChooseAxis(axis) => {
+                            if !self.layers.die.hidden && self.mouse_over_canvas {
+                                renderer_2d::draw_param_axis_hover_overlay(
+                                    &painter,
+                                    canvas_rect,
+                                    &self.cam,
+                                    &self.planar,
+                                    self.last_world_mouse,
+                                    axis,
+                                    self.light_canvas,
+                                    self.dims_font_size,
+                                );
+                            }
+                            format!(
+                                "Haz clic cerca del eje H o V de un área para definir «{}» · Esc / Clic der. para cancelar",
+                                axis.label_es()
+                            )
+                        }
+                        ParamPickState::PlaceCota {
                             axis,
-                            self.light_canvas,
-                            self.dims_font_size,
-                        );
-                    }
-                    let msg = format!(
-                        "Haz clic cerca del eje H o V de un área para definir «{}» · Esc / Clic der. para cancelar",
-                        axis.label_es()
-                    );
+                            face_centroid,
+                            is_vertical,
+                        } => {
+                            if !self.layers.die.hidden {
+                                renderer_2d::draw_param_axis_place_preview(
+                                    &painter,
+                                    canvas_rect,
+                                    &self.cam,
+                                    &self.planar,
+                                    axis,
+                                    face_centroid,
+                                    is_vertical,
+                                    self.last_world_mouse,
+                                    self.light_canvas,
+                                    self.dims_font_size,
+                                );
+                            }
+                            format!(
+                                "Mueve el ratón para colocar la cota de «{}» y haz clic para fijarla · Esc / Clic der. para cancelar",
+                                axis.label_es()
+                            )
+                        }
+                    };
                     let font = FontId::proportional(13.5);
                     let galley = painter.layout_no_wrap(msg, font, Color32::WHITE);
                     let pad = EguiVec2::new(13.0, 6.0);
@@ -20905,7 +20995,7 @@ impl CadApp {
                                                               buf: &mut String,
                                                               can_pick: bool,
                                                               input_enabled: bool| {
-                                            let is_picking = self.picking_param_axis == Some(axis);
+                                            let is_picking = self.picking_param_axis.map(ParamPickState::axis) == Some(axis);
                                             let is_pinned = self.param_axis_overrides.get(axis).is_some();
 
                                             let (btn_fill, btn_stroke, text_col) = if is_picking {
@@ -21091,11 +21181,11 @@ impl CadApp {
                         }).response.rect;
 
                     if let Some(axis) = toggled_pick_axis {
-                        if self.picking_param_axis == Some(axis) {
+                        if self.picking_param_axis.map(ParamPickState::axis) == Some(axis) {
                             self.picking_param_axis = None;
                             self.status = format!("Selección de {} cancelada.", axis.label_es());
                         } else {
-                            self.picking_param_axis = Some(axis);
+                            self.picking_param_axis = Some(ParamPickState::ChooseAxis(axis));
                             self.picking_base = false;
                             self.picking_support = false;
                             self.parts.picking_face = false;
