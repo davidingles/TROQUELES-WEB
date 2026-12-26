@@ -12,6 +12,135 @@ pub enum DimAxis {
     Height,
 }
 
+impl DimAxis {
+    pub fn label_es(self) -> &'static str {
+        match self {
+            DimAxis::Width => "Ancho",
+            DimAxis::Length => "Largo",
+            DimAxis::Height => "Alto",
+        }
+    }
+}
+
+/// User-picked planar face span that explicitly defines Ancho, Largo, or Alto.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ParamAxisPin {
+    /// World-space centroid of the face this axis was pinned to.
+    pub face_centroid: Vec2,
+    /// True if the vertical (Y) span of the face was picked; false if horizontal (X).
+    pub is_vertical: bool,
+    /// Relative position (0.0..=1.0) along the cross-axis where the cota is placed.
+    pub cross_ratio: f64,
+}
+
+/// Optional manual axis assignments for Ancho, Largo, and Alto.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ParamAxisOverrides {
+    pub width: Option<ParamAxisPin>,
+    pub length: Option<ParamAxisPin>,
+    pub height: Option<ParamAxisPin>,
+}
+
+impl ParamAxisOverrides {
+    pub fn get(&self, axis: DimAxis) -> Option<ParamAxisPin> {
+        match axis {
+            DimAxis::Width => self.width,
+            DimAxis::Length => self.length,
+            DimAxis::Height => self.height,
+        }
+    }
+
+    pub fn set(&mut self, axis: DimAxis, pin: Option<ParamAxisPin>) {
+        match axis {
+            DimAxis::Width => self.width = pin,
+            DimAxis::Length => self.length = pin,
+            DimAxis::Height => self.height = pin,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.width.is_none() && self.length.is_none() && self.height.is_none()
+    }
+
+    pub fn clear(&mut self) {
+        self.width = None;
+        self.length = None;
+        self.height = None;
+    }
+
+    pub fn entries(&self) -> [(DimAxis, Option<ParamAxisPin>); 3] {
+        [
+            (DimAxis::Width, self.width),
+            (DimAxis::Length, self.length),
+            (DimAxis::Height, self.height),
+        ]
+    }
+
+    /// Resolves a pinned centroid back to its face ID in `planar`.
+    pub fn resolve_face_id(planar: &PlanarGraph, centroid: Vec2) -> Option<usize> {
+        if let Some(fid) = planar.face_at_point(centroid) {
+            return Some(fid);
+        }
+        planar
+            .faces
+            .iter()
+            .filter_map(|f| {
+                let d = f.centroid.dist(centroid);
+                (d <= 5.0).then_some((f.id, d))
+            })
+            .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|(id, _)| id)
+    }
+
+    /// Clears any other axis that is already pinned to the exact same `(face_id, is_vertical)`.
+    pub fn clear_conflicting(&mut self, planar: &PlanarGraph, keep_axis: DimAxis, face_id: usize, is_vertical: bool) {
+        for axis in [DimAxis::Width, DimAxis::Length, DimAxis::Height] {
+            if axis == keep_axis {
+                continue;
+            }
+            if let Some(pin) = self.get(axis) {
+                if pin.is_vertical == is_vertical
+                    && Self::resolve_face_id(planar, pin.face_centroid) == Some(face_id)
+                {
+                    self.set(axis, None);
+                }
+            }
+        }
+    }
+}
+
+/// Given a world point inside a planar face, determines which of the two axes of that face
+/// (horizontal or vertical) the cursor is closer to.
+/// Returns `(face_id, is_vertical, span_mm, cross_ratio)`.
+pub fn pick_face_axis_at_point(
+    planar: &PlanarGraph,
+    world_pt: Vec2,
+) -> Option<(usize, bool, f64, f64)> {
+    let fid = planar.face_at_point(world_pt)?;
+    let face = planar.faces.iter().find(|f| f.id == fid)?;
+    let fw = face_w(face);
+    let fh = face_h(face);
+    if fw <= 0.5 && fh <= 0.5 {
+        return None;
+    }
+    let cx = (face.bbox_min.x + face.bbox_max.x) * 0.5;
+    let cy = (face.bbox_min.y + face.bbox_max.y) * 0.5;
+    let is_vertical = if fw <= 0.5 {
+        true
+    } else if fh <= 0.5 {
+        false
+    } else {
+        (world_pt.x - cx).abs() < (world_pt.y - cy).abs()
+    };
+    let span_mm = if is_vertical { fh } else { fw };
+    let cross_ratio = if is_vertical {
+        ((world_pt.x - face.bbox_min.x) / fw.max(1e-6)).clamp(0.18, 0.82)
+    } else {
+        ((world_pt.y - face.bbox_min.y) / fh.max(1e-6)).clamp(0.18, 0.82)
+    };
+    Some((fid, is_vertical, span_mm, cross_ratio))
+}
+
 /// Detected structural topology of the dieline around its BASE face.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoxTopology {
@@ -65,6 +194,8 @@ pub struct ParametricAnalysis {
     pub glue_flap_ids: HashSet<usize>,
     /// Original planar slope (`dx / dy`) of oblique hinges (e.g. 45° auto-bottom creases).
     pub oblique_hinge_slopes: Vec<(usize, usize, f64)>,
+    /// User-pinned axis overrides applied to this analysis.
+    pub axis_overrides: ParamAxisOverrides,
 }
 
 impl ParametricAnalysis {
@@ -74,6 +205,15 @@ impl ParametricAnalysis {
             DimAxis::Width => self.width_mm,
             DimAxis::Length => self.length_mm,
             DimAxis::Height => self.height_mm,
+        }
+    }
+
+    #[inline]
+    fn set_value_for(&mut self, axis: DimAxis, val: f64) {
+        match axis {
+            DimAxis::Width => self.width_mm = val,
+            DimAxis::Length => self.length_mm = val,
+            DimAxis::Height => self.height_mm = val,
         }
     }
 }
@@ -507,6 +647,7 @@ pub fn analyze_dieline(planar: &PlanarGraph) -> ParametricAnalysis {
                 sleeve_wall_ids: Vec::new(),
                 glue_flap_ids: HashSet::new(),
                 oblique_hinge_slopes,
+                axis_overrides: ParamAxisOverrides::default(),
             };
         }
         return ParametricAnalysis {
@@ -523,6 +664,7 @@ pub fn analyze_dieline(planar: &PlanarGraph) -> ParametricAnalysis {
             sleeve_wall_ids: Vec::new(),
             glue_flap_ids: HashSet::new(),
             oblique_hinge_slopes,
+            axis_overrides: ParamAxisOverrides::default(),
         };
     }
 
@@ -725,6 +867,7 @@ pub fn analyze_dieline(planar: &PlanarGraph) -> ParametricAnalysis {
             sleeve_wall_ids: Vec::new(),
             glue_flap_ids: HashSet::new(),
             oblique_hinge_slopes,
+            axis_overrides: ParamAxisOverrides::default(),
         };
     }
 
@@ -753,6 +896,7 @@ pub fn analyze_dieline(planar: &PlanarGraph) -> ParametricAnalysis {
             sleeve_wall_ids: h_walls,
             glue_flap_ids: h_glue,
             oblique_hinge_slopes,
+            axis_overrides: ParamAxisOverrides::default(),
         };
     }
 
@@ -781,6 +925,7 @@ pub fn analyze_dieline(planar: &PlanarGraph) -> ParametricAnalysis {
             sleeve_wall_ids: v_walls,
             glue_flap_ids: v_glue,
             oblique_hinge_slopes,
+            axis_overrides: ParamAxisOverrides::default(),
         };
     }
 
@@ -809,6 +954,7 @@ pub fn analyze_dieline(planar: &PlanarGraph) -> ParametricAnalysis {
             sleeve_wall_ids: Vec::new(),
             glue_flap_ids: HashSet::new(),
             oblique_hinge_slopes,
+            axis_overrides: ParamAxisOverrides::default(),
         };
     }
 
@@ -837,6 +983,7 @@ pub fn analyze_dieline(planar: &PlanarGraph) -> ParametricAnalysis {
             sleeve_wall_ids: h_walls,
             glue_flap_ids: h_glue,
             oblique_hinge_slopes,
+            axis_overrides: ParamAxisOverrides::default(),
         };
     }
     if v_walls.len() == 3 {
@@ -863,6 +1010,7 @@ pub fn analyze_dieline(planar: &PlanarGraph) -> ParametricAnalysis {
             sleeve_wall_ids: v_walls,
             glue_flap_ids: v_glue,
             oblique_hinge_slopes,
+            axis_overrides: ParamAxisOverrides::default(),
         };
     }
 
@@ -886,7 +1034,63 @@ pub fn analyze_dieline(planar: &PlanarGraph) -> ParametricAnalysis {
         sleeve_wall_ids: Vec::new(),
         glue_flap_ids: HashSet::new(),
         oblique_hinge_slopes,
+        axis_overrides: ParamAxisOverrides::default(),
     }
+}
+
+/// Analyzes `planar` and applies any user-pinned `Ancho` / `Largo` / `Alto` overrides.
+/// When a pinned face belongs to the 3D fold-frame graph, `dir_to_dim` is also remapped
+/// so parametric resizing scales the exact 3D direction the user designated.
+pub fn analyze_dieline_with_overrides(
+    planar: &PlanarGraph,
+    overrides: &ParamAxisOverrides,
+) -> ParametricAnalysis {
+    let mut analysis = analyze_dieline(planar);
+    if analysis.topology == BoxTopology::Empty || overrides.is_empty() {
+        return analysis;
+    }
+
+    analysis.axis_overrides = *overrides;
+    for (axis, pin_opt) in overrides.entries() {
+        let Some(pin) = pin_opt else { continue; };
+        let Some(fid) = ParamAxisOverrides::resolve_face_id(planar, pin.face_centroid) else {
+            continue;
+        };
+        let Some(face) = face_by_id(planar, fid) else {
+            continue;
+        };
+        let span = if pin.is_vertical { face_h(face) } else { face_w(face) };
+        if span <= 0.5 {
+            continue;
+        }
+
+        if let Some(&frame) = analysis.face_frames.get(&fid) {
+            let picked_dir = if pin.is_vertical { frame[1] } else { frame[0] };
+            let prev_axis_at_dir = analysis.dir_to_dim[picked_dir];
+            if prev_axis_at_dir != axis {
+                if let Some(old_dir) = analysis.dir_to_dim.iter().position(|&a| a == axis) {
+                    analysis.dir_to_dim.swap(picked_dir, old_dir);
+                    // If the swapped-out axis wasn't itself pinned, inherit the value that `axis` previously held
+                    if overrides.get(prev_axis_at_dir).is_none() {
+                        let old_val = analysis.value_for(axis);
+                        if old_val > 0.5 {
+                            analysis.set_value_for(prev_axis_at_dir, old_val);
+                            if prev_axis_at_dir == DimAxis::Height {
+                                analysis.has_height = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        analysis.set_value_for(axis, span);
+        if axis == DimAxis::Height {
+            analysis.has_height = true;
+        }
+    }
+
+    analysis
 }
 
 /// Interior cutout / hole group detected strictly inside a planar face so it translates rigidly
@@ -1097,6 +1301,7 @@ pub struct ParametricResizeResult {
     pub doc: Document,
     pub new_dieboard_group_id: Option<u64>,
     pub mapped_base_centroid: Option<Vec2>,
+    pub mapped_overrides: ParamAxisOverrides,
 }
 
 /// Applies a full parametric resize to `doc` from `source`, transforming the dieline to match
@@ -1210,14 +1415,18 @@ pub fn resize_document_parametric(
                         target_span,
                         priority: 3,
                     });
-                    // Cross-axis = Height
+                    // Cross-axis (normally Height, or user-remapped DimAxis)
+                    let cross_ax = analysis.dir_to_dim[frame[1]];
                     let h_span = face_h(wf);
-                    y_bands.push(Band {
-                        min: wf.bbox_min.y,
-                        max: wf.bbox_max.y,
-                        target_span: (h_span + th - orig_h).max(2.0),
-                        priority: 3,
-                    });
+                    if analysis.has_height || cross_ax != DimAxis::Height {
+                        let cross_ref = orig_for(cross_ax);
+                        y_bands.push(Band {
+                            min: wf.bbox_min.y,
+                            max: wf.bbox_max.y,
+                            target_span: (h_span + target_for(cross_ax) - cross_ref).max(2.0),
+                            priority: 3,
+                        });
+                    }
                 } else {
                     let ax = analysis.dir_to_dim[frame[1]];
                     let span = face_h(wf);
@@ -1229,15 +1438,56 @@ pub fn resize_document_parametric(
                         target_span,
                         priority: 3,
                     });
-                    // Cross-axis = Height
+                    // Cross-axis (normally Height, or user-remapped DimAxis)
+                    let cross_ax = analysis.dir_to_dim[frame[0]];
                     let h_span = face_w(wf);
-                    x_bands.push(Band {
-                        min: wf.bbox_min.x,
-                        max: wf.bbox_max.x,
-                        target_span: (h_span + th - orig_h).max(2.0),
-                        priority: 3,
-                    });
+                    if analysis.has_height || cross_ax != DimAxis::Height {
+                        let cross_ref = orig_for(cross_ax);
+                        x_bands.push(Band {
+                            min: wf.bbox_min.x,
+                            max: wf.bbox_max.x,
+                            target_span: (h_span + target_for(cross_ax) - cross_ref).max(2.0),
+                            priority: 3,
+                        });
+                    }
                 }
+            }
+        }
+    }
+
+    // 2b. Authoritative bands for any explicitly user-pinned faces (priority 3)
+    for (axis, pin_opt) in analysis.axis_overrides.entries() {
+        let Some(pin) = pin_opt else { continue; };
+        if !analysis.has_height && axis == DimAxis::Height {
+            continue;
+        }
+        let Some(fid) = ParamAxisOverrides::resolve_face_id(planar, pin.face_centroid) else {
+            continue;
+        };
+        let Some(pf) = face_by_id(planar, fid) else {
+            continue;
+        };
+        if pin.is_vertical {
+            let span = face_h(pf);
+            if span > 1.0 {
+                let target_span = (span + target_for(axis) - orig_for(axis)).max(2.0);
+                y_bands.push(Band {
+                    min: pf.bbox_min.y,
+                    max: pf.bbox_max.y,
+                    target_span,
+                    priority: 3,
+                });
+            }
+        } else {
+            let span = face_w(pf);
+            if span > 1.0 {
+                let target_span = (span + target_for(axis) - orig_for(axis)).max(2.0);
+                x_bands.push(Band {
+                    min: pf.bbox_min.x,
+                    max: pf.bbox_max.x,
+                    target_span,
+                    priority: 3,
+                });
             }
         }
     }
@@ -1900,11 +2150,25 @@ pub fn resize_document_parametric(
         .and_then(|bid| face_by_id(planar, bid))
         .map(|f| map_pt(f.centroid));
 
+    let map_pin = |pin: Option<ParamAxisPin>| -> Option<ParamAxisPin> {
+        pin.map(|p| ParamAxisPin {
+            face_centroid: map_pt(p.face_centroid),
+            is_vertical: p.is_vertical,
+            cross_ratio: p.cross_ratio,
+        })
+    };
+    let mapped_overrides = ParamAxisOverrides {
+        width: map_pin(analysis.axis_overrides.width),
+        length: map_pin(analysis.axis_overrides.length),
+        height: map_pin(analysis.axis_overrides.height),
+    };
+
     out_doc.mark_changed();
     Ok(ParametricResizeResult {
         doc: out_doc,
         new_dieboard_group_id: new_dieboard_gid,
         mapped_base_centroid,
+        mapped_overrides,
     })
 }
 
@@ -2321,5 +2585,74 @@ mod tests {
         assert!(labels.contains(&format!("{:.1} mm", analysis.length_mm)), "Largo {} not in {:?}", analysis.length_mm, labels);
         assert!(labels.contains(&format!("{:.1} mm", analysis.height_mm)), "Alto {} not in {:?}", analysis.height_mm, labels);
         assert!((analysis.height_mm - 61.9).abs() < 0.05, "Alto must match A3 cota 61.9, got {}", analysis.height_mm);
+    }
+
+    #[test]
+    fn test_pick_face_axis_and_manual_overrides_resize() {
+        let doc = generate_tray(&TrayParams {
+            width_mm: 120.0,
+            length_mm: 240.0,
+            height_mm: 50.0,
+            ear_mm: 25.0,
+        });
+        let planar = build_planar_graph(&doc, None);
+        let base_id = planar.base_face_id.expect("tray must have BASE");
+        let base = face_by_id(&planar, base_id).unwrap();
+        let cx = (base.bbox_min.x + base.bbox_max.x) * 0.5;
+        let cy = (base.bbox_min.y + base.bbox_max.y) * 0.5;
+        let bw = face_w(base);
+        let bh = face_h(base);
+
+        // Point close to the vertical center axis -> picks vertical span
+        let (fid_v, is_v, span_v, _) =
+            pick_face_axis_at_point(&planar, Vec2::new(cx + 2.0, cy + bh * 0.30)).unwrap();
+        assert_eq!(fid_v, base_id);
+        assert!(is_v, "Point near vertical axis must select vertical span");
+        assert!((span_v - bh).abs() < 0.1);
+
+        // Point close to the horizontal center axis -> picks horizontal span
+        let (fid_h, is_v_h, span_h, _) =
+            pick_face_axis_at_point(&planar, Vec2::new(cx + bw * 0.30, cy + 2.0)).unwrap();
+        assert_eq!(fid_h, base_id);
+        assert!(!is_v_h, "Point near horizontal axis must select horizontal span");
+        assert!((span_h - bw).abs() < 0.1);
+
+        // Pin Ancho to the longer horizontal axis (240 mm) and verify override swaps Ancho/Largo
+        let mut overrides = ParamAxisOverrides::default();
+        overrides.set(
+            DimAxis::Width,
+            Some(ParamAxisPin {
+                face_centroid: base.centroid,
+                is_vertical: false,
+                cross_ratio: 0.5,
+            }),
+        );
+        let analysis = analyze_dieline_with_overrides(&planar, &overrides);
+        assert!((analysis.width_mm - bw).abs() < 0.2);
+        assert!((analysis.length_mm - bh).abs() < 0.2);
+
+        // Resizing Ancho from bw to 300.0 must scale the horizontal span to 300.0
+        let src = ParametricSource {
+            snapshot: doc.snapshot(),
+            planar: planar.clone(),
+            analysis: analysis.clone(),
+            dieboard_group_id: None,
+            had_dieboard: false,
+            last_applied_revision: doc.revision,
+        };
+        let res = resize_document_parametric(&src, 300.0, bh, analysis.height_mm).unwrap();
+        let post_planar = build_planar_graph(&res.doc, res.mapped_base_centroid);
+        let post_analysis = analyze_dieline_with_overrides(&post_planar, &res.mapped_overrides);
+        assert!(
+            (post_analysis.width_mm - 300.0).abs() < 0.5,
+            "Overridden Ancho should resize to 300 mm, got {}",
+            post_analysis.width_mm
+        );
+        assert!(
+            (post_analysis.length_mm - bh).abs() < 0.5,
+            "Largo should stay {}, got {}",
+            bh,
+            post_analysis.length_mm
+        );
     }
 }

@@ -1306,7 +1306,7 @@ pub fn draw_align_op_icon(painter: &Painter, rect: Rect, op: crate::geometry::Al
     }
 }
 
-/// Draws a crisp Stopwatch ("cronómetro") icon for Recent Saved Files ("Recientes").
+/// Stopwatch button for recently opened designs.
 pub fn draw_recent_stopwatch_icon(painter: &Painter, rect: Rect, col: Color32) {
     let c = Pos2::new(rect.center().x, rect.center().y + rect.height() * 0.08);
     let r = (rect.width().min(rect.height()) * 0.38).max(3.5);

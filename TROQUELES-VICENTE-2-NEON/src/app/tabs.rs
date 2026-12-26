@@ -35,10 +35,7 @@ impl CadApp {
             self.tab_at(i)
                 .last_project_path
                 .as_deref()
-                .is_some_and(|p| {
-                    p == path
-                        || (cfg!(windows) && p.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
-                })
+                .is_some_and(|p| recent::same_file(p, path))
         })
     }
 

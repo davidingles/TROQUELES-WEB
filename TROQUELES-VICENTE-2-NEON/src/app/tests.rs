@@ -1,6 +1,184 @@
 use super::*;
 use std::fs;
 
+fn test_project(name: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("tv2-{}-{name}", std::process::id()));
+    fs::write(&path, serde_json::to_vec(&Document::new()).unwrap()).unwrap();
+    path
+}
+
+fn ctrl_s(app: &mut CadApp, ctx: &egui::Context) {
+    let mut event = key_down(Key::S);
+    if let egui::Event::Key { modifiers, .. } = &mut event {
+        *modifiers = egui::Modifiers::CTRL;
+    }
+    shortcut_frame(app, ctx, vec![event]);
+}
+
+#[test]
+fn ctrl_s_updates_only_the_active_project_and_keeps_open_order() {
+    let ctx = egui::Context::default();
+    let mut app = CadApp::default();
+    let a = test_project("edición.tv2.JSON");
+    let b = test_project("otro.json");
+    let original_b = fs::read(&b).unwrap();
+    app.open_recent_file(&ctx, a.clone());
+    app.open_recent_file(&ctx, b.clone());
+    app.switch_tab(0);
+    app.doc.add_guide(GuideOrientation::Horizontal(15.75));
+    app.board_thickness_mm = 2.5;
+    assert!(app.has_unsaved_changes());
+    ctrl_s(&mut app, &ctx);
+    assert!(!app.has_unsaved_changes(), "{}", app.status);
+    assert_eq!(app.last_project_path.as_ref(), Some(&a));
+    let on_disk = project::load(&a, 4096).unwrap();
+    assert_eq!(on_disk.document.guides[0].orientation, GuideOrientation::Horizontal(15.75));
+    assert_eq!(on_disk.workspace.unwrap().thickness_mm, 2.5);
+    assert_eq!(fs::read(&b).unwrap(), original_b);
+    assert_eq!(app.recent_files.entries, [b.clone(), a.clone()]);
+    assert!(!app.save_project_to(b.clone()));
+    assert_eq!(app.last_project_path.as_ref(), Some(&a));
+    app.next_tab();
+    app.doc.add_guide(GuideOrientation::Vertical(22.));
+    ctrl_s(&mut app, &egui::Context::default());
+    assert_eq!(project::load(&b, 4096).unwrap().document.guides[0].orientation, GuideOrientation::Vertical(22.));
+    fs::remove_file(a).unwrap();
+    fs::remove_file(b).unwrap();
+}
+
+#[test]
+fn ctrl_s_and_save_menu_update_the_same_project_without_changing_its_name() {
+    let ctx = egui::Context::default();
+    let mut app = CadApp::default();
+    let path = test_project("menu.json");
+    app.open_recent_file(&ctx, path.clone());
+    app.doc.add_guide(GuideOrientation::Vertical(3.));
+    cad_frame(&mut app, &ctx, vec![]);
+    let button = ctx.read_response(egui::Id::new("save_export_button")).unwrap();
+    click_canvas(&mut app, &ctx, button.rect.center(), egui::PointerButton::Primary);
+    let frame = cad_frame(&mut app, &ctx, vec![]);
+    let option = |label: &str| frame.shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Text(t) if t.galley.text() == label && s.clip_rect.contains(t.pos) => Some(t.pos),
+        _ => None,
+    }).unwrap_or_else(|| panic!("Falta la opción {label}"));
+    let save = option("Guardar proyecto  Ctrl+S");
+    assert!(option("Guardar como…").y > save.y);
+    click_canvas(&mut app, &ctx, save + egui::vec2(4., 5.), egui::PointerButton::Primary);
+    assert_eq!(project::load(&path,4096).unwrap().document.guides.len(), 1);
+    app.doc.add_guide(GuideOrientation::Vertical(12.));
+    ctrl_s(&mut app, &ctx);
+    assert_eq!(project::load(&path,4096).unwrap().document.guides.len(), 2);
+    assert_eq!(app.last_project_path.as_ref(), Some(&path));
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn ctrl_s_preserves_imports_and_tracks_the_save_as_destination() {
+    let ctx = egui::Context::default();
+    let mut app = CadApp::default();
+    assert!(app.project_save_target().is_none());
+    for ext in ["cim", "DWG", "svg", "dxf", "pdf", "AI"] {
+        app.last_project_path = Some(PathBuf::from(format!("original.{ext}")));
+        assert!(app.project_save_target().is_none());
+    }
+    let source = std::env::temp_dir().join(format!("tv2-save-as-{}.cim", std::process::id()));
+    let data = io_cad::cim::tests::example();
+    fs::write(&source, &data).unwrap();
+    app.last_project_path = None;
+    app.open_recent_file(&ctx, source.clone());
+    assert!(!app.save_project_to(source.clone()));
+    let saved = source.with_extension("tv2.json");
+    assert!(app.save_project_to(saved.clone()));
+    app.doc.add_guide(GuideOrientation::Vertical(77.));
+    ctrl_s(&mut app, &ctx);
+    assert_eq!(project::load(&saved,4096).unwrap().document.guides.last().unwrap().orientation, GuideOrientation::Vertical(77.));
+    assert_eq!(fs::read(&source).unwrap(), data);
+    assert_eq!(app.recent_files.entries, [source.clone()]);
+    fs::remove_file(source).unwrap();
+    fs::remove_file(saved).unwrap();
+}
+
+#[test]
+fn ctrl_s_failure_leaves_unsaved_changes_and_the_original_target() {
+    let ctx = egui::Context::default();
+    let mut app = CadApp::default();
+    let path = std::env::temp_dir().join(format!("tv2-missing-parent-{}", std::process::id())).join("caja.json");
+    app.last_project_path = Some(path.clone());
+    app.doc.add_guide(GuideOrientation::Vertical(2.));
+    ctrl_s(&mut app, &ctx);
+    assert!(app.status.contains("No se pudo guardar"));
+    assert!(app.has_unsaved_changes());
+    assert_eq!(app.last_project_path.as_ref(), Some(&path));
+    assert!(app.recent_files.entries.is_empty());
+}
+
+#[test]
+fn recent_ten_unmodified_opens_survive_restart_and_both_clocks_work() {
+    let ctx = egui::Context::default();
+    let mut app = CadApp::default();
+    let settings = std::env::temp_dir().join(format!("tv2-history-{}.json", std::process::id()));
+    let legacy = settings.with_extension("missing");
+    app.recent_files = recent::History::from_file(settings.clone(), &legacy);
+    let paths: Vec<_> = (0..12).map(|i| test_project(&format!("sin-cambios-{i}.json"))).collect();
+    let untouched = fs::read(&paths[5]).unwrap();
+    for path in &paths {
+        app.open_recent_file(&ctx, path.clone());
+        assert!(!app.has_unsaved_changes());
+    }
+    let expected: Vec<_> = paths.iter().rev().take(10).cloned().collect();
+    assert_eq!(app.recent_files.entries, expected);
+    let bad = settings.with_extension("bad.json");
+    fs::write(&bad, b"{").unwrap();
+    app.open_recent_file(&ctx, bad.clone());
+    assert_eq!(app.recent_files.entries, expected);
+    app.open_recent_file(&ctx, paths[5].clone());
+    assert_eq!(app.tab_number, 6);
+    assert_eq!(app.recent_files.entries.len(), 10);
+    assert_eq!(app.recent_files.entries[0], paths[5]);
+    assert_eq!(app.recent_files.entries[1], paths[11]);
+    assert_eq!(fs::read(&paths[5]).unwrap(), untouched);
+    let mut restarted = CadApp::default();
+    restarted.recent_files = recent::History::from_file(settings.clone(), &legacy);
+    assert_eq!(restarted.recent_files.entries, app.recent_files.entries);
+    cad_frame(&mut restarted, &ctx, vec![]);
+    cad_frame(&mut restarted, &ctx, vec![]);
+    for (i, button) in ["recent_projects", "recent_search"].iter().enumerate() {
+        let response = ctx.read_response(egui::Id::new(*button)).unwrap();
+        let wanted = restarted.recent_files.entries[9].clone();
+        click_canvas(&mut restarted, &ctx, response.rect.center(), egui::PointerButton::Primary);
+        let frame = cad_frame(&mut restarted, &ctx, vec![]);
+        let rows: Vec<_> = frame.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text().contains(".  tv2-") && s.clip_rect.contains(t.pos) => Some(t.pos),
+            _ => None,
+        }).collect();
+        assert_eq!(rows.len(), 10, "{button}");
+        if i == 0 {
+            click_canvas(&mut restarted, &ctx, rows[9] + egui::vec2(12., 5.), egui::PointerButton::Primary);
+        } else {
+            cad_frame(&mut restarted, &ctx, vec![key_down(Key::ArrowUp)]);
+            cad_frame(&mut restarted, &ctx, vec![key_down(Key::Enter)]);
+        }
+        assert_eq!(restarted.last_project_path.as_ref(), Some(&wanted), "{button}");
+        assert_eq!(restarted.recent_files.entries[0], wanted);
+    }
+    for path in paths { fs::remove_file(path).unwrap(); }
+    fs::remove_file(bad).unwrap();
+    fs::remove_file(settings).unwrap();
+}
+
+#[test]
+fn recent_imports_old_list_and_keeps_ai_pdf_and_cim_without_duplicates() {
+    let old = std::env::temp_dir().join(format!("tv2-legacy-{}.json", std::process::id()));
+    let new = old.with_extension("new.json");
+    fs::write(&old, br#"["caja.ai","dibujo.PDF","plano.cim","caja.ai","invalido.jpg","troquel.DWG","archivo.dxf","logo.svg","prueba.json"]"#).unwrap();
+    let history = recent::History::from_file(new.clone(), &old);
+    assert_eq!(history.entries.len(), 7);
+    assert_eq!(history.entries[1], PathBuf::from("dibujo.PDF"));
+    assert_eq!(recent::History::from_file(new.clone(), &old).entries, history.entries);
+    fs::remove_file(old).unwrap();
+    fs::remove_file(new).unwrap();
+}
+
 #[test]
 fn dropped_cim_preserves_work_layers_and_editable_vectors() {
     let ctx = egui::Context::default();
@@ -31,7 +209,7 @@ fn dropped_cim_preserves_work_layers_and_editable_vectors() {
     drop_file(&mut app);
     assert_eq!(app.tab_number, 2);
     assert_eq!(app.last_project_path.as_ref(), Some(&path));
-    assert!(app.recent_files.contains(&path));
+    assert!(app.recent_files.entries.contains(&path));
     assert!(!app.has_unsaved_changes());
     let visible = app.visible_export();
     assert_eq!(visible.segments.len(), 2);

@@ -705,46 +705,6 @@ pub fn delete_stamp(path: &Path) -> Result<(), String> {
 }
 
 // ============================================================================
-// RECENT SAVED FILES (Last 5 saved files persisted in recent_files.json)
-// ============================================================================
-
-pub fn recent_files_path() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            return dir.join("recent_files.json");
-        }
-    }
-    PathBuf::from("recent_files.json")
-}
-
-pub fn load_recent_files() -> Vec<PathBuf> {
-    let path = recent_files_path();
-    let Ok(text) = fs::read_to_string(&path) else {
-        return Vec::new();
-    };
-    let list: Vec<String> = serde_json::from_str(&text).unwrap_or_default();
-    list.into_iter().map(PathBuf::from)
-        .filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
-            ["svg", "dxf", "dwg", "cim", "json"].iter().any(|e| ext.eq_ignore_ascii_case(e))
-        }))
-        .take(5)
-        .collect()
-}
-
-pub fn record_recent_file(saved_path: &Path) -> Vec<PathBuf> {
-    let mut list = load_recent_files();
-    let norm = saved_path.to_path_buf();
-    list.retain(|p| p != &norm);
-    list.insert(0, norm);
-    list.truncate(5);
-    let strings: Vec<String> = list.iter().map(|p| p.to_string_lossy().to_string()).collect();
-    if let Ok(json) = serde_json::to_string_pretty(&strings) {
-        let _ = fs::write(recent_files_path(), json);
-    }
-    list
-}
-
-// ============================================================================
 // DATABASE OF DIELINES (5 CATEGORIES: ESTUCHES, BANDEJAS, CAJAS, PACK MASTER, OTROS)
 // ============================================================================
 

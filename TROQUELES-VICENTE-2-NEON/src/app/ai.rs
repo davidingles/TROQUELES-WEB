@@ -99,7 +99,7 @@ impl CadApp {
                 } else {
                     self.prepare_tab();
                     self.import_ai(ctx, *data);
-                    self.record_recent_saved(&job.path);
+                    self.recent_files.opened(&job.path);
                     self.last_project_path = Some(job.path);
                 }
             }

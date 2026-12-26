@@ -162,7 +162,7 @@ pub fn save(path: &Path, project: &Project<&Document>) -> Result<(), String> {
 }
 
 // A failed serialization, flush or rename leaves the last saved file intact.
-fn write_atomic(
+pub(crate) fn write_atomic(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<fs::File>) -> std::io::Result<()>,
 ) -> std::io::Result<()> {

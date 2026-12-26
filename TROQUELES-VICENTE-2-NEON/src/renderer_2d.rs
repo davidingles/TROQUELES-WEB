@@ -3246,6 +3246,7 @@ pub fn draw_planar_overlay(
     area_name_size: f32,
     dims_mode: DimsMode,
     dims_size: f32,
+    param_overrides: &crate::parametric::ParamAxisOverrides,
 ) {
     let draw_rect = Rect::from_min_max(
         Pos2::new(canvas_rect.min.x + RULER_SIZE, canvas_rect.min.y + RULER_SIZE),
@@ -3401,6 +3402,22 @@ pub fn draw_planar_overlay(
         let ext_mm = 34.0_f64 / cam.zoom.max(0.05);
         let auto_dims = collect_visible_auto_dims(planar, dims_mode, ext_mm);
         for ad in auto_dims {
+            // Avoid duplicating a green auto-cota on a face+orientation that already has a manual Ancho/Largo/Alto cota
+            if dims_mode == DimsMode::Principales && !ad.is_overall && !param_overrides.is_empty() {
+                let mid = Vec2::new((ad.p1.x + ad.p2.x) * 0.5, (ad.p1.y + ad.p2.y) * 0.5);
+                if let Some(ad_fid) = planar.face_at_point(mid) {
+                    let covered = param_overrides.entries().iter().any(|(_, pin_opt)| {
+                        pin_opt.is_some_and(|pin| {
+                            pin.is_vertical == ad.is_vertical
+                                && crate::parametric::ParamAxisOverrides::resolve_face_id(planar, pin.face_centroid)
+                                    == Some(ad_fid)
+                        })
+                    });
+                    if covered {
+                        continue;
+                    }
+                }
+            }
             let sa = cam.world_to_screen(canvas_rect, ad.p1);
             let sb = cam.world_to_screen(canvas_rect, ad.p2);
             let min_px = if ad.is_overall {
@@ -3599,6 +3616,306 @@ pub fn draw_dimension_hover_area_overlay(
                 Align2::LEFT_CENTER,
             );
         }
+    }
+}
+
+/// Accent color for each logical packaging dimension axis (matches the top-left HUD).
+pub fn param_axis_color(axis: crate::parametric::DimAxis, light_canvas: bool) -> Color32 {
+    match (axis, light_canvas) {
+        (crate::parametric::DimAxis::Width, true) => Color32::from_rgb(0x03, 0x69, 0xa1),
+        (crate::parametric::DimAxis::Width, false) => Color32::from_rgb(0x38, 0xbd, 0xf8),
+        (crate::parametric::DimAxis::Length, true) => Color32::from_rgb(0x15, 0x80, 0x3d),
+        (crate::parametric::DimAxis::Length, false) => Color32::from_rgb(0x4a, 0xde, 0x80),
+        (crate::parametric::DimAxis::Height, true) => Color32::from_rgb(0xb4, 0x53, 0x09),
+        (crate::parametric::DimAxis::Height, false) => Color32::from_rgb(0xfb, 0xbf, 0x24),
+    }
+}
+
+/// Draws a crisp red pointer cursor at `pos` when picking Ancho / Largo / Alto on the 2D canvas.
+pub fn draw_red_pointer_cursor(painter: &Painter, pos: Pos2, light_canvas: bool) {
+    let fill = Color32::from_rgb(0xef, 0x44, 0x44);
+    let outline = if light_canvas {
+        Color32::from_rgb(0x7f, 0x1d, 0x1d)
+    } else {
+        Color32::WHITE
+    };
+    // Classic arrow pointer polygon with tip anchored exactly at `pos`
+    let arrow = vec![
+        pos,
+        pos + EguiVec2::new(0.0, 17.5),
+        pos + EguiVec2::new(4.2, 13.5),
+        pos + EguiVec2::new(7.4, 20.0),
+        pos + EguiVec2::new(10.0, 18.7),
+        pos + EguiVec2::new(6.8, 12.2),
+        pos + EguiVec2::new(12.2, 12.2),
+    ];
+    // Draw triangle fan from interior point or simple closed fill via convex decomposition
+    let body = vec![arrow[0], arrow[1], arrow[2], arrow[6]];
+    let tail = vec![arrow[2], arrow[3], arrow[4], arrow[5]];
+    painter.add(egui::Shape::convex_polygon(body, fill, Stroke::NONE));
+    painter.add(egui::Shape::convex_polygon(tail, fill, Stroke::NONE));
+    painter.add(egui::Shape::closed_line(arrow, Stroke::new(1.3_f32, outline)));
+    // Subtle precision dot at tip
+    painter.circle_filled(pos, 1.8, outline);
+}
+
+/// When the user is picking Ancho / Largo / Alto on the 2D canvas, highlights the hovered planar
+/// area and draws BOTH of its axes with dotted/dashed lines, emphasizing the axis closest to the cursor.
+pub fn draw_param_axis_hover_overlay(
+    painter: &Painter,
+    canvas_rect: Rect,
+    cam: &Camera2D,
+    planar: &PlanarGraph,
+    world_mouse: Vec2,
+    picking_axis: crate::parametric::DimAxis,
+    light_canvas: bool,
+    dims_size: f32,
+) {
+    let Some((fid, pick_vertical, _span_mm, _cross_ratio)) =
+        crate::parametric::pick_face_axis_at_point(planar, world_mouse)
+    else {
+        return;
+    };
+    let Some(face) = planar.faces.iter().find(|f| f.id == fid) else {
+        return;
+    };
+    let Some((fmin, fmax)) = face_poly_bounds(&face.polygon) else {
+        return;
+    };
+
+    let draw_rect = Rect::from_min_max(
+        Pos2::new(canvas_rect.min.x + RULER_SIZE, canvas_rect.min.y + RULER_SIZE),
+        canvas_rect.max,
+    );
+    let p = painter.with_clip_rect(draw_rect);
+
+    let active_red = if light_canvas {
+        Color32::from_rgb(0xdc, 0x26, 0x26)
+    } else {
+        Color32::from_rgb(0xf8, 0x71, 0x71)
+    };
+    let inactive_col = if light_canvas {
+        Color32::from_rgba_unmultiplied(0xdc, 0x26, 0x26, 115)
+    } else {
+        Color32::from_rgba_unmultiplied(0xfc, 0xa5, 0xa5, 115)
+    };
+    let tint_col = if light_canvas {
+        Color32::from_rgba_unmultiplied(0xef, 0x44, 0x44, 24)
+    } else {
+        Color32::from_rgba_unmultiplied(0xef, 0x44, 0x44, 20)
+    };
+    let pill_bg = if light_canvas {
+        Color32::from_rgba_unmultiplied(0xdc, 0x26, 0x26, 236)
+    } else {
+        Color32::from_rgba_unmultiplied(0xb9, 0x1c, 0x1c, 236)
+    };
+
+    // Subtle red tint over the hovered area
+    let pts: Vec<Pos2> = face
+        .polygon
+        .iter()
+        .map(|&v| cam.world_to_screen(canvas_rect, v))
+        .collect();
+    if pts.len() >= 3 {
+        draw_filled_polygon(&p, &pts, tint_col);
+    }
+
+    let fw = fmax.x - fmin.x;
+    let fh = fmax.y - fmin.y;
+    let cx = (fmin.x + fmax.x) * 0.5;
+    let cy = (fmin.y + fmax.y) * 0.5;
+    let font_sz = dims_size.clamp(11.0, 18.0);
+
+    let draw_axis_line = |sa: Pos2, sb: Pos2, is_active: bool, label: String, is_vert: bool| {
+        let stroke = if is_active {
+            Stroke::new(2.2_f32, active_red)
+        } else {
+            Stroke::new(1.25_f32, inactive_col)
+        };
+        draw_dashed_line(&p, sa, sb, stroke, if is_active { 5.0 } else { 3.5 }, 3.5);
+
+        let delta = sb - sa;
+        let len_px = delta.length();
+        if is_active && len_px > 14.0 {
+            let u = delta / len_px;
+            let perp = EguiVec2::new(-u.y, u.x);
+            let arrow_len = 8.0_f32;
+            let arrow_w = 3.2_f32;
+            let a_base = sa + u * arrow_len;
+            p.add(egui::Shape::convex_polygon(
+                vec![sa, a_base + perp * arrow_w, a_base - perp * arrow_w],
+                active_red,
+                Stroke::NONE,
+            ));
+            let b_base = sb - u * arrow_len;
+            p.add(egui::Shape::convex_polygon(
+                vec![sb, b_base + perp * arrow_w, b_base - perp * arrow_w],
+                active_red,
+                Stroke::NONE,
+            ));
+        }
+
+        if len_px >= 10.0 {
+            if is_active {
+                let galley = p.layout_no_wrap(label, FontId::proportional(font_sz), Color32::WHITE);
+                let pad = EguiVec2::new(6.0, 2.5);
+                let mid = if is_vert {
+                    Pos2::new(sa.x + galley.size().x * 0.5 + pad.x + 8.0, (sa.y + sb.y) * 0.5)
+                } else {
+                    Pos2::new((sa.x + sb.x) * 0.5, sa.y - galley.size().y * 0.5 - pad.y - 6.0)
+                };
+                let pill = Rect::from_center_size(mid, galley.size() + pad * 2.0);
+                p.rect_filled(pill, 4.0, pill_bg);
+                p.galley(pill.min + pad, galley, Color32::WHITE);
+            } else {
+                let pos = if is_vert {
+                    Pos2::new(sa.x + 5.0, sa.y + (sb.y - sa.y) * 0.30)
+                } else {
+                    Pos2::new(sa.x + (sb.x - sa.x) * 0.30, sa.y - 4.0)
+                };
+                p.text(
+                    pos,
+                    if is_vert { Align2::LEFT_CENTER } else { Align2::CENTER_BOTTOM },
+                    label,
+                    FontId::proportional((font_sz * 0.90).max(10.0)),
+                    inactive_col,
+                );
+            }
+        }
+    };
+
+    // Draw inactive axis first, then active axis on top
+    let h_sa = cam.world_to_screen(canvas_rect, Vec2::new(fmin.x, cy));
+    let h_sb = cam.world_to_screen(canvas_rect, Vec2::new(fmax.x, cy));
+    let v_sa = cam.world_to_screen(canvas_rect, Vec2::new(cx, fmin.y));
+    let v_sb = cam.world_to_screen(canvas_rect, Vec2::new(cx, fmax.y));
+
+    if pick_vertical {
+        if fw > 0.5 {
+            draw_axis_line(h_sa, h_sb, false, format!("{fw:.1} mm"), false);
+        }
+        if fh > 0.5 {
+            draw_axis_line(
+                v_sa,
+                v_sb,
+                true,
+                format!("{}: {:.1} mm", picking_axis.label_es(), fh),
+                true,
+            );
+        }
+    } else {
+        if fh > 0.5 {
+            draw_axis_line(v_sa, v_sb, false, format!("{fh:.1} mm"), true);
+        }
+        if fw > 0.5 {
+            draw_axis_line(
+                h_sa,
+                h_sb,
+                true,
+                format!("{}: {:.1} mm", picking_axis.label_es(), fw),
+                false,
+            );
+        }
+    }
+}
+
+/// Renders the user-placed cotas for manually assigned Ancho / Largo / Alto axes.
+pub fn draw_param_axis_pins(
+    painter: &Painter,
+    canvas_rect: Rect,
+    cam: &Camera2D,
+    planar: &PlanarGraph,
+    overrides: &crate::parametric::ParamAxisOverrides,
+    light_canvas: bool,
+    dims_size: f32,
+) {
+    if overrides.is_empty() {
+        return;
+    }
+    let draw_rect = Rect::from_min_max(
+        Pos2::new(canvas_rect.min.x + RULER_SIZE, canvas_rect.min.y + RULER_SIZE),
+        canvas_rect.max,
+    );
+    let p = painter.with_clip_rect(draw_rect);
+    let font_sz = dims_size.clamp(11.0, 18.0);
+    let badge_bg = if light_canvas {
+        Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 224)
+    } else {
+        Color32::from_rgba_unmultiplied(0x0f, 0x17, 0x2a, 224)
+    };
+
+    for (axis, pin_opt) in overrides.entries() {
+        let Some(pin) = pin_opt else { continue; };
+        let Some(fid) = crate::parametric::ParamAxisOverrides::resolve_face_id(planar, pin.face_centroid) else {
+            continue;
+        };
+        let Some(face) = planar.faces.iter().find(|f| f.id == fid) else {
+            continue;
+        };
+        let Some((fmin, fmax)) = face_poly_bounds(&face.polygon) else {
+            continue;
+        };
+
+        let fw = fmax.x - fmin.x;
+        let fh = fmax.y - fmin.y;
+        let (p1, p2, span) = if pin.is_vertical {
+            if fh <= 0.5 {
+                continue;
+            }
+            let x = fmin.x + fw * pin.cross_ratio.clamp(0.18, 0.82);
+            (Vec2::new(x, fmin.y), Vec2::new(x, fmax.y), fh)
+        } else {
+            if fw <= 0.5 {
+                continue;
+            }
+            let y = fmin.y + fh * pin.cross_ratio.clamp(0.18, 0.82);
+            (Vec2::new(fmin.x, y), Vec2::new(fmax.x, y), fw)
+        };
+
+        let sa = cam.world_to_screen(canvas_rect, p1);
+        let sb = cam.world_to_screen(canvas_rect, p2);
+        let delta = sb - sa;
+        let len_px = delta.length();
+        if len_px < 4.0 {
+            continue;
+        }
+
+        let col = param_axis_color(axis, light_canvas);
+        p.line_segment([sa, sb], Stroke::new(1.8_f32, col));
+
+        if len_px > 14.0 {
+            let u = delta / len_px;
+            let perp = EguiVec2::new(-u.y, u.x);
+            let arrow_len = 7.5_f32;
+            let arrow_w = 2.9_f32;
+            let a_base = sa + u * arrow_len;
+            p.add(egui::Shape::convex_polygon(
+                vec![sa, a_base + perp * arrow_w, a_base - perp * arrow_w],
+                col,
+                Stroke::NONE,
+            ));
+            let b_base = sb - u * arrow_len;
+            p.add(egui::Shape::convex_polygon(
+                vec![sb, b_base + perp * arrow_w, b_base - perp * arrow_w],
+                col,
+                Stroke::NONE,
+            ));
+        }
+
+        let label = format!("{}: {:.1} mm", axis.label_es(), span);
+        let galley = p.layout_no_wrap(label, FontId::proportional(font_sz), col);
+        let pad = EguiVec2::new(5.0, 2.0);
+        let label_center = if pin.is_vertical {
+            // Offset slightly away from center (38%) so vertical & horizontal labels on the same face never collide
+            let y_mid = sa.y + (sb.y - sa.y) * 0.38;
+            Pos2::new(sa.x + galley.size().x * 0.5 + pad.x + 6.0, y_mid)
+        } else {
+            Pos2::new((sa.x + sb.x) * 0.5, sa.y - galley.size().y * 0.5 - pad.y - 4.0)
+        };
+        let pill = Rect::from_center_size(label_center, galley.size() + pad * 2.0);
+        p.rect_filled(pill, 4.0, badge_bg);
+        p.rect_stroke(pill, 4.0, Stroke::new(1.0_f32, col), egui::StrokeKind::Inside);
+        p.galley(pill.min + pad, galley, col);
     }
 }
 

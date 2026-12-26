@@ -15,7 +15,7 @@ use crate::model::{
     StrokeKind, TextItem, Vec2,
 };
 use crate::palletize::{self, PalletKind, PalletSolution, PinnedPallet};
-use crate::parametric::{self, BoxTopology, ParametricSource};
+use crate::parametric::{self, BoxTopology, DimAxis, ParamAxisOverrides, ParamAxisPin, ParametricSource};
 use crate::parts::{self, AppliedPartOp, PartKind, PartsState};
 use crate::photo_3d::{PhotoArtworkRef, PhotoRenderParams, PhotoRenderer3D};
 use crate::planar::PlanarGraph;
@@ -35,6 +35,7 @@ mod ai;
 mod canvas_input;
 mod folders;
 mod placement;
+mod recent;
 mod toolbar;
 mod tabs;
 mod dwg_search;
@@ -1023,7 +1024,7 @@ pub struct CadApp {
     pub last_smart_guides: SmartGuidesResult,
     pub suppress_select_release_click: bool,
     pub stroke_color_toggle_mode: bool,
-    pub recent_files: Vec<PathBuf>,
+    recent_files: recent::History,
     pub show_pdf_modal: bool,
     pub pdf_page_mode: io_cad::PdfPageMode,
     pub show_publish_modal: bool,
@@ -1047,6 +1048,8 @@ pub struct CadApp {
     pub param_source: Option<ParametricSource>,
     pub param_topology: BoxTopology,
     pub param_has_height: bool,
+    pub param_axis_overrides: ParamAxisOverrides,
+    pub picking_param_axis: Option<DimAxis>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1298,7 +1301,7 @@ impl Default for CadApp {
             last_smart_guides: SmartGuidesResult::default(),
             suppress_select_release_click: false,
             stroke_color_toggle_mode: false,
-            recent_files: templates::load_recent_files(),
+            recent_files: recent::History::default(),
             show_pdf_modal: false,
             pdf_page_mode: io_cad::PdfPageMode::Scale1to1,
             show_publish_modal: false,
@@ -1321,6 +1324,8 @@ impl Default for CadApp {
             param_source: None,
             param_topology: BoxTopology::Empty,
             param_has_height: false,
+            param_axis_overrides: ParamAxisOverrides::default(),
+            picking_param_axis: None,
         }
     }
 }
@@ -1375,6 +1380,7 @@ impl CadApp {
         let mut app = Self::default();
         app.part_placement = part_options::Placement::load();
         app.folders = folders::Folders::load();
+        app.recent_files = recent::History::load();
         if let Some(rs) = &cc.wgpu_render_state {
             let info = rs.adapter.get_info();
             app.gpu_info = format!("{} ({:?})", info.name, info.backend);
@@ -1382,7 +1388,7 @@ impl CadApp {
         }
         if let Some(path) = std::env::args_os().nth(1).map(PathBuf::from) {
             if path.is_file() {
-                app.open_recent_file(&cc.egui_ctx, path);
+                app.open_recent_file(&cc.egui_ctx, std::path::absolute(&path).unwrap_or(path));
             }
         }
         app
@@ -1401,6 +1407,7 @@ impl CadApp {
         self.selection_offset_input = None;
         self.tool = next;
         self.draft = None;
+        self.picking_param_axis = None;
         self.last_smart_guides = SmartGuidesResult::default();
         self.typed_buf.clear();
         self.star_wheel_accum = 0.0;
@@ -1517,6 +1524,7 @@ impl CadApp {
             || self.picking_support
             || self.fold_pick_mode != FoldPickMode::None
             || self.parts.picking_face
+            || self.picking_param_axis.is_some()
     }
 
     #[inline]
@@ -3431,7 +3439,10 @@ impl CadApp {
             return;
         }
         match shortcut {
-            Some(Key::S) => return self.action_save_project(),
+            Some(Key::S) => {
+                self.action_save_project();
+                return;
+            }
             Some(Key::O) => return self.action_open_any(ctx),
             Some(Key::N) => return self.new_tab(),
             Some(key @ (Key::W | Key::Q)) => {
@@ -9173,6 +9184,8 @@ impl CadApp {
         self.param_source = None;
         self.param_synced_rev = u64::MAX;
         self.param_synced_base = None;
+        self.param_axis_overrides.clear();
+        self.picking_param_axis = None;
         self.parts.reset_all();
         self.library.active_model_num = None;
         // The group survives saving a project, but the editor's runtime ID does not.
@@ -9245,21 +9258,15 @@ impl CadApp {
         self.clean_project = Some(self.project_signature());
     }
 
-    fn record_recent_saved(&mut self, path: &std::path::Path) {
-        self.recent_files = templates::record_recent_file(path);
-    }
-
     fn handle_project_drop(&mut self, ctx: &egui::Context) {
         let files = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
         match files.as_slice() {
             [] => {}
             [file] => match &file.path {
-                Some(path) if path.extension().is_some_and(|ext| {
-                    ["json", "dwg", "cim"].iter().any(|kind| ext.eq_ignore_ascii_case(kind))
-                }) => {
+                Some(path) if recent::supported(path) => {
                     self.open_recent_file(ctx, path.clone());
                 }
-                _ => self.status = "Arrastra un proyecto .json o un dibujo .dwg o .cim desde el Explorador.".into(),
+                _ => self.status = "Arrastra un proyecto JSON o un diseño AI, PDF, SVG, DXF, DWG o CIM.".into(),
             },
             _ => self.status = "Suelta un solo archivo cada vez.".into(),
         }
@@ -9268,10 +9275,12 @@ impl CadApp {
     fn open_recent_file(&mut self, ctx: &egui::Context, path: PathBuf) {
         if let Some(index) = self.open_tab_for(&path) {
             self.switch_tab(index);
+            self.recent_files.opened(&path);
             return;
         }
         if !path.exists() {
             self.status = format!("El archivo reciente ya no existe: {}", path.display());
+            self.import_notice_until = Some(Instant::now() + std::time::Duration::from_secs(8));
             return;
         }
         let ext = path
@@ -9297,7 +9306,7 @@ impl CadApp {
                     self.sync_hidden_vectors();
                     self.view_mode = ViewMode::Mode2D;
                     self.clean_project = Some(self.project_signature());
-                    self.record_recent_saved(&path);
+                    self.recent_files.opened(&path);
                     self.last_project_path = Some(path);
                     self.status = format!("CIM · {name} · {} cortes · {} hendidos · mm", data.cuts, data.folds);
                     if self.layers.filtered() {
@@ -9331,14 +9340,17 @@ impl CadApp {
             Ok(project) => {
                 self.prepare_tab();
                 self.restore_project(ctx, project);
-                self.record_recent_saved(&path);
+                self.recent_files.opened(&path);
                 self.last_project_path = Some(path);
                 self.status = format!("Diseño abierto: '{name}' ({} trazos).", self.doc.segments.len());
                 if skipped > 0 {
                     self.status.push_str(&format!(" DWG · {skipped} entidades sin importar."));
                 }
             }
-            Err(e) => self.status = e,
+            Err(e) => {
+                self.status = e;
+                self.import_notice_until = Some(Instant::now() + std::time::Duration::from_secs(8));
+            }
         }
     }
 
@@ -9576,7 +9588,6 @@ public class MapiHelper {{\n\
         match std::fs::write(&path, svg) {
             Ok(_) => {
                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("troquel.svg").to_string();
-                self.record_recent_saved(&path);
                 self.status = format!("SVG 1:1 mm exportado: '{name}'.");
             }
             Err(e) => self.status = format!("Error exportando SVG: {e}"),
@@ -9596,7 +9607,6 @@ public class MapiHelper {{\n\
         match std::fs::write(&path, dxf) {
             Ok(_) => {
                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("troquel.dxf").to_string();
-                self.record_recent_saved(&path);
                 self.status = format!("DXF 1:1 mm exportado: '{name}'.");
             }
             Err(e) => self.status = format!("Error exportando DXF: {e}"),
@@ -9675,15 +9685,27 @@ public class MapiHelper {{\n\
             .set_buttons(rfd::MessageButtons::YesNoCancel)
             .show()
         {
-            rfd::MessageDialogResult::Yes => self.save_project_dialog(),
+            rfd::MessageDialogResult::Yes => self.action_save_project(),
             rfd::MessageDialogResult::No => true,
             _ => false,
         }
     }
 
-    fn action_save_project(&mut self) {
+    // Imported artwork also has a tab path. Only native projects can be
+    // updated in place without replacing another format with JSON.
+    fn project_save_target(&self) -> Option<&std::path::Path> {
+        self.last_project_path.as_deref().filter(|path| {
+            path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        })
+    }
+
+    fn action_save_project(&mut self) -> bool {
         self.commit_text_edit();
-        self.save_project_dialog();
+        if let Some(path) = self.project_save_target() {
+            self.save_project_to(path.to_owned())
+        } else {
+            self.save_project_dialog()
+        }
     }
 
     fn save_project_dialog(&mut self) -> bool {
@@ -9693,10 +9715,22 @@ public class MapiHelper {{\n\
             .map(|stem| format!("{}.tv2.json", stem.trim_end_matches(".tv2")))
             .unwrap_or_else(|| "proyecto.tv2.json".to_string());
         let dialog = self.project_dialog()
-            .set_title("Guardar proyecto Troqueles Vicente 2.0")
+            .set_title("Guardar proyecto como…")
             .set_file_name(suggested)
             .add_filter("Proyecto Troqueles Vicente 2.0", &["json"]);
-        let Some(path) = self.folders.save(dialog) else { return false };
+        let Some(mut path) = self.folders.save(dialog) else { return false };
+        if path.extension().is_none() {
+            path.set_extension("json");
+        }
+        self.save_project_to(path)
+    }
+
+    fn save_project_to(&mut self, path: PathBuf) -> bool {
+        self.import_notice_until = Some(Instant::now() + std::time::Duration::from_secs(5));
+        if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json")) {
+            self.status = "Elige un nombre terminado en .tv2.json para guardar el proyecto.".into();
+            return false;
+        }
         if self.open_tab_for(&path).is_some_and(|i| i != self.tabs.active) {
             self.status = "Ese proyecto está abierto en otra pestaña. Elige otro nombre.".into();
             return false;
@@ -9708,7 +9742,6 @@ public class MapiHelper {{\n\
                     .and_then(|n| n.to_str())
                     .unwrap_or("proyecto.tv2.json")
                     .to_string();
-                self.record_recent_saved(&path);
                 self.last_project_path = Some(path);
                 self.clean_project = Some(self.project_signature());
                 self.status = format!("Proyecto guardado: '{name}'.");
@@ -12180,7 +12213,7 @@ public class MapiHelper {{\n\
             return;
         }
 
-        let analysis = parametric::analyze_dieline(&self.planar);
+        let analysis = parametric::analyze_dieline_with_overrides(&self.planar, &self.param_axis_overrides);
         self.param_topology = analysis.topology;
         self.param_has_height = analysis.has_height;
         if analysis.topology == BoxTopology::Empty {
@@ -12208,7 +12241,7 @@ public class MapiHelper {{\n\
 
         // Capture a clean pre-parametric baseline on the first resize of the current geometry
         if self.param_source.is_none() {
-            let analysis = parametric::analyze_dieline(&self.planar);
+            let analysis = parametric::analyze_dieline_with_overrides(&self.planar, &self.param_axis_overrides);
             if analysis.topology == BoxTopology::Empty {
                 self.status = "No hay ningún troquel en el lienzo para parametrizar.".into();
                 return;
@@ -12281,7 +12314,8 @@ public class MapiHelper {{\n\
                 if let Some(ref mut ps) = self.param_source {
                     ps.last_applied_revision = self.doc.revision;
                 }
-                let post = parametric::analyze_dieline(&self.planar);
+                self.param_axis_overrides = res.mapped_overrides;
+                let post = parametric::analyze_dieline_with_overrides(&self.planar, &self.param_axis_overrides);
                 self.param_topology = post.topology;
                 self.param_has_height = post.has_height;
                 self.param_w_buf = Self::format_param_mm(post.width_mm);
@@ -14108,6 +14142,12 @@ impl CadApp {
             self.parts.pending_kind = None;
             self.status = "Selección de área para piezas cancelada.".into();
         }
+        if let Some(axis) = self.picking_param_axis {
+            if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                self.picking_param_axis = None;
+                self.status = format!("Selección de {} cancelada.", axis.label_es());
+            }
+        }
 
         if self.pending_os_clipboard_sync {
             ctx.copy_text("TROQUELES_VICENTE_CLIPBOARD".to_owned());
@@ -14206,246 +14246,8 @@ impl CadApp {
                         }
                     }
 
-                    // Recientes (cronómetro -> últimos 5 diseños abiertos o guardados)
-                    {
-                        let recent_popup_id = ui.make_persistent_id("top_recent_files_popup");
-                        let recent_idx_id = recent_popup_id.with("kbd_idx");
-                        let is_open = ui.memory(|m| m.is_popup_open(recent_popup_id));
-                        let (rect, resp) = ui.allocate_exact_size(EguiVec2::new(28.0, 24.0), egui::Sense::click());
-                        let hovered = resp.hovered();
-                        let rec_col = if light {
-                            Color32::from_rgb(0x03, 0x69, 0xa1)
-                        } else {
-                            Color32::from_rgb(0x38, 0xbd, 0xf8)
-                        };
-                        let p = ui.painter();
-                        p.rect_filled(rect, 5.0, if is_open || hovered { btn_hover } else { btn_bg });
-                        p.rect_stroke(
-                            rect,
-                            5.0,
-                            Stroke::new(1.0_f32, if is_open || hovered { rec_col } else { btn_border }),
-                            egui::StrokeKind::Inside,
-                        );
-                        icons::draw_recent_stopwatch_icon(p, rect.shrink(2.5), if hovered || is_open { text_primary } else { rec_col });
-                        let resp = resp.on_hover_text("Recientes (últimos 5 diseños abiertos o guardados)");
-                        if resp.clicked() {
-                            self.recent_files = templates::load_recent_files();
-                            ui.data_mut(|d| d.insert_temp(recent_idx_id, 0usize));
-                            ui.memory_mut(|m| m.toggle_popup(recent_popup_id));
-                        }
-                        let mut open_recent: Option<PathBuf> = None;
-                        egui::popup_below_widget(
-                            ui,
-                            recent_popup_id,
-                            &resp,
-                            egui::PopupCloseBehavior::CloseOnClickOutside,
-                            |ui| {
-                                let items: Vec<PathBuf> = self.recent_files.iter().take(5).cloned().collect();
-                                let count = items.len();
-                                let mut sel_idx: usize = ui
-                                    .data(|d| d.get_temp::<usize>(recent_idx_id))
-                                    .unwrap_or(0);
-                                if count > 0 {
-                                    sel_idx = sel_idx.min(count - 1);
-                                }
-
-                                // Keyboard navigation: ArrowUp / ArrowDown / Tab / Shift+Tab / Enter / Escape
-                                let (move_next, move_prev, activate, close_esc) = ui.ctx().input_mut(|i| {
-                                    let esc = i.consume_key(egui::Modifiers::NONE, Key::Escape);
-                                    let enter = i.consume_key(egui::Modifiers::NONE, Key::Enter);
-                                    let down = i.consume_key(egui::Modifiers::NONE, Key::ArrowDown)
-                                        || i.consume_key(egui::Modifiers::NONE, Key::Tab);
-                                    let up = i.consume_key(egui::Modifiers::NONE, Key::ArrowUp)
-                                        || i.consume_key(egui::Modifiers::SHIFT, Key::Tab);
-                                    (down, up, enter, esc)
-                                });
-                                if close_esc {
-                                    ui.memory_mut(|m| m.close_popup());
-                                }
-                                if count > 0 {
-                                    if move_next {
-                                        sel_idx = (sel_idx + 1) % count;
-                                    } else if move_prev {
-                                        sel_idx = (sel_idx + count - 1) % count;
-                                    }
-                                    if activate {
-                                        open_recent = Some(items[sel_idx].clone());
-                                        ui.memory_mut(|m| m.close_popup());
-                                    }
-                                }
-
-                                ui.set_min_width(350.0);
-                                egui::Frame::NONE
-                                    .inner_margin(egui::Margin::symmetric(6, 6))
-                                    .show(ui, |ui| {
-                                        ui.spacing_mut().item_spacing.y = 6.0;
-                                        ui.horizontal(|ui| {
-                                            ui.label(
-                                                RichText::new("Archivos recientes")
-                                                    .strong()
-                                                    .size(14.0)
-                                                    .color(text_primary),
-                                            );
-                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                ui.label(
-                                                    RichText::new("Flechas / Tab · Enter")
-                                                        .size(11.0)
-                                                        .color(text_muted),
-                                                );
-                                            });
-                                        });
-                                        ui.separator();
-                                        if items.is_empty() {
-                                            ui.add_space(4.0);
-                                            ui.label(
-                                                RichText::new("Aún no hay archivos guardados recientemente.")
-                                                    .size(13.0)
-                                                    .color(text_muted),
-                                            );
-                                            ui.add_space(4.0);
-                                        } else {
-                                            let row_bg = if light {
-                                                Color32::from_rgb(0xf8, 0xfa, 0xfc)
-                                            } else {
-                                                Color32::from_rgb(0x16, 0x1e, 0x2e)
-                                            };
-                                            let row_sel_bg = if light {
-                                                Color32::from_rgb(0xe0, 0xf2, 0xfe)
-                                            } else {
-                                                Color32::from_rgb(0x13, 0x30, 0x4c)
-                                            };
-                                            let row_border = if light {
-                                                Color32::from_rgb(0xcb, 0xd5, 0xe1)
-                                            } else {
-                                                Color32::from_rgb(0x28, 0x35, 0x48)
-                                            };
-
-                                            for (idx, path) in items.iter().enumerate() {
-                                                let fname = path
-                                                    .file_name()
-                                                    .and_then(|n| n.to_str())
-                                                    .unwrap_or("archivo");
-                                                let folder = path
-                                                    .parent()
-                                                    .and_then(|p| p.to_str())
-                                                    .unwrap_or("");
-                                                let ext = path
-                                                    .extension()
-                                                    .and_then(|e| e.to_str())
-                                                    .unwrap_or("FILE")
-                                                    .to_ascii_uppercase();
-                                                let badge_col = match ext.as_str() {
-                                                    "AI" => Color32::from_rgb(0xf5, 0x9e, 0x0b),
-                                                    "SVG" => Color32::from_rgb(0x02, 0x84, 0xc7),
-                                                    "DXF" | "DWG" | "CIM" => Color32::from_rgb(0xd9, 0x77, 0x06),
-                                                    "PDF" => Color32::from_rgb(0xe1, 0x1d, 0x48),
-                                                    "JSON" => Color32::from_rgb(0x16, 0xa3, 0x4a),
-                                                    _ => rec_col,
-                                                };
-                                                let is_sel = idx == sel_idx;
-                                                let (r_rect, r_resp) = ui.allocate_exact_size(
-                                                    EguiVec2::new(ui.available_width(), 44.0),
-                                                    egui::Sense::click(),
-                                                );
-                                                if r_resp.hovered() {
-                                                    sel_idx = idx;
-                                                }
-                                                let highlighted = is_sel || r_resp.hovered();
-                                                let rp = ui.painter();
-                                                rp.rect_filled(
-                                                    r_rect,
-                                                    7.0,
-                                                    if highlighted { row_sel_bg } else { row_bg },
-                                                );
-                                                rp.rect_stroke(
-                                                    r_rect,
-                                                    7.0,
-                                                    Stroke::new(
-                                                        if highlighted { 1.5_f32 } else { 1.0_f32 },
-                                                        if highlighted { badge_col } else { row_border },
-                                                    ),
-                                                    egui::StrokeKind::Inside,
-                                                );
-                                                // Extension badge pill on left
-                                                let badge_rect = Rect::from_min_size(
-                                                    Pos2::new(r_rect.min.x + 9.0, r_rect.center().y - 12.0),
-                                                    EguiVec2::new(42.0, 24.0),
-                                                );
-                                                rp.rect_filled(
-                                                    badge_rect,
-                                                    5.0,
-                                                    Color32::from_rgba_unmultiplied(
-                                                        badge_col.r(),
-                                                        badge_col.g(),
-                                                        badge_col.b(),
-                                                        if light { 32 } else { 48 },
-                                                    ),
-                                                );
-                                                rp.rect_stroke(
-                                                    badge_rect,
-                                                    5.0,
-                                                    Stroke::new(1.0_f32, badge_col),
-                                                    egui::StrokeKind::Inside,
-                                                );
-                                                rp.text(
-                                                    badge_rect.center(),
-                                                    egui::Align2::CENTER_CENTER,
-                                                    &ext,
-                                                    egui::FontId::proportional(11.0),
-                                                    badge_col,
-                                                );
-                                                // Filename + folder subtitle
-                                                let tx = badge_rect.max.x + 10.0;
-                                                rp.text(
-                                                    Pos2::new(tx, r_rect.min.y + 14.0),
-                                                    egui::Align2::LEFT_CENTER,
-                                                    format!("{}.  {}", idx + 1, fname),
-                                                    egui::FontId::proportional(13.5),
-                                                    text_primary,
-                                                );
-                                                let short_folder = if folder.chars().count() > 42 {
-                                                    let tail: String = folder
-                                                        .chars()
-                                                        .rev()
-                                                        .take(39)
-                                                        .collect::<Vec<_>>()
-                                                        .into_iter()
-                                                        .rev()
-                                                        .collect();
-                                                    format!("…{tail}")
-                                                } else {
-                                                    folder.to_string()
-                                                };
-                                                rp.text(
-                                                    Pos2::new(tx, r_rect.min.y + 31.0),
-                                                    egui::Align2::LEFT_CENTER,
-                                                    short_folder,
-                                                    egui::FontId::proportional(11.0),
-                                                    text_muted,
-                                                );
-                                                if highlighted {
-                                                    rp.text(
-                                                        Pos2::new(r_rect.max.x - 12.0, r_rect.center().y),
-                                                        egui::Align2::RIGHT_CENTER,
-                                                        "Intro",
-                                                        egui::FontId::proportional(14.0),
-                                                        badge_col,
-                                                    );
-                                                }
-                                                let tip = path.to_string_lossy().to_string();
-                                                if r_resp.on_hover_text(tip).clicked() {
-                                                    open_recent = Some(path.clone());
-                                                    ui.memory_mut(|m| m.close_popup());
-                                                }
-                                            }
-                                        }
-                                    });
-                                ui.data_mut(|d| d.insert_temp(recent_idx_id, sel_idx));
-                            },
-                        );
-                        if let Some(p) = open_recent {
-                            self.open_recent_file(ctx, p);
-                        }
+                    if let Some(path) = self.recent_files.button(ui, "recent_projects", true) {
+                        self.open_recent_file(ctx, path);
                     }
 
                     // File icons: Abrir (unified SVG/DXF/JSON), Guardar/Exportar (SVG/DXF/PDF/Imagen), Ploter de corte
@@ -14485,13 +14287,14 @@ impl CadApp {
                         let save_popup_id = ui.make_persistent_id("top_save_export_popup");
                         let save_idx_id = save_popup_id.with("kbd_idx");
                         let is_open = ui.memory(|m| m.is_popup_open(save_popup_id));
-                        let (rect, resp) = ui.allocate_exact_size(EguiVec2::new(28.0, 24.0), egui::Sense::click());
+                        let (_, rect) = ui.allocate_space(EguiVec2::new(28.0, 24.0));
+                        let resp = ui.interact(rect, egui::Id::new("save_export_button"), egui::Sense::click());
                         let hovered = resp.hovered();
                         let p = ui.painter();
                         p.rect_filled(rect, 5.0, if is_open || hovered { btn_hover } else { btn_bg });
                         p.rect_stroke(rect, 5.0, Stroke::new(1.0_f32, if is_open || hovered { green_ico } else { btn_border }), egui::StrokeKind::Inside);
                         icons::draw_floppy_icon(p, rect.shrink(3.0), green_ico);
-                        let resp = resp.on_hover_text("Guardar proyecto (Ctrl+S) / Exportar a SVG, DXF, PDF, GLB, Blender o Render 3D JPG");
+                        let resp = resp.on_hover_text("Guardar (Ctrl+S) · Guardar como… · Exportar");
                         if resp.clicked() {
                             ui.data_mut(|d| d.insert_temp(save_idx_id, 0usize));
                             ui.memory_mut(|m| m.toggle_popup(save_popup_id));
@@ -14503,11 +14306,18 @@ impl CadApp {
                             &resp,
                             egui::PopupCloseBehavior::CloseOnClickOutside,
                             |ui| {
-                                let save_items: [(&str, &str, &str, Color32); 8] = [
+                                let save_items: [(&str, &str, &str, Color32); 9] = [
                                     (
                                         "TV2",
-                                        "Guardar proyecto…  Ctrl+S",
-                                        "Diseño, plegado y gráfica editables (.tv2.json)",
+                                        "Guardar proyecto  Ctrl+S",
+                                        if self.project_save_target().is_some() { "Actualizar el proyecto de esta pestaña" }
+                                        else { "Elegir destino del proyecto editable (.tv2.json)" },
+                                        Color32::from_rgb(0x0d, 0x94, 0x88),
+                                    ),
+                                    (
+                                        "TV2",
+                                        "Guardar como…",
+                                        "Elegir otro nombre o carpeta",
                                         Color32::from_rgb(0x0d, 0x94, 0x88),
                                     ),
                                     (
@@ -14621,7 +14431,7 @@ impl CadApp {
                                         };
 
                                         for (idx, (badge, title, subtitle, accent)) in save_items.iter().enumerate() {
-                                            if idx == 1 || idx == 4 {
+                                            if idx == 2 || idx == 5 {
                                                 ui.separator();
                                             }
                                             let is_sel = idx == sel_idx;
@@ -14709,14 +14519,18 @@ impl CadApp {
                             },
                         );
                         match chosen_save_action {
-                            Some(0) => self.action_save_project(),
-                            Some(1) => self.action_export_svg(),
-                            Some(2) => self.action_export_dxf(),
-                            Some(3) => self.show_pdf_modal = true,
-                            Some(4) => self.action_export_glb(),
-                            Some(5) => self.action_export_blend(),
-                            Some(6) => self.start_jpg_crop_3d(),
-                            Some(7) => self.open_publish_modal(),
+                            Some(0) => { self.action_save_project(); }
+                            Some(1) => {
+                                self.commit_text_edit();
+                                self.save_project_dialog();
+                            }
+                            Some(2) => self.action_export_svg(),
+                            Some(3) => self.action_export_dxf(),
+                            Some(4) => self.show_pdf_modal = true,
+                            Some(5) => self.action_export_glb(),
+                            Some(6) => self.action_export_blend(),
+                            Some(7) => self.start_jpg_crop_3d(),
+                            Some(8) => self.open_publish_modal(),
                             _ => {}
                         }
                     }
@@ -14873,6 +14687,9 @@ impl CadApp {
                     }
 
                     if let Some(path) = self.dwg_search.show(ui) {
+                        self.open_recent_file(ctx, path);
+                    }
+                    if let Some(path) = self.recent_files.button(ui, "recent_search", false) {
                         self.open_recent_file(ctx, path);
                     }
 
@@ -17932,7 +17749,9 @@ impl CadApp {
 
                 // Native Windows hardware crosshair cursor (0 ms latency!)
                 if response.hovered() {
-                    ctx.set_cursor_icon(if self.any_face_pick_active() {
+                    ctx.set_cursor_icon(if self.picking_param_axis.is_some() {
+                        CursorIcon::None
+                    } else if self.any_face_pick_active() {
                         CursorIcon::PointingHand
                     } else {
                         CursorIcon::Crosshair
@@ -18357,6 +18176,8 @@ impl CadApp {
                         self.parts.picking_face = false;
                         self.parts.pending_kind = None;
                         self.status = "Selección de área para piezas cancelada.".into();
+                    } else if let Some(axis) = self.picking_param_axis.take() {
+                        self.status = format!("Selección de {} cancelada.", axis.label_es());
                     } else if self.draft.is_some() {
                         match self.draft.take() {
                             Some(Draft::DimAdjustOffset { dim_id, orig_offset, .. }) => {
@@ -19859,6 +19680,37 @@ impl CadApp {
                         let raw = self.cam.screen_to_world(canvas_rect, sp);
                         if self.layers.die.hidden && self.any_face_pick_active() {
                             self.status = "Muestra la capa «Troquel» para elegir una cara.".into();
+                        } else if let Some(axis) = self.picking_param_axis {
+                            if let Some((fid, is_vertical, span_mm, cross_ratio)) =
+                                parametric::pick_face_axis_at_point(&self.planar, raw)
+                            {
+                                if let Some(face) = self.planar.faces.iter().find(|f| f.id == fid) {
+                                    let centroid = face.centroid;
+                                    self.param_axis_overrides
+                                        .clear_conflicting(&self.planar, axis, fid, is_vertical);
+                                    self.param_axis_overrides.set(
+                                        axis,
+                                        Some(ParamAxisPin {
+                                            face_centroid: centroid,
+                                            is_vertical,
+                                            cross_ratio,
+                                        }),
+                                    );
+                                    self.param_source = None;
+                                    self.param_synced_rev = u64::MAX;
+                                    self.picking_param_axis = None;
+                                    let dir_es = if is_vertical { "vertical" } else { "horizontal" };
+                                    self.status = format!(
+                                        "{} fijado en eje {dir_es}: {span_mm:.1} mm.",
+                                        axis.label_es()
+                                    );
+                                }
+                            } else {
+                                self.status = format!(
+                                    "Haz clic dentro de un área cerrada para definir {}.",
+                                    axis.label_es()
+                                );
+                            }
                         } else if self.picking_support || self.fold_pick_mode != FoldPickMode::None {
                             if let Some(fid) = self.planar.face_at_point(raw) {
                                 self.handle_3d_face_pick(fid, Some(raw));
@@ -20036,7 +19888,11 @@ impl CadApp {
                     &self.planar,
                     explicit_support_id,
                     hovered_pick_face_id,
-                    !self.layers.die.hidden && (self.show_faces || self.any_face_pick_active()),
+                    !self.layers.die.hidden && (self.show_faces
+                        || self.picking_base
+                        || self.picking_support
+                        || self.fold_pick_mode != FoldPickMode::None
+                        || self.parts.picking_face),
                     !self.layers.die.hidden && (self.show_area_names
                         || self.picking_support
                         || self.fold_pick_mode != FoldPickMode::None
@@ -20044,7 +19900,19 @@ impl CadApp {
                     self.area_name_size,
                     self.visible_dims(),
                     self.dims_font_size,
+                    &self.param_axis_overrides,
                 );
+                if !self.layers.die.hidden && !self.param_axis_overrides.is_empty() {
+                    renderer_2d::draw_param_axis_pins(
+                        &painter,
+                        canvas_rect,
+                        &self.cam,
+                        &self.planar,
+                        &self.param_axis_overrides,
+                        self.light_canvas,
+                        self.dims_font_size,
+                    );
+                }
                 // Transform handles (Move / Scale corners & sides / Rotate) for the selected Photo or PaintItem on top!
                 if self.tool == Tool::Texture && !self.any_face_pick_active() {
                     if let (Some(art), Some(sel)) = (&self.artwork, self.paint_selection) {
@@ -20119,6 +19987,7 @@ impl CadApp {
                     && self.tool == Tool::Dimension
                     && self.dim_mode != DimMode::OrthoVectors
                     && self.mouse_over_canvas
+                    && self.picking_param_axis.is_none()
                 {
                     renderer_2d::draw_dimension_hover_area_overlay(
                         &painter,
@@ -20131,6 +20000,46 @@ impl CadApp {
                     );
                 }
                 let mut prompt_rect = Rect::NOTHING;
+                if let Some(axis) = self.picking_param_axis {
+                    if !self.layers.die.hidden && self.mouse_over_canvas {
+                        renderer_2d::draw_param_axis_hover_overlay(
+                            &painter,
+                            canvas_rect,
+                            &self.cam,
+                            &self.planar,
+                            self.last_world_mouse,
+                            axis,
+                            self.light_canvas,
+                            self.dims_font_size,
+                        );
+                    }
+                    let msg = format!(
+                        "Haz clic cerca del eje H o V de un área para definir «{}» · Esc / Clic der. para cancelar",
+                        axis.label_es()
+                    );
+                    let font = FontId::proportional(13.5);
+                    let galley = painter.layout_no_wrap(msg, font, Color32::WHITE);
+                    let pad = EguiVec2::new(13.0, 6.0);
+                    let sz = galley.size() + pad * 2.0;
+                    let center = Pos2::new(
+                        (canvas_rect.min.x + RULER_SIZE + canvas_rect.max.x) * 0.5,
+                        canvas_rect.min.y + RULER_SIZE + 24.0,
+                    );
+                    let pill = Rect::from_center_size(center, sz);
+                    prompt_rect = pill;
+                    painter.rect_filled(
+                        pill,
+                        8.0,
+                        Color32::from_rgba_unmultiplied(0xdc, 0x26, 0x26, 236),
+                    );
+                    painter.rect_stroke(
+                        pill,
+                        8.0,
+                        Stroke::new(1.4_f32, Color32::from_rgb(0xfc, 0xa5, 0xa5)),
+                        egui::StrokeKind::Inside,
+                    );
+                    painter.galley(pill.min + pad, galley, Color32::WHITE);
+                }
                 if self.layers.die.editable() {
                     let mut hover_faces: Vec<usize> = if let Some(hk) = self.parts.hover_kind {
                         if !hk.b1_adjustment() && !self.parts.selected_face_centroids.is_empty() {
@@ -20264,19 +20173,26 @@ impl CadApp {
                     }
                 }
                 if self.mouse_over_canvas {
-                    renderer_2d::draw_snap_marker(&painter, canvas_rect, &self.cam, self.last_snap);
-                    if self.tool == Tool::Erase {
+                    if self.picking_param_axis.is_some() && !pointer_on_widget {
                         if let Some(sp) = self.last_screen_mouse {
                             ctx.set_cursor_icon(egui::CursorIcon::None);
-                            let icon_size = EguiVec2::splat(22.0);
-                            // Position the rubber eraser icon so its lower-left erasing corner touches the pointer
-                            let icon_rect = Rect::from_center_size(
-                                sp + EguiVec2::new(8.0, -8.0),
-                                icon_size,
-                            );
-                            let col = Tool::Erase.accent();
-                            icons::draw_tool_icon(&painter, icon_rect, Tool::Erase, col);
-                            painter.circle_filled(sp, 2.2, col);
+                            renderer_2d::draw_red_pointer_cursor(&painter, sp, self.light_canvas);
+                        }
+                    } else {
+                        renderer_2d::draw_snap_marker(&painter, canvas_rect, &self.cam, self.last_snap);
+                        if self.tool == Tool::Erase {
+                            if let Some(sp) = self.last_screen_mouse {
+                                ctx.set_cursor_icon(egui::CursorIcon::None);
+                                let icon_size = EguiVec2::splat(22.0);
+                                // Position the rubber eraser icon so its lower-left erasing corner touches the pointer
+                                let icon_rect = Rect::from_center_size(
+                                    sp + EguiVec2::new(8.0, -8.0),
+                                    icon_size,
+                                );
+                                let col = Tool::Erase.accent();
+                                icons::draw_tool_icon(&painter, icon_rect, Tool::Erase, col);
+                                painter.circle_filled(sp, 2.2, col);
+                            }
                         }
                     }
                 }
@@ -20964,6 +20880,8 @@ impl CadApp {
                         Color32::from_rgb(0x94, 0xa3, 0xb8)
                     };
                     let mut trigger_param_apply = false;
+                    let mut toggled_pick_axis: Option<DimAxis> = None;
+                    let mut cleared_pick_axis: Option<DimAxis> = None;
 
                     dimensions_rect = egui::Area::new(egui::Id::new("canvas_2d_parametric_dims_hud"))
                         .order(egui::Order::Middle)
@@ -20973,37 +20891,116 @@ impl CadApp {
                             egui::Frame::NONE
                                 .fill(h_bg)
                                 .stroke(Stroke::new(1.0_f32, h_border))
-                                .corner_radius(8.0)
-                                .inner_margin(egui::Margin::symmetric(10, 6))
+                                .corner_radius(9.0)
+                                .inner_margin(egui::Margin::symmetric(9, 6))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        ui.spacing_mut().item_spacing.x = 5.0;
 
                                         let mut draw_field = |ui: &mut egui::Ui,
+                                                              axis: DimAxis,
                                                               label: &str,
                                                               col: Color32,
                                                               id: egui::Id,
                                                               buf: &mut String,
-                                                              enabled: bool| {
-                                            ui.label(
-                                                RichText::new(label)
-                                                    .size(12.5)
+                                                              can_pick: bool,
+                                                              input_enabled: bool| {
+                                            let is_picking = self.picking_param_axis == Some(axis);
+                                            let is_pinned = self.param_axis_overrides.get(axis).is_some();
+
+                                            let (btn_fill, btn_stroke, text_col) = if is_picking {
+                                                (
+                                                    Color32::from_rgb(0xdc, 0x26, 0x26),
+                                                    Stroke::new(1.6_f32, Color32::from_rgb(0xfc, 0xa5, 0xa5)),
+                                                    Color32::WHITE,
+                                                )
+                                            } else if !can_pick {
+                                                (
+                                                    Color32::TRANSPARENT,
+                                                    Stroke::new(1.0_f32, h_border),
+                                                    h_muted,
+                                                )
+                                            } else if is_pinned {
+                                                (
+                                                    Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), if self.light_canvas { 36 } else { 42 }),
+                                                    Stroke::new(1.3_f32, col),
+                                                    col,
+                                                )
+                                            } else {
+                                                (
+                                                    Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), if self.light_canvas { 18 } else { 22 }),
+                                                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 115)),
+                                                    col,
+                                                )
+                                            };
+
+                                            let btn_text = if is_picking {
+                                                format!("● {label}")
+                                            } else if is_pinned {
+                                                format!("• {label}")
+                                            } else {
+                                                label.to_owned()
+                                            };
+
+                                            let chip = egui::Button::new(
+                                                RichText::new(btn_text)
+                                                    .size(12.2)
                                                     .strong()
-                                                    .color(if enabled { col } else { h_muted }),
-                                            );
-                                            let mut out = ui.add_enabled_ui(enabled, |ui| {
+                                                    .color(text_col),
+                                            )
+                                            .fill(btn_fill)
+                                            .stroke(btn_stroke)
+                                            .corner_radius(5.0)
+                                            .min_size(EguiVec2::new(0.0, 22.0));
+
+                                            let mut chip_resp = ui.add_enabled(can_pick, chip);
+                                            if can_pick {
+                                                chip_resp = chip_resp.on_hover_cursor(CursorIcon::PointingHand);
+                                                if chip_resp.hovered() && !is_picking {
+                                                    ui.painter().rect_stroke(
+                                                        chip_resp.rect,
+                                                        5.0,
+                                                        Stroke::new(1.4_f32, col),
+                                                        egui::StrokeKind::Inside,
+                                                    );
+                                                }
+                                                let chip_tip = if is_picking {
+                                                    format!(
+                                                        "Seleccionando {} · Haz clic en un eje del dibujo o pulsa aquí para cancelar",
+                                                        axis.label_es()
+                                                    )
+                                                } else if is_pinned {
+                                                    format!(
+                                                        "{} fijado manualmente · Clic para cambiar en el dibujo · Clic derecho para restablecer automático",
+                                                        axis.label_es()
+                                                    )
+                                                } else {
+                                                    format!(
+                                                        "Clic para señalar en el dibujo qué eje es el {}",
+                                                        axis.label_es()
+                                                    )
+                                                };
+                                                if chip_resp.clicked() {
+                                                    toggled_pick_axis = Some(axis);
+                                                } else if is_pinned && chip_resp.secondary_clicked() {
+                                                    cleared_pick_axis = Some(axis);
+                                                }
+                                                chip_resp.on_hover_text(chip_tip);
+                                            }
+
+                                            let mut out = ui.add_enabled_ui(input_enabled, |ui| {
                                                 egui::TextEdit::singleline(buf)
                                                     .id(id)
-                                                    .desired_width(if compact_dims { 42.0 } else { 54.0 })
+                                                    .desired_width(if compact_dims { 42.0 } else { 52.0 })
                                                     .font(FontId::proportional(13.0))
                                                     .hint_text("—")
                                                     .show(ui)
                                             }).inner;
-                                            if enabled && crate::numeric::text(&mut out, buf, 5.0..=50000.0, 1.0) {
+                                            if input_enabled && crate::numeric::text(&mut out, buf, 5.0..=50000.0, 1.0) {
                                                 trigger_param_apply = true;
                                             }
                                             let resp = out.response;
-                                            if enabled {
+                                            if input_enabled {
                                                 let wants_select_all = target_focus == Some(id) || resp.gained_focus();
                                                 if target_focus == Some(id) {
                                                     resp.request_focus();
@@ -21031,44 +21028,38 @@ impl CadApp {
                                             resp
                                         };
 
-                                        let w_col = if self.light_canvas {
-                                            Color32::from_rgb(0x03, 0x69, 0xa1)
-                                        } else {
-                                            Color32::from_rgb(0x38, 0xbd, 0xf8)
-                                        };
-                                        let l_col = if self.light_canvas {
-                                            Color32::from_rgb(0x15, 0x80, 0x3d)
-                                        } else {
-                                            Color32::from_rgb(0x4a, 0xde, 0x80)
-                                        };
-                                        let h_col = if self.light_canvas {
-                                            Color32::from_rgb(0xb4, 0x53, 0x09)
-                                        } else {
-                                            Color32::from_rgb(0xfb, 0xbf, 0x24)
-                                        };
+                                        let w_col = renderer_2d::param_axis_color(DimAxis::Width, self.light_canvas);
+                                        let l_col = renderer_2d::param_axis_color(DimAxis::Length, self.light_canvas);
+                                        let h_col = renderer_2d::param_axis_color(DimAxis::Height, self.light_canvas);
 
                                         let r_w = draw_field(
                                             ui,
-                                            if compact_dims { "An" } else { "Ancho:" },
+                                            DimAxis::Width,
+                                            if compact_dims { "An" } else { "Ancho" },
                                             w_col,
                                             w_id,
                                             &mut self.param_w_buf,
                                             has_dieline,
+                                            has_dieline,
                                         );
                                         let r_l = draw_field(
                                             ui,
-                                            if compact_dims { "L" } else { "Largo:" },
+                                            DimAxis::Length,
+                                            if compact_dims { "L" } else { "Largo" },
                                             l_col,
                                             l_id,
                                             &mut self.param_l_buf,
                                             has_dieline,
+                                            has_dieline,
                                         );
                                         let r_h = draw_field(
                                             ui,
-                                            if compact_dims { "Al" } else { "Alto:" },
+                                            DimAxis::Height,
+                                            if compact_dims { "Al" } else { "Alto" },
                                             h_col,
                                             h_id,
                                             &mut self.param_h_buf,
+                                            has_dieline,
                                             has_height,
                                         );
                                         let tip = format!(
@@ -21098,6 +21089,29 @@ impl CadApp {
                                     });
                                 });
                         }).response.rect;
+
+                    if let Some(axis) = toggled_pick_axis {
+                        if self.picking_param_axis == Some(axis) {
+                            self.picking_param_axis = None;
+                            self.status = format!("Selección de {} cancelada.", axis.label_es());
+                        } else {
+                            self.picking_param_axis = Some(axis);
+                            self.picking_base = false;
+                            self.picking_support = false;
+                            self.parts.picking_face = false;
+                            self.fold_pick_mode = FoldPickMode::None;
+                            self.status = format!(
+                                "Pasa el ratón por un área y haz clic cerca del eje H o V para definir {}.",
+                                axis.label_es()
+                            );
+                        }
+                    }
+                    if let Some(axis) = cleared_pick_axis {
+                        self.param_axis_overrides.set(axis, None);
+                        self.param_source = None;
+                        self.param_synced_rev = u64::MAX;
+                        self.status = format!("{} restablecido a detección automática.", axis.label_es());
+                    }
 
                     if trigger_param_apply {
                         self.apply_parametric_hud_dimensions();
