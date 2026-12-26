@@ -1276,6 +1276,37 @@ pub fn move_segments(doc: &mut Document, ids: &[u64], dx: f64, dy: f64, is_copy:
     }
 }
 
+/// Tolerance (mm) within which two segment endpoints are considered welded when Merge is active.
+pub const VERTEX_WELD_TOL: f64 = 0.05;
+
+/// Identifies a specific endpoint vertex (`p1` or `p2`) of a segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct VertexRef {
+    pub seg_id: u64,
+    pub is_p1: bool,
+}
+
+/// Axis for constrained scaling in `Tool::Scale`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScaleAxis {
+    X,
+    Y,
+}
+
+/// Returns all segment endpoints within `tol` mm of `pos` as `(seg_id, is_p1, opposite_pt)`.
+pub fn collect_welded_endpoints(doc: &Document, pos: Vec2, tol: f64) -> Vec<(u64, bool, Vec2)> {
+    let mut out = Vec::new();
+    for seg in &doc.segments {
+        if seg.p1.dist(pos) <= tol {
+            out.push((seg.id, true, seg.p2));
+        }
+        if seg.p2.dist(pos) <= tol {
+            out.push((seg.id, false, seg.p1));
+        }
+    }
+    out
+}
+
 /// Moves a single endpoint of a segment (G×2 / G×3).
 pub fn move_segment_endpoint(
     doc: &mut Document,
@@ -1283,25 +1314,139 @@ pub fn move_segment_endpoint(
     move_p1: bool,
     new_pt: Vec2,
 ) -> Result<(), String> {
+    move_segment_endpoint_merged(doc, seg_id, move_p1, new_pt, false).map(|_| ())
+}
+
+/// Moves a segment endpoint, and when `merge` is true, moves all other segment endpoints
+/// welded at the same original vertex position together as an inseparable joint.
+pub fn move_segment_endpoint_merged(
+    doc: &mut Document,
+    seg_id: u64,
+    move_p1: bool,
+    new_pt: Vec2,
+    merge: bool,
+) -> Result<usize, String> {
     let idx = doc
         .find_segment_index(seg_id)
         .ok_or_else(|| "Trazo no encontrado.".to_string())?;
-    let fixed = if move_p1 {
-        doc.segments[idx].p2
+    let (orig_pt, fixed) = if move_p1 {
+        (doc.segments[idx].p1, doc.segments[idx].p2)
     } else {
-        doc.segments[idx].p1
+        (doc.segments[idx].p2, doc.segments[idx].p1)
     };
     if fixed.dist(new_pt) < 0.05 {
         return Err("El trazo debe medir al menos 0,05 mm.".into());
     }
-    if move_p1 {
-        doc.segments[idx].p1 = new_pt;
-    } else {
-        doc.segments[idx].p2 = new_pt;
+    let mut to_move: Vec<(usize, bool)> = vec![(idx, move_p1)];
+    if merge {
+        for (i, seg) in doc.segments.iter().enumerate() {
+            if seg.p1.dist(orig_pt) <= VERTEX_WELD_TOL
+                && !(i == idx && move_p1)
+                && seg.p2.dist(new_pt) >= 0.05
+            {
+                to_move.push((i, true));
+            }
+            if seg.p2.dist(orig_pt) <= VERTEX_WELD_TOL
+                && !(i == idx && !move_p1)
+                && seg.p1.dist(new_pt) >= 0.05
+            {
+                to_move.push((i, false));
+            }
+        }
     }
-    doc.segments[idx].group_id = None;
+    for &(i, is_p1) in &to_move {
+        if is_p1 {
+            doc.segments[i].p1 = new_pt;
+        } else {
+            doc.segments[i].p2 = new_pt;
+        }
+        doc.segments[i].group_id = None;
+    }
     doc.mark_changed();
-    Ok(())
+    Ok(to_move.len())
+}
+
+/// Expands `targets` to include any other segment endpoints welded (within `tol`) to any
+/// endpoint already in `targets`.
+pub fn expand_stretch_targets_welded(
+    doc: &Document,
+    targets: &[StretchTarget],
+    tol: f64,
+) -> Vec<StretchTarget> {
+    use std::collections::HashMap;
+    let mut map: HashMap<u64, (bool, bool)> = HashMap::new();
+    let mut seed_pts: Vec<Vec2> = Vec::new();
+    for t in targets {
+        let entry = map.entry(t.seg_id).or_insert((false, false));
+        entry.0 |= t.move_p1;
+        entry.1 |= t.move_p2;
+        if let Some(idx) = doc.find_segment_index(t.seg_id) {
+            let s = &doc.segments[idx];
+            if t.move_p1 {
+                seed_pts.push(s.p1);
+            }
+            if t.move_p2 {
+                seed_pts.push(s.p2);
+            }
+        }
+    }
+    for s in &doc.segments {
+        let hit_p1 = seed_pts.iter().any(|p| s.p1.dist(*p) <= tol);
+        let hit_p2 = seed_pts.iter().any(|p| s.p2.dist(*p) <= tol);
+        if hit_p1 || hit_p2 {
+            let entry = map.entry(s.id).or_insert((false, false));
+            entry.0 |= hit_p1;
+            entry.1 |= hit_p2;
+        }
+    }
+    map.into_iter()
+        .map(|(seg_id, (move_p1, move_p2))| StretchTarget {
+            seg_id,
+            move_p1,
+            move_p2,
+        })
+        .collect()
+}
+
+/// Scales the targeted endpoints along a single axis (`ScaleAxis::X` or `ScaleAxis::Y`)
+/// relative to `center` by `factor`.
+pub fn scale_endpoints_on_axis(
+    doc: &mut Document,
+    targets: &[StretchTarget],
+    center: Vec2,
+    axis: ScaleAxis,
+    factor: f64,
+) -> Result<usize, String> {
+    if !factor.is_finite() || factor <= 0.0 {
+        return Err("El factor de escala debe ser mayor que 0.".into());
+    }
+    let scale_pt = |p: Vec2| match axis {
+        ScaleAxis::X => Vec2::new(center.x + (p.x - center.x) * factor, p.y),
+        ScaleAxis::Y => Vec2::new(p.x, center.y + (p.y - center.y) * factor),
+    };
+    let mut moved = 0usize;
+    for t in targets {
+        if let Some(idx) = doc.find_segment_index(t.seg_id) {
+            let s = &mut doc.segments[idx];
+            let new_p1 = if t.move_p1 { scale_pt(s.p1) } else { s.p1 };
+            let new_p2 = if t.move_p2 { scale_pt(s.p2) } else { s.p2 };
+            if new_p1.dist(new_p2) < 0.05 {
+                continue;
+            }
+            if new_p1 != s.p1 || new_p2 != s.p2 {
+                s.p1 = new_p1;
+                s.p2 = new_p2;
+                if !(t.move_p1 && t.move_p2) {
+                    s.group_id = None;
+                }
+                moved += 1;
+            }
+        }
+    }
+    if moved > 0 {
+        doc.mark_changed();
+    }
+    Ok(moved)
 }
 
 /// Scales selected segments (or entire drawing if empty) around `origin` by `factor`.

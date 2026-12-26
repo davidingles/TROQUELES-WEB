@@ -265,6 +265,13 @@ impl CadApp {
     }
 
     pub(super) fn filter_layer_selection(&mut self) {
+        if !self.selected_vertices.is_empty() {
+            let layers = &self.layers;
+            let doc = &self.doc;
+            self.selected_vertices.retain(|v| {
+                doc.find_segment_index(v.seg_id).is_some() && layers.editable(v.seg_id, Kind::Die)
+            });
+        }
         if self.selected.is_empty() {
             return;
         }

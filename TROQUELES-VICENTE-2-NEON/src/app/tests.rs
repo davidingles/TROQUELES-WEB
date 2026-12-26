@@ -1802,3 +1802,140 @@ fn vertical_strip_runs_in_reverse_from_bottom_flap_across_wall() {
         assert_eq!(pair[0].p2.y - pair[0].p1.y, 6.);
     }
 }
+
+#[test]
+fn merge_vertices_welds_shared_endpoints_when_on_and_detaches_when_off() {
+    let mut app = CadApp::default();
+    app.doc.segments.clear();
+    let s1 = app
+        .doc
+        .add_segment(Vec2::new(0., 0.), Vec2::new(50., 0.), StrokeKind::Cut, None, None)
+        .unwrap();
+    let s2 = app
+        .doc
+        .add_segment(Vec2::new(50., 0.), Vec2::new(100., 30.), StrokeKind::Cut, None, None)
+        .unwrap();
+    app.cam.zoom = 2.0;
+    app.tool = Tool::Select;
+
+    // Merge OFF (red): moving s1's endpoint at (50, 0) leaves s2's endpoint at (50, 0).
+    assert!(!app.merge_vertices);
+    app.selected.insert(s1);
+    app.handle_canvas_click(Vec2::new(50., 0.), Vec2::new(50., 0.), 5., false, false);
+    assert!(matches!(app.draft, Some(Draft::SelectVertexMove { .. })));
+    app.handle_canvas_click(Vec2::new(60., 10.), Vec2::new(60., 10.), 5., true, false);
+    assert!(app.draft.is_none());
+    let seg1 = &app.doc.segments[app.doc.find_segment_index(s1).unwrap()];
+    let seg2 = &app.doc.segments[app.doc.find_segment_index(s2).unwrap()];
+    assert!(seg1.p2.dist(Vec2::new(60., 10.)) < 1e-6);
+    assert!(seg2.p1.dist(Vec2::new(50., 0.)) < 1e-6);
+
+    // Undo and turn Merge ON (green): moving s1's endpoint moves s2's shared vertex too.
+    assert!(app.doc.undo());
+    app.merge_vertices = true;
+    app.selected.clear();
+    app.selected.insert(s1);
+    app.handle_canvas_click(Vec2::new(50., 0.), Vec2::new(50., 0.), 5., false, false);
+    assert!(matches!(app.draft, Some(Draft::SelectVertexMove { .. })));
+    app.handle_canvas_click(Vec2::new(60., 10.), Vec2::new(60., 10.), 5., true, false);
+    assert!(app.draft.is_none());
+    let seg1 = &app.doc.segments[app.doc.find_segment_index(s1).unwrap()];
+    let seg2 = &app.doc.segments[app.doc.find_segment_index(s2).unwrap()];
+    assert!(seg1.p1.dist(Vec2::new(0., 0.)) < 1e-6);
+    assert!(seg1.p2.dist(Vec2::new(60., 10.)) < 1e-6);
+    assert!(seg2.p1.dist(Vec2::new(60., 10.)) < 1e-6);
+    assert!(seg2.p2.dist(Vec2::new(100., 30.)) < 1e-6);
+}
+
+#[test]
+fn select_vertex_vs_line_semantics() {
+    let mut app = CadApp::default();
+    app.doc.segments.clear();
+    let s1 = app
+        .doc
+        .add_segment(Vec2::new(0., 0.), Vec2::new(100., 0.), StrokeKind::Cut, None, None)
+        .unwrap();
+    app.cam.zoom = 2.0;
+    app.tool = Tool::Select;
+
+    // Clicking directly on p2=(100, 0) selects ONLY that vertex, not the whole line or p1.
+    app.handle_canvas_click(Vec2::new(100., 0.), Vec2::new(100., 0.), 5., false, false);
+    assert!(app.selected.is_empty());
+    assert_eq!(
+        app.selected_vertices,
+        HashSet::from([geometry::VertexRef { seg_id: s1, is_p1: false }])
+    );
+
+    // Offsetting the selected vertex moves ONLY p2, leaving p1 fixed.
+    app.offset_selection(Vec2::new(10., 5.));
+    let seg = &app.doc.segments[app.doc.find_segment_index(s1).unwrap()];
+    assert!(seg.p1.dist(Vec2::new(0., 0.)) < 1e-6);
+    assert!(seg.p2.dist(Vec2::new(110., 5.)) < 1e-6);
+
+    // Clicking the middle of the line selects the whole line (both vertices) and clears the single VertexRef.
+    app.handle_canvas_click(Vec2::new(55., 2.5), Vec2::new(55., 2.5), 5., false, false);
+    assert_eq!(app.selected, HashSet::from([s1]));
+    assert!(app.selected_vertices.is_empty());
+}
+
+#[test]
+fn scale_tool_waits_for_selection_shows_guides_and_scales_vertices_and_lines_on_axis() {
+    let mut app = CadApp::default();
+    app.doc.segments.clear();
+    let s_left = app
+        .doc
+        .add_segment(Vec2::new(0., 0.), Vec2::new(0., 40.), StrokeKind::Cut, None, None)
+        .unwrap();
+    let s_right = app
+        .doc
+        .add_segment(Vec2::new(100., 0.), Vec2::new(100., 40.), StrokeKind::Cut, None, None)
+        .unwrap();
+    let s_bridge = app
+        .doc
+        .add_segment(Vec2::new(0., 0.), Vec2::new(100., 0.), StrokeKind::Fold, None, None)
+        .unwrap();
+    app.cam.zoom = 2.0;
+    app.set_tool(Tool::Scale);
+
+    // Nothing selected: waiting for selection, no axis center yet.
+    assert!(app.scale_selection_center().is_none());
+    app.handle_canvas_click(Vec2::new(50., 200.), Vec2::new(50., 200.), 5., false, false);
+    assert!(app.draft.is_none());
+    assert!(app.scale_selection_center().is_none());
+
+    // Select the two bottom vertices (0, 0) and (100, 0) with Merge ON so s_bridge stays welded.
+    app.merge_vertices = true;
+    app.handle_canvas_click(Vec2::new(0., 0.), Vec2::new(0., 0.), 5., false, false);
+    app.handle_canvas_click(Vec2::new(100., 0.), Vec2::new(100., 0.), 5., false, false);
+    assert!(app.selected.is_empty());
+    assert!(app.selected_vertices.contains(&geometry::VertexRef { seg_id: s_left, is_p1: true }));
+    assert!(app.selected_vertices.contains(&geometry::VertexRef { seg_id: s_right, is_p1: true }));
+
+    // Center between selected vertices is (50, 0).
+    let center = app.scale_selection_center().unwrap();
+    assert!(center.dist(Vec2::new(50., 0.)) < 1e-6);
+
+    // Click on the X-axis dashed guide at (80, 0) -> starts ScaleAxisDrag on X.
+    app.handle_canvas_click(Vec2::new(80., 0.), Vec2::new(80., 0.), 5., false, false);
+    assert!(matches!(
+        app.draft,
+        Some(Draft::ScaleAxisDrag {
+            axis: geometry::ScaleAxis::X,
+            ..
+        })
+    ));
+
+    // Click at (110, 0) -> distance from center doubles (30 -> 60 => factor 2.0).
+    app.handle_canvas_click(Vec2::new(110., 0.), Vec2::new(110., 0.), 5., false, false);
+    assert!(app.draft.is_none());
+
+    let left = &app.doc.segments[app.doc.find_segment_index(s_left).unwrap()];
+    let right = &app.doc.segments[app.doc.find_segment_index(s_right).unwrap()];
+    let bridge = &app.doc.segments[app.doc.find_segment_index(s_bridge).unwrap()];
+    assert!(left.p1.dist(Vec2::new(-50., 0.)) < 1e-6, "got {:?}", left.p1);
+    assert!(left.p2.dist(Vec2::new(0., 40.)) < 1e-6, "opposite vertex must stay fixed");
+    assert!(right.p1.dist(Vec2::new(150., 0.)) < 1e-6, "got {:?}", right.p1);
+    assert!(right.p2.dist(Vec2::new(100., 40.)) < 1e-6, "opposite vertex must stay fixed");
+    assert!(bridge.p1.dist(Vec2::new(-50., 0.)) < 1e-6, "welded bridge must follow");
+    assert!(bridge.p2.dist(Vec2::new(150., 0.)) < 1e-6, "welded bridge must follow");
+}

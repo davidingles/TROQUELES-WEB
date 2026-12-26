@@ -373,6 +373,9 @@ impl CadApp {
             }
             Tool::Array | Tool::Mirror | Tool::Guide => val.is_some(),
             Tool::Chamfer | Tool::Fillet => val.is_some_and(|n| (0.05..=5000.).contains(&n)),
+            Tool::Scale if matches!(self.draft, Some(Draft::ScaleAxisDrag { .. })) => {
+                val.is_some_and(|n| (0.05..=100.).contains(&n))
+            }
             Tool::Scale if self.draft.is_none() => val.is_some_and(|n| (0.05..=100.).contains(&n)),
             Tool::Circle | Tool::Tangent | Tool::Scale => val.is_some_and(|n| n >= 0.1),
             Tool::Parallel => val.is_some_and(|n| n >= 0.05),
@@ -403,6 +406,7 @@ impl CadApp {
                     | Draft::TriangleStart(_)
                     | Draft::SelectVertexMove { .. }
                     | Draft::ScaleExtendLine { .. }
+                    | Draft::ScaleAxisDrag { .. }
             )
         ) {
             return self.confirm_canvas_input(shift);
@@ -501,10 +505,18 @@ impl CadApp {
             self.status = "La selección contiene una capa bloqueada u oculta.".into();
             return;
         }
+        let expanded = if self.merge_vertices {
+            let mut list = geometry::expand_stretch_targets_welded(&self.doc, targets, geometry::VERTEX_WELD_TOL);
+            list.retain(|t| self.layers.editable(t.seg_id, LayerKind::Die));
+            list
+        } else {
+            targets.clone()
+        };
         self.doc.push_undo();
-        let moved = geometry::apply_stretch(&mut self.doc, targets, d.x, d.y);
+        let moved = geometry::apply_stretch(&mut self.doc, &expanded, d.x, d.y);
         self.draft = None;
         self.selected.clear();
+        self.selected_vertices.clear();
         self.typed_buf.clear();
         self.status = format!("Desplazar · {moved} trazos · ΔX {:+.3} mm · ΔY {:+.3} mm.", d.x, d.y);
     }
